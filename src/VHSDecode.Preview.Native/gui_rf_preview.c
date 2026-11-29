@@ -272,6 +272,7 @@ struct gui_rf_decoder {
     double h_positions[RF_PULSE_SIZE];
     unsigned h_head, h_count;
     double h_width_avg;
+    double pal_checked_field_start;
     double field_start;
     int field_parity;
     bool have_field;
@@ -641,6 +642,7 @@ static void rf_reacquire_sync(gui_rf_decoder_t *d) {
     d->last_h_width=d->previous_h_width=0.0;
     d->h_head=d->h_count=0;
     d->h_width_avg=0.0;
+    d->pal_checked_field_start=0.0;
     d->in_pulse=false;d->last_kind=RF_PULSE_NONE;
     d->eq_run=d->v_run=d->candidate_v_run=0;
     d->have_short_broad=d->have_split_broad=false;
@@ -1685,6 +1687,11 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
          * Reject weak porches and spikes before burst-based gain. */
         valid[y]=laserdisc ? magnitudes[y]>=.045 && magnitudes[y]<=.32
                            : envelope>1e-7 && magnitudes[y]>envelope*.005;
+        /* The 5 + 5 + 5 PAL vertical-sync half-lines have no color burst.
+         * Pulse edges must not participate in color lock or chroma gain. */
+        if (!d->cvbs_mode && d->profile==GUI_RF_PROFILE_PAL_VHS
+            && line<(3*d->p.eq_count+1)/2+1)
+            valid[y]=false;
         if (valid[y]) burst_count++;
     }
     /* VHS PAL heads use 0/-90 degrees per line; NTSC heads use -90/+90.
@@ -2012,6 +2019,92 @@ static void rf_cvbs_check_vertical(gui_rf_decoder_t *d, uint64_t now,
     }
 }
 
+static bool rf_pal_has_field_reference(const gui_rf_decoder_t *d) {
+    return !d->cvbs_mode && d->profile==GUI_RF_PROFILE_PAL_VHS
+        && d->have_field && d->status.h_locked && d->status.fields_decoded
+        && fabs((double)d->last_level_field-d->field_start)<d->p.line_us*5.0;
+}
+
+static double rf_pal_expected_boundary(const gui_rf_decoder_t *d, double nominal) {
+    return d->field_start+(d->field_parity==0 ? 312.0 : 313.0)*nominal;
+}
+
+static bool rf_pal_pending_vertical(const gui_rf_decoder_t *d, double pulse) {
+    if (!rf_pal_has_field_reference(d) || d->pal_checked_field_start==d->field_start)
+        return false;
+    double nominal=d->p.line_us*5.0;
+    double offset=(pulse-rf_pal_expected_boundary(d,nominal))/nominal;
+    return offset>=2.5 && offset<=7.5;
+}
+
+/* A damaged EQ run can fail the streaming classifier while most serrations
+ * survive. Search only around an established alternating field phase, and
+ * require both measured broad pulses and narrow EQ on their half-line grid. */
+static bool rf_pal_buffered_boundary(const gui_rf_decoder_t *d, double expected,
+                                     int parity, double period, double *boundary) {
+    const double first_broad_offset=parity==0 ? 3.0 : 3.5;
+    const double first_broad=expected+first_broad_offset*period;
+    const double threshold=(d->sync_est+d->blank_est)*.5;
+    int best_score=0;
+    double best_error=0.0;
+    /* At 5 MHz the late probe is just inside the 19 us broad pulse cutoff.
+     * A 20 us probe would reject a short but valid measured serration. */
+    for (int slot=0;slot<5;slot++) {
+        double center=first_broad+slot*.5*period;
+        for (uint64_t t=(uint64_t)(center-.25*period);t<=(uint64_t)(center+.25*period);t++) {
+            if (d->sync[(t-1)&RF_RING_MASK]<threshold || d->sync[t&RF_RING_MASK]>=threshold
+                || d->sync[(t+56)&RF_RING_MASK]>=threshold || d->sync[(t+94)&RF_RING_MASK]>=threshold)
+                continue;
+            double origin=(double)t-slot*.5*period;
+            int broad=0,pre_eq=0,post_eq=0;
+            for (int j=-5;j<10;j++) {
+                uint64_t at=(uint64_t)llround(origin+j*.5*period);
+                if (d->sync[(at+149)&RF_RING_MASK]<threshold) continue;
+                bool middle=d->sync[(at+56)&RF_RING_MASK]<threshold;
+                bool late=d->sync[(at+94)&RF_RING_MASK]<threshold;
+                if (j>=0 && j<5) broad+=middle && late;
+                else if (d->sync[(at+8)&RF_RING_MASK]<threshold
+                    && d->sync[(at+20)&RF_RING_MASK]>=threshold && !middle && !late) {
+                    if (j<0) pre_eq++;
+                    else post_eq++;
+                }
+            }
+            double error=fabs(origin-first_broad);
+            bool normal=broad>=3 && pre_eq+post_eq>=3;
+            /* Two serrations suffice only with an almost complete EQ train
+             * on one side and tighter agreement with the established phase. */
+            bool strong_eq=broad>=2 && (pre_eq>=4 || post_eq>=4) && error<.15*period;
+            if (!normal && !strong_eq) continue;
+            int score=broad*2+pre_eq+post_eq;
+            if (score>best_score || (score==best_score && error<best_error)) {
+                best_score=score;
+                best_error=error;
+                *boundary=origin-first_broad_offset*period;
+            }
+        }
+    }
+    return best_score>0;
+}
+
+static void rf_pal_check_vertical(gui_rf_decoder_t *d, uint64_t now,
+                                  gui_rf_frame_callback_t callback, void *context) {
+    if (!rf_pal_has_field_reference(d) || d->pal_checked_field_start==d->field_start) return;
+    double nominal=d->p.line_us*5.0;
+    double expected=rf_pal_expected_boundary(d,nominal);
+    /* Include the last post-EQ slot and its porch before reading the ring. */
+    if ((double)now<expected+8.75*nominal) return;
+    d->pal_checked_field_start=d->field_start;
+    if ((double)now>expected+9.25*nominal) return;
+    double start;
+    int parity=1-d->field_parity;
+    if (rf_pal_buffered_boundary(d,expected,parity,nominal,&start)
+        && rf_render_field(d,d->field_start,d->field_parity,(uint64_t)llround(start*4),callback,context)) {
+        d->field_start=start;
+        d->field_parity=parity;
+        d->status.vsync_count++;
+    }
+}
+
 static void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
                               gui_rf_frame_callback_t callback, void *context) {
     double nominal=d->p.line_us*5.0;
@@ -2062,7 +2155,10 @@ static void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
             fabs(start-d->field_start-lines*nominal)<.25*nominal)
             first_eq=corrected;
     }
+    const bool check_pal=rf_pal_pending_vertical(d,d->first_v);
+    if (check_pal && d->eq_run!=d->p.eq_count && !recovered_first_eq) return;
     if (d->last_h<=0.0 || first_eq-d->last_h>nominal*2.1) {
+        if (check_pal) return;
         rf_reject_field(d,RF_REJECT_PARITY,"vertical EQ lacks recent H reference");
         return;
     }
@@ -2071,6 +2167,7 @@ static void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
     double integer_distance=fabs(relative-floor(relative+.5));
     bool half=half_distance<integer_distance;
     if (fmin(half_distance,integer_distance)>.18) {
+        if (check_pal) return;
         rf_reject_field(d,RF_REJECT_PARITY,"vertical EQ/H parity phase uncertain");
         return;
     }
@@ -2078,6 +2175,9 @@ static void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
     double boundary=d->format==GUI_RF_PAL ? (parity==0 ? .5 : 1.0)
                                          : (parity==0 ? 1.0 : .5);
     double start=first_eq-boundary*d->period;
+    if (check_pal && (parity==d->field_parity
+        || fabs(start-rf_pal_expected_boundary(d,nominal))>.25*nominal))
+        return;
     if (d->have_field) {
         /* Last-line H jitter near a tape head switch must not move a field's
          * cadence reference. SECAM uses the robust preceding line-grid clock;
@@ -2306,7 +2406,8 @@ static void rf_commit_pulse_mode(gui_rf_decoder_t *d, double start, double end,
             d->v_run=1; d->first_v=start;
         } else d->v_run=0;
         if (d->v_run==3) rf_vertical_start(d,d->first_eq,callback,context);
-        else if (d->candidate_v_run==3 && d->v_run==0 && !rf_cvbs_reconcile_candidate(d,start))
+        else if (d->candidate_v_run==3 && d->v_run==0
+                 && !rf_pal_pending_vertical(d,start) && !rf_cvbs_reconcile_candidate(d,start))
             rf_reject_field(d,RF_REJECT_CADENCE,"vertical broad pulses lack EQ cadence");
     } else { d->eq_run=0; d->v_run=0; }
     d->last_kind=kind; d->last_pulse=start;d->last_pulse_end=end;
@@ -3051,6 +3152,8 @@ static inline void rf_backend_sample(gui_rf_decoder_t *d,uint64_t pos,float yi,f
     d->envelope[at]=(ed || d->profile==GUI_RF_PROFILE_MESECAM_VHS)
         ? rf_mesecam_magnitude(yi,yq) : rf_hypotf(yi,yq);
     rf_process_sync(d,pos,callback,context);
+    if ((pos & 63u)==63u && d->profile==GUI_RF_PROFILE_PAL_VHS)
+        rf_pal_check_vertical(d,pos,callback,context);
     // The host may split RF anywhere. Schedule Beta level acquisition on the
     // 5 MSPS sample clock so it does not depend on capture callback sizes.
     if ((pos & 8191u) == 8191u && rf_preview_beta(d))
