@@ -487,6 +487,76 @@ public sealed class PreviewFrameTests
         }
     }
 
+    [Theory]
+    [InlineData(4, 0)]
+    [InlineData(0, 3)]
+    [InlineData(5, 5)]
+    public void PalVhsBufferedRecoveryRequiresMeasuredVerticalSync(int missingEqualizers, int missingBroads)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+            == System.Runtime.InteropServices.Architecture.X64 && File.Exists(Path.Combine(AppContext.BaseDirectory,
+            "vhsdecode_realtime_preview.dll")), "The Windows x64 Realtime preview library was not staged.");
+
+        const int rate = 20_000_000;
+        const int line = 1280;
+        const int fieldCount = 14;
+        const int damagedField = 7;
+        bool missingVerticalSync = missingEqualizers == 5 && missingBroads == 5;
+        var rf = new short[2 * line + 625 * line * (fieldCount / 2)];
+        rf.AsSpan(0, 94).Fill(-1);
+        rf.AsSpan(line, 94).Fill(-1);
+        int start = 2 * line;
+        for (int field = 0; field < fieldCount; field++)
+        {
+            int parity = field % 2;
+            int rows = 312 + parity;
+            bool missing = field == damagedField && missingVerticalSync;
+            for (int row = 0; row < rows; row++)
+            {
+                int at = start + row * line;
+                if (row >= 9 || missing)
+                    rf.AsSpan(at, 94).Fill(-1);
+                if (row >= 22)
+                    rf.AsSpan(at + 240, 970).Fill(1);
+            }
+
+            if (!missing)
+            {
+                int firstEqualizer = start + (parity + 1) * line / 2;
+                for (int slot = 0; slot < 15; slot++)
+                {
+                    if (field == damagedField && (slot < missingEqualizers || (slot >= 10 - missingBroads && slot < 10)))
+                        continue;
+                    int width = slot is >= 5 and < 10 ? 546 : 47;
+                    rf.AsSpan(firstEqualizer + slot * line / 2, width).Fill(-1);
+                }
+            }
+            start += rows * line;
+        }
+
+        double phase = 0;
+        for (int i = 0; i < rf.Length; i++)
+        {
+            double frequency = rf[i] switch { -1 => 3_800_000, 1 => 4_320_000, _ => 4_100_000 };
+            phase += 2 * Math.PI * frequency / rate;
+            rf[i] = (short)(10_000 * Math.Sin(phase));
+        }
+
+        int[] expected = Enumerable.Range(0, fieldCount - 1)
+            .Where(index => !missingVerticalSync || index is not (6 or 7))
+            .ToArray();
+        var options = new RealtimePreviewOptions(PreviewSourceFormat.Vhs, PreviewVideoStandard.Pal, rate);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var results = new List<(TimeSpan Timestamp, bool Top)>();
+        using var session = new RealtimePreviewSession(options, field => results.Add((field.Timestamp, field.IsTopField)));
+        for (int offset = 0; offset < rf.Length; offset += 8191)
+            session.Process(rf.AsSpan(offset, Math.Min(8191, rf.Length - offset)), offset, token);
+
+        Assert.Equal(expected, results.Select(field => (int)Math.Round(field.Timestamp.TotalSeconds * 50)).ToArray());
+        Assert.All(results.Zip(expected), pair => Assert.Equal(pair.Second % 2 == 0, pair.First.Top));
+        Assert.Equal(new PreviewLockStatus(true, true, false, null), session.LockStatus);
+    }
+
     private static void ModulateNtscVhs(short[] rf)
     {
         const int rate = 20_000_000;
