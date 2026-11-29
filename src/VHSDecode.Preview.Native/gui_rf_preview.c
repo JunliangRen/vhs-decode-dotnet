@@ -271,6 +271,7 @@ struct gui_rf_decoder {
     rf_pulse_kind_t last_kind;
     double h_positions[RF_PULSE_SIZE];
     unsigned h_head, h_count;
+    double h_width_avg;
     double field_start;
     int field_parity;
     bool have_field;
@@ -639,6 +640,7 @@ static void rf_reacquire_sync(gui_rf_decoder_t *d) {
     d->good_h=0;d->last_h=d->previous_h=0.0;
     d->last_h_width=d->previous_h_width=0.0;
     d->h_head=d->h_count=0;
+    d->h_width_avg=0.0;
     d->in_pulse=false;d->last_kind=RF_PULSE_NONE;
     d->eq_run=d->v_run=d->candidate_v_run=0;
     d->have_short_broad=d->have_split_broad=false;
@@ -2269,8 +2271,19 @@ static void rf_commit_pulse_mode(gui_rf_decoder_t *d, double start, double end,
          * measured end of THIS pulse and the physical 4.7us H duration for
          * rendering; retain its original start for pulse/cadence tracking.
          * No neighbouring line position is smoothed into the tape timing. */
-        d->h_positions[d->h_head]=rf_secam_fm(d)
-            ? end-4.7*5.0*d->luma_wow : start;
+        double h_position=start;
+        if (rf_secam_fm(d)) {
+            h_position=end-4.7*5.0*d->luma_wow;
+        } else if (!d->cvbs_mode && d->profile==GUI_RF_PROFILE_PAL_VHS) {
+            // PAL VHS: favor the cleaner trailing edge while preserving the
+            // timing reference at the sync pulse's leading edge.
+            double width=end-start;
+            if (width>4.0*5.0 && width<5.5*5.0) {
+                d->h_width_avg=d->h_width_avg>0.0 ? .98*d->h_width_avg+.02*width : width;
+                h_position=.3*start+.7*(end-d->h_width_avg);
+            }
+        }
+        d->h_positions[d->h_head]=h_position;
         d->h_head=(d->h_head+1u)%RF_PULSE_SIZE;
         if (d->h_count<RF_PULSE_SIZE) d->h_count++;
         d->status.hsync_count++;
