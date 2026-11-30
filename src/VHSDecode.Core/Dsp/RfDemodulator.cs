@@ -16,18 +16,6 @@ public sealed class RfDemodulator : IDisposable
         Vector128.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFU));
     private static readonly Vector256<float> FloatAbsoluteValueMask256 =
         Vector256.Create(BitConverter.UInt32BitsToSingle(0x7FFFFFFFU));
-    private static readonly Vector128<float> ApproxHilbertNegateRealMask128 =
-        Vector128.Create(0, int.MinValue, 0, int.MinValue).AsSingle();
-    private static readonly Vector256<float> ApproxHilbertNegateRealMask256 =
-        Vector256.Create(
-            0,
-            int.MinValue,
-            0,
-            int.MinValue,
-            0,
-            int.MinValue,
-            0,
-            int.MinValue).AsSingle();
     // Arrays are immutable after construction and shared process-wide. The
     // no-eviction lifetime matches the PocketFFT plan caches.
     private static readonly SingleCreationCache<int, double[]>
@@ -258,13 +246,13 @@ public sealed class RfDemodulator : IDisposable
 
         using VhsRealFftWorkspaceLease workspaceLease =
             _vhsRealFftWorkspacePool.Rent(input.Length);
-        VhsRealFftWorkspace workspace = workspaceLease.Workspace;
-        workspace.ForwardApproxResident(input, ApproxSpectrumSlot.First);
-        workspace.MultiplyApproxResident(
+        VhsApproxFftWorkspace workspace = workspaceLease.Workspace.Approx!;
+        workspace.Forward(input, ApproxSpectrumSlot.First);
+        workspace.Multiply(
             ApproxSpectrumSlot.First,
             halfSpectrumFilter,
             ApproxSpectrumSlot.Second);
-        workspace.InverseApproxResident(ApproxSpectrumSlot.Second, destination);
+        workspace.Inverse(ApproxSpectrumSlot.Second, destination);
     }
 
     public void Dispose()
@@ -624,18 +612,19 @@ public sealed class RfDemodulator : IDisposable
         ApproxSpectrumSlot? vhsRfFilteredApproxSlot = null;
         double[]? vhsEnvelopeSource = null;
         double[]? vhsRfFilteredReal = null;
-        bool useResidentApproxSpectra = _useResidentApproxSpectra
+        VhsApproxFftWorkspace? residentApprox = _useResidentApproxSpectra
             && useVhsRealRfPath
-            && vhsRealFftWorkspace!.UsesResidentApproxSpectra
             && !useNumpyComplexVhsAnalytic
-            && (rfHighBoost is null || rfHighBoost.Multiplier == 0.0);
-        if (produceApproxChroma && !useResidentApproxSpectra)
+            && (rfHighBoost is null || rfHighBoost.Multiplier == 0.0)
+                ? vhsRealFftWorkspace!.Approx
+                : null;
+        if (produceApproxChroma && residentApprox is null)
         {
             throw new InvalidOperationException(
                 "Approx frequency-domain chroma requires resident float32 input spectra; no partial fallback was performed.");
         }
         bool useResidentApproxTimeDomain = _useResidentApproxTimeDomain
-            && useResidentApproxSpectra
+            && residentApprox is not null
             && vhsEnvelopeFilter is not null
             && outputBuffers?.VideoFloat32 is not null
             && outputBuffers.VideoLowPassFloat32 is not null
@@ -648,7 +637,7 @@ public sealed class RfDemodulator : IDisposable
             && betamaxFscNotchHz is null
             && referenceFilters?.ClipDemodForVideo != true;
         bool vhsApproxTimeDomainComponentsReady = false;
-        if (useResidentApproxSpectra && approxFilterBank is not null)
+        if (residentApprox is not null && approxFilterBank is not null)
         {
             approxFilterBank.ValidateRealLength(input.Length);
         }
@@ -720,19 +709,19 @@ public sealed class RfDemodulator : IDisposable
 
             try
             {
-                if (useResidentApproxSpectra)
+                if (residentApprox is not null)
                 {
-                    workspace.ForwardApproxResident(
+                    residentApprox.Forward(
                         input,
                         ApproxSpectrumSlot.First);
 
                     if (approxChromaDestination is not null)
                     {
-                        workspace.MultiplyApproxResident(
+                        residentApprox.Multiply(
                             ApproxSpectrumSlot.First,
                             approxChromaFilter,
                             ApproxSpectrumSlot.HilbertHalf);
-                        workspace.InverseApproxResident(
+                        residentApprox.Inverse(
                             ApproxSpectrumSlot.HilbertHalf,
                             approxChromaDestination);
                     }
@@ -741,20 +730,20 @@ public sealed class RfDemodulator : IDisposable
                     {
                         if (approxFilterBank is null)
                         {
-                            workspace.MultiplyApproxResident(
+                            residentApprox.Multiply(
                                 ApproxSpectrumSlot.First,
                                 rfHighPassFilter,
                                 ApproxSpectrumSlot.Second);
                         }
                         else
                         {
-                            workspace.MultiplyApproxResident(
+                            residentApprox.Multiply(
                                 ApproxSpectrumSlot.First,
                                 approxFilterBank.RfHighPass,
                                 ApproxSpectrumSlot.Second);
                         }
                         rfHighPass = new double[input.Length];
-                        workspace.InverseApproxResident(
+                        residentApprox.Inverse(
                             ApproxSpectrumSlot.Second,
                             rfHighPass);
                     }
@@ -765,14 +754,14 @@ public sealed class RfDemodulator : IDisposable
 
                     if (approxFilterBank is null)
                     {
-                        workspace.MultiplyApproxResident(
+                        residentApprox.Multiply(
                             ApproxSpectrumSlot.First,
                             rfVideoFilter,
                             ApproxSpectrumSlot.Third);
                     }
                     else
                     {
-                        workspace.MultiplyApproxResident(
+                        residentApprox.Multiply(
                             ApproxSpectrumSlot.First,
                             approxFilterBank.RfVideo,
                             ApproxSpectrumSlot.Third);
@@ -782,7 +771,7 @@ public sealed class RfDemodulator : IDisposable
                     {
                         if (!approxFilterBank.RfMtfIsIdentity)
                         {
-                            workspace.MultiplyApproxResident(
+                            residentApprox.Multiply(
                                 ApproxSpectrumSlot.Third,
                                 approxFilterBank.RfMtf,
                                 ApproxSpectrumSlot.Second);
@@ -791,7 +780,7 @@ public sealed class RfDemodulator : IDisposable
                     }
                     else if (!rfMtfFilter.IsEmpty)
                     {
-                        workspace.MultiplyApproxResident(
+                        residentApprox.Multiply(
                             ApproxSpectrumSlot.Third,
                             rfMtfFilter,
                             ApproxSpectrumSlot.Second);
@@ -864,9 +853,9 @@ public sealed class RfDemodulator : IDisposable
 
             if (useResidentApproxTimeDomain)
             {
-                workspace.InverseApproxResident(
+                residentApprox!.Inverse(
                     vhsRfFilteredApproxSlot!.Value,
-                    workspace.ApproxRealInput);
+                    residentApprox.RealInput);
             }
             else
             {
@@ -874,11 +863,11 @@ public sealed class RfDemodulator : IDisposable
                 vhsEnvelopeSource = vhsRfFilteredReal;
             }
 
-            if (useResidentApproxSpectra)
+            if (residentApprox is not null)
             {
                 if (!useResidentApproxTimeDomain)
                 {
-                    workspace.InverseApproxResident(
+                    residentApprox.Inverse(
                         vhsRfFilteredApproxSlot!.Value,
                         vhsRfFilteredReal!);
                 }
@@ -1050,9 +1039,7 @@ public sealed class RfDemodulator : IDisposable
         {
             if (vhsRfFilteredApproxSlot is { } filteredSlot)
             {
-                BuildVhsAnalyticImaginaryApprox(
-                    filteredSlot,
-                    vhsRealFftWorkspace!);
+                residentApprox!.InverseHilbert(filteredSlot, vhsRealFftWorkspace!.Imaginary);
             }
             else
             {
@@ -1085,9 +1072,9 @@ public sealed class RfDemodulator : IDisposable
             ? ownedImmediateLaserDiscEnvelopeShape!
             : useResidentApproxTimeDomain
             ? BuildVhsEnvelope(
-                    vhsRealFftWorkspace!.ApproxRealInput,
+                    residentApprox!.RealInput,
                     vhsEnvelopeFilter!,
-                    vhsRealFftWorkspace.ApproxRealOutput,
+                    residentApprox.RealOutput,
                     reusableEnvelope,
                     vhsEnvelopeIppFilter)
             : vhsEnvelopeSource is not null && vhsEnvelopeFilter is not null
@@ -1166,9 +1153,7 @@ public sealed class RfDemodulator : IDisposable
 
         if (useResidentApproxTimeDomain)
         {
-            BuildVhsAnalyticImaginaryApproxResident(
-                vhsRfFilteredApproxSlot!.Value,
-                vhsRealFftWorkspace!);
+            residentApprox!.InverseHilbertInPlace(vhsRfFilteredApproxSlot!.Value);
             vhsApproxTimeDomainComponentsReady = true;
         }
 
@@ -1180,9 +1165,7 @@ public sealed class RfDemodulator : IDisposable
         {
             if (vhsRfFilteredApproxSlot is { } filteredSlot)
             {
-                BuildVhsAnalyticImaginaryApprox(
-                    filteredSlot,
-                    vhsRealFftWorkspace!);
+                residentApprox!.InverseHilbert(filteredSlot, vhsRealFftWorkspace!.Imaginary);
             }
             else
             {
@@ -1207,8 +1190,8 @@ public sealed class RfDemodulator : IDisposable
         Complex[] analyticOutput;
         if (vhsApproxTimeDomainComponentsReady)
         {
-            Span<float> real = vhsRealFftWorkspace!.ApproxRealInput;
-            Span<float> imaginary = vhsRealFftWorkspace.ApproxRealOutput;
+            Span<float> real = residentApprox!.RealInput;
+            Span<float> imaginary = residentApprox.RealOutput;
             demodRawFloat32 = outputBuffers!.VideoFloat32!;
             PortedMath.UnwrapHilbertVhsRustApproximation(
                 real,
@@ -1231,7 +1214,7 @@ public sealed class RfDemodulator : IDisposable
                     real,
                     imaginary,
                     diffDemodRepair,
-                    vhsRealFftWorkspace);
+                    vhsRealFftWorkspace!);
             }
             demodRaw = [];
             analyticOutput = [];
@@ -1390,7 +1373,7 @@ public sealed class RfDemodulator : IDisposable
         Complex[]? demodSpectrum = null;
         Complex[]? videoSpectrum = null;
         int activeSpectrumLength;
-        bool useCompactApproxFloat32Outputs = useResidentApproxSpectra
+        bool useCompactApproxFloat32Outputs = residentApprox is not null
             && outputBuffers?.VideoFloat32 is not null
             && outputBuffers.VideoLowPassFloat32 is not null
             && nonlinearDeemphasis is null
@@ -1402,30 +1385,30 @@ public sealed class RfDemodulator : IDisposable
         {
             VhsRealFftWorkspace workspace = vhsRealFftWorkspace!;
             activeSpectrumLength = vhsRealSpectrumLength;
-            if (useResidentApproxSpectra)
+            if (residentApprox is not null)
             {
                 if (demodRawFloat32 is not null)
                 {
-                    workspace.ForwardApproxResident(
+                    residentApprox.Forward(
                         demodRawFloat32,
                         ApproxSpectrumSlot.First);
                 }
                 else
                 {
-                    workspace.ForwardApproxResident(
+                    residentApprox.Forward(
                         demodVideoSource,
                         ApproxSpectrumSlot.First);
                 }
                 if (approxFilterBank is null)
                 {
-                    workspace.MultiplyApproxResident(
+                    residentApprox.Multiply(
                         ApproxSpectrumSlot.First,
                         videoFilter,
                         ApproxSpectrumSlot.Second);
                 }
                 else
                 {
-                    workspace.MultiplyApproxResident(
+                    residentApprox.Multiply(
                         ApproxSpectrumSlot.First,
                         approxFilterBank.Video,
                         ApproxSpectrumSlot.Second);
@@ -1434,7 +1417,7 @@ public sealed class RfDemodulator : IDisposable
                 {
                     videoFloat32 = outputBuffers!.VideoFloat32!;
                     video = [];
-                    workspace.InverseApproxResident(
+                    residentApprox.Inverse(
                         ApproxSpectrumSlot.Second,
                         videoFloat32);
                 }
@@ -1443,7 +1426,7 @@ public sealed class RfDemodulator : IDisposable
                     video = outputBuffers?.Video is { Length: > 0 } reusableVideo
                         ? reusableVideo
                         : new double[demodVideoLength];
-                    workspace.InverseApproxResident(
+                    residentApprox.Inverse(
                         ApproxSpectrumSlot.Second,
                         video);
                 }
@@ -1506,11 +1489,11 @@ public sealed class RfDemodulator : IDisposable
         }
 
         ReadOnlySpan<Complex> activeVideoSpectrum;
-        if (useResidentApproxSpectra
+        if (residentApprox is not null
             && (nonlinearDeemphasis is not null || subDeemphasis is not null))
         {
             videoSpectrum = vhsRealFftWorkspace!.Second;
-            vhsRealFftWorkspace.MaterializeApproxSpectrum(
+            residentApprox.MaterializeSpectrum(
                 ApproxSpectrumSlot.Second,
                 videoSpectrum);
             activeVideoSpectrum = videoSpectrum.AsSpan(0, activeSpectrumLength);
@@ -1538,18 +1521,18 @@ public sealed class RfDemodulator : IDisposable
         double[] videoLowPass;
         if (useVhsRealFft)
         {
-            if (useResidentApproxSpectra)
+            if (residentApprox is not null)
             {
                 if (approxFilterBank is null)
                 {
-                    vhsRealFftWorkspace!.MultiplyApproxResident(
+                    residentApprox.Multiply(
                         ApproxSpectrumSlot.First,
                         videoLowPassFilter,
                         ApproxSpectrumSlot.Second);
                 }
                 else
                 {
-                    vhsRealFftWorkspace!.MultiplyApproxResident(
+                    residentApprox.Multiply(
                         ApproxSpectrumSlot.First,
                         approxFilterBank.VideoLowPass05,
                         ApproxSpectrumSlot.Second);
@@ -1558,7 +1541,7 @@ public sealed class RfDemodulator : IDisposable
                 {
                     videoLowPassFloat32 = outputBuffers!.VideoLowPassFloat32!;
                     videoLowPass = [];
-                    vhsRealFftWorkspace.InverseApproxResident(
+                    residentApprox.Inverse(
                         ApproxSpectrumSlot.Second,
                         videoLowPassFloat32);
                 }
@@ -1567,7 +1550,7 @@ public sealed class RfDemodulator : IDisposable
                     videoLowPass = outputBuffers?.VideoLowPass is { Length: > 0 } reusableLowPass
                         ? reusableLowPass
                         : new double[demodVideoLength];
-                    vhsRealFftWorkspace.InverseApproxResident(
+                    residentApprox.Inverse(
                         ApproxSpectrumSlot.Second,
                         videoLowPass);
                 }
@@ -1623,10 +1606,10 @@ public sealed class RfDemodulator : IDisposable
             && (referenceFilters?.VideoBurst is not null
                 || referenceFilters?.VideoPilot is not null))
         {
-            if (useResidentApproxSpectra)
+            if (residentApprox is not null)
             {
                 demodSpectrum = vhsRealFftWorkspace!.First;
-                vhsRealFftWorkspace.MaterializeApproxSpectrum(
+                residentApprox.MaterializeSpectrum(
                     ApproxSpectrumSlot.First,
                     demodSpectrum);
             }
@@ -2249,80 +2232,6 @@ public sealed class RfDemodulator : IDisposable
         workspace.Inverse(
             workspace.HilbertHalf.AsSpan(0, filteredHalfSpectrum.Length),
             workspace.Imaginary);
-    }
-
-    private static void BuildVhsAnalyticImaginaryApprox(
-        ApproxSpectrumSlot filteredSlot,
-        VhsRealFftWorkspace workspace)
-    {
-        workspace.PrepareApproxHilbertSpectrum(filteredSlot);
-        workspace.InverseApproxResident(
-            ApproxSpectrumSlot.HilbertHalf,
-            workspace.Imaginary);
-    }
-
-    private static void BuildVhsAnalyticImaginaryApproxResident(
-        ApproxSpectrumSlot filteredSlot,
-        VhsRealFftWorkspace workspace)
-    {
-        // The resident time-domain path has already consumed this spectrum's
-        // real inverse and does not read the filtered bins again.
-        workspace.PrepareApproxHilbertSpectrumInPlace(filteredSlot);
-        workspace.InverseApproxResident(
-            filteredSlot,
-            workspace.ApproxRealOutput);
-    }
-
-    internal static unsafe void PrepareApproxHilbertSpectrumInPlace(
-        Span<Complex32> spectrum)
-    {
-        if (spectrum.Length < 2)
-        {
-            throw new ArgumentException(
-                "A real half-spectrum must contain DC and Nyquist bins.",
-                nameof(spectrum));
-        }
-
-        int nyquistIndex = spectrum.Length - 1;
-        int index = 1;
-        fixed (Complex32* spectrumPointer = spectrum)
-        {
-            float* values = (float*)spectrumPointer;
-            if (Avx.IsSupported)
-            {
-                for (; index + 3 < nyquistIndex; index += 4)
-                {
-                    Vector256<float> bins = Avx.LoadVector256(values + (index * 2));
-                    Vector256<float> swapped = Avx.Permute(bins, 0xB1);
-                    Avx.Store(
-                        values + (index * 2),
-                        Avx.Xor(swapped, ApproxHilbertNegateRealMask256));
-                }
-            }
-
-            if (Sse.IsSupported)
-            {
-                for (; index + 1 < nyquistIndex; index += 2)
-                {
-                    Vector128<float> bins = Sse.LoadVector128(values + (index * 2));
-                    Vector128<float> swapped = Sse.Shuffle(bins, bins, 0xB1);
-                    Sse.Store(
-                        values + (index * 2),
-                        Sse.Xor(swapped, ApproxHilbertNegateRealMask128));
-                }
-            }
-        }
-
-        for (; index < nyquistIndex; index++)
-        {
-            Complex32 value = spectrum[index];
-            spectrum[index] = new Complex32(
-                value.Imaginary,
-                -value.Real);
-        }
-
-        spectrum[0] = default;
-        spectrum[nyquistIndex] = default;
     }
 
     private static void PrepareVhsAnalyticImaginarySpectrum(
@@ -3100,853 +3009,6 @@ public sealed class RfDemodulator : IDisposable
 
         public void Dispose()
             => _completion.Dispose();
-    }
-
-    private enum ApproxSpectrumSlot
-    {
-        First,
-        Second,
-        Third,
-        HilbertHalf
-    }
-
-    private sealed class VhsRealFftWorkspace : IDisposable
-    {
-        private readonly IVhsCudaRealFft? _cudaFft;
-        private readonly IVhsRealFftPlan? _fftPlan;
-        private readonly IVhsRealFftPlan? _companionFftPlan;
-        private readonly bool _useIppComplexMultiply;
-        private readonly IppRealFft32? _ippFft32;
-        private readonly ApproxProvider? _approxProvider;
-        private readonly float[]? _approxRealInput;
-        private readonly float[]? _approxRealOutput;
-        private readonly Complex32[]? _approxFirstSpectrum;
-        private readonly Complex32[]? _approxSecondSpectrum;
-        private readonly Complex32[]? _approxThirdSpectrum;
-        private readonly Complex32[]? _approxHilbertHalfSpectrum;
-        private Complex[]? _first;
-        private Complex[]? _second;
-        private Complex[]? _third;
-        private Complex[]? _hilbertHalf;
-        private Complex[]? _diffedAnalytic;
-        private Complex[]? _fullAnalytic;
-        private Complex[]? _rfFilteredSpectrum;
-        private double[]? _real;
-        private double[]? _imaginary;
-        private double[]? _rawEnvelope;
-
-        public VhsRealFftWorkspace(
-            int realLength,
-            DspBackend dspBackend,
-            Func<int, IVhsRealFftPlan> createFftPlan,
-            bool useCompanionPlan,
-            ApproxProvider? approxProvider,
-            IVhsCudaRealFft? cudaFft)
-        {
-            if (cudaFft is not null && cudaFft.RealLength != realLength)
-            {
-                throw new InvalidOperationException("VHS Current CUDA FFT does not support this RF block length.");
-            }
-
-            _cudaFft = cudaFft;
-            _useIppComplexMultiply = dspBackend == DspBackend.IppFast;
-            RealLength = realLength;
-            SpectrumLength = (realLength / 2) + 1;
-            if (dspBackend != DspBackend.ApproxFast)
-            {
-                _first = new Complex[SpectrumLength];
-                _second = new Complex[SpectrumLength];
-                _third = new Complex[SpectrumLength];
-                _hilbertHalf = new Complex[SpectrumLength];
-                _diffedAnalytic = new Complex[realLength];
-                _fullAnalytic = new Complex[realLength];
-                _real = new double[realLength];
-                _imaginary = new double[realLength];
-                _rawEnvelope = new double[realLength];
-                if (cudaFft is null)
-                {
-                    _fftPlan = createFftPlan(realLength);
-                }
-
-                try
-                {
-                    // Parallel transforms need independently disposable plans from the same factory.
-                    if (useCompanionPlan)
-                    {
-                        _companionFftPlan = createFftPlan(realLength);
-                    }
-                }
-                catch (InvalidOperationException)
-                {
-                    // An unavailable companion leaves the primary inverse executable in serial.
-                }
-                catch
-                {
-                    _fftPlan?.Dispose();
-                    throw;
-                }
-            }
-            else
-            {
-                _approxProvider = approxProvider
-                    ?? VHSDecode.Core.Dsp.ApproxProvider.Managed;
-                _approxRealInput = new float[realLength];
-                _approxRealOutput = new float[realLength];
-                _approxFirstSpectrum = new Complex32[SpectrumLength];
-                _approxSecondSpectrum = new Complex32[SpectrumLength];
-                _approxThirdSpectrum = new Complex32[SpectrumLength];
-                _approxHilbertHalfSpectrum = new Complex32[SpectrumLength];
-                if (_approxProvider == VHSDecode.Core.Dsp.ApproxProvider.Ipp)
-                {
-                    _ippFft32 = new IppRealFft32(realLength);
-                }
-            }
-        }
-
-        public int RealLength { get; }
-
-        public int SpectrumLength { get; }
-
-        public Complex[] First =>
-            _first ??= new Complex[SpectrumLength];
-
-        public Complex[] Second =>
-            _second ??= new Complex[SpectrumLength];
-
-        public Complex[] Third =>
-            _third ??= new Complex[SpectrumLength];
-
-        public Complex[] HilbertHalf =>
-            _hilbertHalf ??= new Complex[SpectrumLength];
-
-        public Complex[] DiffedAnalytic
-        {
-            get => _diffedAnalytic ??= new Complex[RealLength];
-            private set => _diffedAnalytic = value;
-        }
-
-        public Complex[] FullAnalytic
-        {
-            get => _fullAnalytic ??= new Complex[RealLength];
-            private set => _fullAnalytic = value;
-        }
-
-        public Complex[] RfFilteredSpectrum =>
-            _rfFilteredSpectrum ??= new Complex[RealLength];
-
-        public double[] Real => _real ??= new double[RealLength];
-
-        public double[] Imaginary => _imaginary ??= new double[RealLength];
-
-        public double[] RawEnvelope =>
-            _rawEnvelope ??= new double[RealLength];
-
-        public float[] ApproxRealInput => _approxRealInput
-            ?? throw new InvalidOperationException(
-                "Approx float32 time-domain storage is unavailable for this workspace.");
-
-        public float[] ApproxRealOutput => _approxRealOutput
-            ?? throw new InvalidOperationException(
-                "Approx float32 time-domain storage is unavailable for this workspace.");
-        public bool CanParallelizeIppInverseStaging => _companionFftPlan is not null;
-
-        public bool UsesResidentApproxSpectra => _approxProvider is not null;
-
-        public void Forward(ReadOnlySpan<double> input, Complex[] output)
-        {
-            if (_cudaFft is not null)
-            {
-                _cudaFft.Forward(input, output.AsSpan(0, SpectrumLength));
-                return;
-            }
-
-            if (_approxProvider is not null)
-            {
-                ForwardApprox(input, output);
-                return;
-            }
-
-            _fftPlan!.Forward(input, output);
-        }
-
-        public void ForwardOwned(double[] input, Complex[] output)
-        {
-            if (_cudaFft is not null)
-            {
-                _cudaFft.Forward(input, output.AsSpan(0, SpectrumLength));
-                return;
-            }
-
-            if (_approxProvider is not null)
-            {
-                ForwardApprox(input, output);
-                return;
-            }
-
-            _fftPlan!.ForwardOwned(input, output);
-        }
-
-        public void Inverse(ReadOnlySpan<Complex> input, double[] output)
-        {
-            if (_cudaFft is not null)
-            {
-                _cudaFft.Inverse(input[..SpectrumLength], output.AsSpan(0, RealLength));
-                return;
-            }
-
-            if (_approxProvider is not null)
-            {
-                InverseApprox(input, output);
-                return;
-            }
-
-            _fftPlan!.Inverse(input, output);
-        }
-
-        public void CompleteNumpyAnalyticInverse(int inputLength)
-        {
-            if (inputLength != RealLength)
-            {
-                throw new ArgumentException(
-                    "Analytic FFT input length does not match the workspace length.",
-                    nameof(inputLength));
-            }
-
-            Complex[] spectrum = DiffedAnalytic;
-            Complex[] scratch = FullAnalytic;
-            Complex[] transformed = PocketFftComplex.InverseOwned(
-                spectrum,
-                scratch);
-            FullAnalytic = transformed;
-            DiffedAnalytic = ReferenceEquals(transformed, spectrum)
-                ? scratch
-                : spectrum;
-        }
-
-        public void InverseCompanion(
-            ReadOnlySpan<Complex> input,
-            double[] output)
-        {
-            IVhsRealFftPlan companion = _companionFftPlan
-                ?? throw new InvalidOperationException(
-                    "A companion IPP FFT plan was not configured for this workspace.");
-            companion.Inverse(input, output);
-        }
-
-        public void Multiply(
-            ReadOnlySpan<Complex> left,
-            ReadOnlySpan<Complex> right,
-            Span<Complex> output)
-        {
-            if (_approxProvider is not null)
-            {
-                MultiplyApprox(left, right, output);
-                return;
-            }
-
-            if (!_useIppComplexMultiply)
-            {
-                NumpyComplexMultiply.Apply(left, right, output);
-                return;
-            }
-
-            IppComplex64Vector.Multiply(left, right, output);
-        }
-
-        public void ForwardApproxResident(
-            ReadOnlySpan<double> input,
-            ApproxSpectrumSlot outputSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            if (input.Length != RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx FFT input length does not match the workspace length.",
-                    nameof(input));
-            }
-
-            CopyFloat64ToFloat32(input, _approxRealInput!);
-            Complex32[] output = GetApproxSpectrum(outputSlot);
-            if (_ippFft32 is not null)
-            {
-                _ippFft32.Forward(_approxRealInput, output);
-                return;
-            }
-
-            PocketFftReal32.ForwardPowerOfTwo(
-                _approxRealInput,
-                _approxRealOutput!,
-                output);
-        }
-
-        public void ForwardApproxResident(
-            ReadOnlySpan<float> input,
-            ApproxSpectrumSlot outputSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            if (input.Length != RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx FFT input length does not match the workspace length.",
-                    nameof(input));
-            }
-
-            Complex32[] output = GetApproxSpectrum(outputSlot);
-            if (_ippFft32 is not null)
-            {
-                _ippFft32.Forward(input, output);
-                return;
-            }
-
-            PocketFftReal32.ForwardPowerOfTwo(
-                input,
-                _approxRealOutput!,
-                output);
-        }
-
-        public void InverseApproxResident(
-            ApproxSpectrumSlot inputSlot,
-            Span<double> output)
-        {
-            if (output.Length < RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx inverse FFT output is shorter than the workspace length.",
-                    nameof(output));
-            }
-
-            TransformInverseApproxResident(inputSlot);
-            CopyFloat32ToFloat64(_approxRealOutput!, output[..RealLength]);
-        }
-
-        public void InverseApproxResident(
-            ApproxSpectrumSlot inputSlot,
-            Span<float> output)
-        {
-            if (output.Length < RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx inverse FFT output is shorter than the workspace length.",
-                    nameof(output));
-            }
-
-            TransformInverseApproxResident(inputSlot);
-            _approxRealOutput!.AsSpan(0, RealLength).CopyTo(output);
-        }
-
-        public void InverseApproxResident(
-            ApproxSpectrumSlot inputSlot,
-            float[] output)
-        {
-            ArgumentNullException.ThrowIfNull(output);
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            if (output.Length != RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx inverse FFT output length must match the workspace length.",
-                    nameof(output));
-            }
-
-            Complex32[] input = GetApproxSpectrum(inputSlot);
-            if (_ippFft32 is not null)
-            {
-                _ippFft32.Inverse(input, output);
-                return;
-            }
-
-            PocketFftReal32.InversePowerOfTwo(input, output);
-        }
-
-        private void TransformInverseApproxResident(ApproxSpectrumSlot inputSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            Complex32[] input = GetApproxSpectrum(inputSlot);
-            if (_ippFft32 is not null)
-            {
-                _ippFft32.Inverse(input, _approxRealOutput!);
-            }
-            else
-            {
-                PocketFftReal32.InversePowerOfTwo(
-                    input,
-                    _approxRealOutput!);
-            }
-        }
-
-        public void MultiplyApproxResident(
-            ApproxSpectrumSlot leftSlot,
-            ReadOnlySpan<Complex> right,
-            ApproxSpectrumSlot outputSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            if (right.IsEmpty)
-            {
-                Complex32[] source = GetApproxSpectrum(leftSlot);
-                Complex32[] destination = GetApproxSpectrum(outputSlot);
-                if (!ReferenceEquals(source, destination))
-                {
-                    source.CopyTo(destination, 0);
-                }
-
-                return;
-            }
-
-            if (right.Length != SpectrumLength && right.Length != RealLength)
-            {
-                throw new ArgumentException(
-                    "Frequency filter length must match the real block or half-spectrum length.",
-                    nameof(right));
-            }
-
-            Complex32[] left = GetApproxSpectrum(leftSlot);
-            Complex32[] output = GetApproxSpectrum(outputSlot);
-            for (int index = 0; index < SpectrumLength; index++)
-            {
-                float leftReal = left[index].Real;
-                float leftImaginary = left[index].Imaginary;
-                float rightReal = (float)right[index].Real;
-                float rightImaginary = (float)right[index].Imaginary;
-                output[index] = new Complex32(
-                    (leftReal * rightReal) - (leftImaginary * rightImaginary),
-                    (leftReal * rightImaginary) + (leftImaginary * rightReal));
-            }
-        }
-
-        public void MultiplyApproxResident(
-            ApproxSpectrumSlot leftSlot,
-            ReadOnlySpan<Complex32> right,
-            ApproxSpectrumSlot outputSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            if (right.Length != SpectrumLength)
-            {
-                throw new ArgumentException(
-                    "Float32 frequency filter length must match the real half-spectrum length.",
-                    nameof(right));
-            }
-
-            Complex32[] left = GetApproxSpectrum(leftSlot);
-            Complex32[] output = GetApproxSpectrum(outputSlot);
-            for (int index = 0; index < SpectrumLength; index++)
-            {
-                float leftReal = left[index].Real;
-                float leftImaginary = left[index].Imaginary;
-                float rightReal = right[index].Real;
-                float rightImaginary = right[index].Imaginary;
-                output[index] = new Complex32(
-                    (leftReal * rightReal) - (leftImaginary * rightImaginary),
-                    (leftReal * rightImaginary) + (leftImaginary * rightReal));
-            }
-        }
-
-        public void PrepareApproxHilbertSpectrum(
-            ApproxSpectrumSlot filteredSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            Complex32[] filtered = GetApproxSpectrum(filteredSlot);
-            Complex32[] hilbert = GetApproxSpectrum(ApproxSpectrumSlot.HilbertHalf);
-            hilbert[0] = default;
-            for (int index = 1; index < SpectrumLength - 1; index++)
-            {
-                hilbert[index] = new Complex32(
-                    filtered[index].Imaginary,
-                    -filtered[index].Real);
-            }
-
-            hilbert[^1] = default;
-        }
-
-        public void PrepareApproxHilbertSpectrumInPlace(
-            ApproxSpectrumSlot filteredSlot)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            RfDemodulator.PrepareApproxHilbertSpectrumInPlace(
-                GetApproxSpectrum(filteredSlot));
-        }
-
-        public void MaterializeApproxSpectrum(
-            ApproxSpectrumSlot sourceSlot,
-            Span<Complex> destination)
-        {
-            if (_approxProvider is null)
-            {
-                throw new InvalidOperationException(
-                    "Resident float32 spectra are available only for the approx-fast backend.");
-            }
-
-            if (destination.Length < SpectrumLength)
-            {
-                throw new ArgumentException(
-                    "Approx spectrum destination is shorter than the real half-spectrum.",
-                    nameof(destination));
-            }
-
-            Complex32[] source = GetApproxSpectrum(sourceSlot);
-            for (int index = 0; index < SpectrumLength; index++)
-            {
-                destination[index] = new Complex(
-                    source[index].Real,
-                    source[index].Imaginary);
-            }
-        }
-
-        private Complex32[] GetApproxSpectrum(ApproxSpectrumSlot slot)
-            => slot switch
-            {
-                ApproxSpectrumSlot.First => _approxFirstSpectrum!,
-                ApproxSpectrumSlot.Second => _approxSecondSpectrum!,
-                ApproxSpectrumSlot.Third => _approxThirdSpectrum!,
-                ApproxSpectrumSlot.HilbertHalf => _approxHilbertHalfSpectrum!,
-                _ => throw new ArgumentOutOfRangeException(nameof(slot), slot, null)
-            };
-
-        private void ForwardApprox(
-            ReadOnlySpan<double> input,
-            Span<Complex> output)
-        {
-            if (input.Length != RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx FFT input length does not match the workspace length.",
-                    nameof(input));
-            }
-
-            int spectrumLength = (RealLength / 2) + 1;
-            if (output.Length < spectrumLength)
-            {
-                throw new ArgumentException(
-                    "Approx FFT output is shorter than the real half-spectrum.",
-                    nameof(output));
-            }
-
-            ForwardApproxResident(input, ApproxSpectrumSlot.First);
-            MaterializeApproxSpectrum(ApproxSpectrumSlot.First, output);
-        }
-
-        private void InverseApprox(
-            ReadOnlySpan<Complex> input,
-            Span<double> output)
-        {
-            int spectrumLength = (RealLength / 2) + 1;
-            if (input.Length != spectrumLength)
-            {
-                throw new ArgumentException(
-                    "Approx inverse FFT input length does not match the workspace half-spectrum.",
-                    nameof(input));
-            }
-
-            if (output.Length < RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx inverse FFT output is shorter than the workspace length.",
-                    nameof(output));
-            }
-
-            Complex32[] spectrum = GetApproxSpectrum(ApproxSpectrumSlot.First);
-            for (int index = 0; index < spectrumLength; index++)
-            {
-                spectrum[index] = new Complex32(
-                    (float)input[index].Real,
-                    (float)input[index].Imaginary);
-            }
-
-            InverseApproxResident(ApproxSpectrumSlot.First, output);
-        }
-
-        private static void MultiplyApprox(
-            ReadOnlySpan<Complex> left,
-            ReadOnlySpan<Complex> right,
-            Span<Complex> output)
-        {
-            if (left.Length != right.Length || left.Length != output.Length)
-            {
-                throw new ArgumentException(
-                    "Approx complex multiply spans must have identical lengths.");
-            }
-
-            for (int index = 0; index < output.Length; index++)
-            {
-                float leftReal = (float)left[index].Real;
-                float leftImaginary = (float)left[index].Imaginary;
-                float rightReal = (float)right[index].Real;
-                float rightImaginary = (float)right[index].Imaginary;
-                output[index] = new Complex(
-                    (leftReal * rightReal) - (leftImaginary * rightImaginary),
-                    (leftReal * rightImaginary) + (leftImaginary * rightReal));
-            }
-        }
-
-        public void WidenApproxTimeDomain(
-            ReadOnlySpan<float> input,
-            Span<double> output)
-        {
-            if (input.Length != RealLength || output.Length < RealLength)
-            {
-                throw new ArgumentException(
-                    "Approx time-domain buffers must match the workspace length.");
-            }
-
-            CopyFloat32ToFloat64(input, output[..RealLength]);
-        }
-
-        public void NarrowTimeDomain(
-            ReadOnlySpan<double> input,
-            Span<float> output)
-        {
-            if (input.Length < RealLength || output.Length != RealLength)
-            {
-                throw new ArgumentException(
-                    "Time-domain buffers must match the workspace length.");
-            }
-
-            CopyFloat64ToFloat32(input[..RealLength], output);
-        }
-
-        private static unsafe void CopyFloat64ToFloat32(
-            ReadOnlySpan<double> input,
-            Span<float> output)
-        {
-            int index = 0;
-            if (Avx.IsSupported)
-            {
-                fixed (double* inputPointer = input)
-                fixed (float* outputPointer = output)
-                {
-                    int vectorizedEnd = input.Length - (input.Length % 4);
-                    for (; index < vectorizedEnd; index += 4)
-                    {
-                        Sse.Store(
-                            outputPointer + index,
-                            Avx.ConvertToVector128Single(
-                                Avx.LoadVector256(inputPointer + index)));
-                    }
-                }
-            }
-
-            for (; index < input.Length; index++)
-            {
-                output[index] = (float)input[index];
-            }
-        }
-
-        private static unsafe void CopyFloat32ToFloat64(
-            ReadOnlySpan<float> input,
-            Span<double> output)
-        {
-            int index = 0;
-            if (Avx.IsSupported)
-            {
-                fixed (float* inputPointer = input)
-                fixed (double* outputPointer = output)
-                {
-                    int vectorizedEnd = input.Length - (input.Length % 4);
-                    for (; index < vectorizedEnd; index += 4)
-                    {
-                        Avx.Store(
-                            outputPointer + index,
-                            Avx.ConvertToVector256Double(
-                                Sse.LoadVector128(inputPointer + index)));
-                    }
-                }
-            }
-
-            for (; index < input.Length; index++)
-            {
-                output[index] = input[index];
-            }
-        }
-
-        public void Dispose()
-        {
-            try
-            {
-                _companionFftPlan?.Dispose();
-            }
-            finally
-            {
-                try
-                {
-                    _fftPlan?.Dispose();
-                }
-                finally
-                {
-                    _ippFft32?.Dispose();
-                }
-            }
-        }
-    }
-
-    private sealed class VhsRealFftWorkspacePool : IDisposable
-    {
-        // The VHS producer caps normal block concurrency at eight; retain one extra wave
-        // for direct callers without allowing large workspaces to spread per thread.
-        private const int MaximumRetainedWorkspaces = 16;
-        private readonly ConcurrentStack<VhsRealFftWorkspace> _available = new();
-        private readonly DspBackend _dspBackend;
-        private readonly Func<int, IVhsRealFftPlan> _createFftPlan;
-        private readonly bool _useCompanionPlan;
-        private readonly ApproxProvider? _approxProvider;
-        private readonly IVhsCudaRealFft? _cudaFft;
-        private int _retainedCount;
-        private int _disposed;
-
-        public VhsRealFftWorkspacePool(
-            DspBackend dspBackend,
-            Func<int, IVhsRealFftPlan> createFftPlan,
-            bool useCompanionPlan,
-            ApproxProvider? approxProvider,
-            IVhsCudaRealFft? cudaFft)
-        {
-            _cudaFft = cudaFft;
-            _dspBackend = dspBackend;
-            _createFftPlan = createFftPlan;
-            _useCompanionPlan = useCompanionPlan;
-            _approxProvider = approxProvider;
-        }
-
-        public VhsRealFftWorkspaceLease Rent(int realLength)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            while (_available.TryPop(out VhsRealFftWorkspace? workspace))
-            {
-                Interlocked.Decrement(ref _retainedCount);
-                if (workspace.RealLength == realLength)
-                {
-                    return new VhsRealFftWorkspaceLease(this, workspace);
-                }
-
-                workspace.Dispose();
-            }
-
-            return new VhsRealFftWorkspaceLease(
-                this,
-                new VhsRealFftWorkspace(
-                    realLength,
-                    _dspBackend,
-                    _createFftPlan,
-                    _useCompanionPlan,
-                    _approxProvider,
-                    _cudaFft));
-        }
-
-        public void Return(VhsRealFftWorkspace workspace)
-        {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                workspace.Dispose();
-                return;
-            }
-
-            while (true)
-            {
-                int retained = Volatile.Read(ref _retainedCount);
-                if (retained >= MaximumRetainedWorkspaces)
-                {
-                    workspace.Dispose();
-                    return;
-                }
-
-                if (Interlocked.CompareExchange(
-                    ref _retainedCount,
-                    retained + 1,
-                    retained) == retained)
-                {
-                    _available.Push(workspace);
-                    if (Volatile.Read(ref _disposed) != 0)
-                    {
-                        DrainAvailable();
-                    }
-
-                    return;
-                }
-            }
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            {
-                return;
-            }
-
-            DrainAvailable();
-        }
-
-        private void DrainAvailable()
-        {
-            while (_available.TryPop(out VhsRealFftWorkspace? workspace))
-            {
-                Interlocked.Decrement(ref _retainedCount);
-                workspace.Dispose();
-            }
-        }
-    }
-
-    private sealed class VhsRealFftWorkspaceLease : IDisposable
-    {
-        private VhsRealFftWorkspacePool? _owner;
-        private VhsRealFftWorkspace? _workspace;
-
-        public VhsRealFftWorkspaceLease(
-            VhsRealFftWorkspacePool owner,
-            VhsRealFftWorkspace workspace)
-        {
-            _owner = owner;
-            _workspace = workspace;
-        }
-
-        public VhsRealFftWorkspace Workspace =>
-            _workspace ?? throw new ObjectDisposedException(nameof(VhsRealFftWorkspaceLease));
-
-        public void Dispose()
-        {
-            VhsRealFftWorkspace? workspace = Interlocked.Exchange(ref _workspace, null);
-            VhsRealFftWorkspacePool? owner = Interlocked.Exchange(ref _owner, null);
-            if (workspace is not null && owner is not null)
-            {
-                owner.Return(workspace);
-            }
-        }
     }
 
     private static bool ApplyVhsComplexRfHighBoostIfPresent(

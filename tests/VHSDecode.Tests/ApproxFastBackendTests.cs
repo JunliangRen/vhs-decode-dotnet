@@ -865,7 +865,7 @@ public sealed class ApproxFastBackendTests
                         BitConverter.UInt32BitsToSingle(realBits ^ 0x80000000U));
             }
 
-            RfDemodulator.PrepareApproxHilbertSpectrumInPlace(actual);
+            VhsApproxFftWorkspace.PrepareHilbertSpectrumInPlace(actual);
 
             AssertComplex32BitsEqual(expected, actual);
         }

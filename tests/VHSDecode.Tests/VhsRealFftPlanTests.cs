@@ -96,6 +96,38 @@ public sealed class VhsRealFftPlanTests
         Assert.Equal(1, Assert.Single(plans).Disposals);
     }
 
+    [Fact]
+    public void WorkspaceLeasesReusePlansAndKeepInFlightPlansAliveDuringShutdown()
+    {
+        var plans = new List<RecordingPlan>();
+        using var pool = new VhsRealFftWorkspacePool(DspBackend.Exact, size =>
+        {
+            var plan = new RecordingPlan(VhsRealFftPlans.CreateManaged(size));
+            plans.Add(plan);
+            return plan;
+        }, useCompanionPlan: false, approxProvider: null, cudaFft: null);
+
+        using var first = pool.Rent(8);
+        using var second = pool.Rent(8);
+        var original = first.Workspace;
+        Assert.NotSame(original, second.Workspace);
+
+        first.Dispose();
+        using var reused = pool.Rent(8);
+        Assert.Same(original, reused.Workspace);
+        reused.Dispose();
+        using var resized = pool.Rent(16);
+        Assert.Equal(1, plans[0].Disposals);
+
+        pool.Dispose();
+        Assert.Equal(0, plans[1].Disposals);
+        Assert.Equal(0, plans[2].Disposals);
+        Assert.Throws<ObjectDisposedException>(() => pool.Rent(8));
+        Parallel.Invoke(second.Dispose, second.Dispose);
+        resized.Dispose();
+        Assert.All(plans, plan => Assert.Equal(1, plan.Disposals));
+    }
+
     private static Func<int, IVhsRealFftPlan> SelectFactory(bool useIpp)
     {
         if (useIpp)

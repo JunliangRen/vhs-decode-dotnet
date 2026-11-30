@@ -54,21 +54,13 @@ public sealed class RfBlockStreamDecoder : IDisposable
     internal const int MinimumExpandedCurrentVhsWorkerThreads = 20;
     internal const int MaximumPrefetchBlocks = 32;
     private readonly RfBlockDecodePipeline _pipeline;
-    private readonly Dictionary<long, RfPipelineBlock> _decodedBlockCache = [];
-    private readonly Dictionary<long, RfPipelineBlock> _prefetchedBlockCache = [];
-    private readonly Dictionary<long, RfPipelineBlock> _sequentialBlockCache = [];
+    private readonly RfBlockPrefetcher _prefetcher;
     private readonly Dictionary<long, Complex[]> _laserDiscCompatibilityMtfByBlock = [];
     private readonly List<RfPipelineBlock> _serialDeferredReleases = [];
-    private readonly int _decodedBlockCacheCapacity;
     private readonly int _laserDiscCompatibilityPrefetchBlocks;
     private Complex[]? _activeLaserDiscCompatibilityMtf;
-    private Stream? _decodedBlockCacheStream;
-    private long? _lastReadFirstBlock;
-    private long? _lastSequentialDecodedBlock;
-    private PrefetchOperation? _prefetchOperation;
     private VhsPayloadMaterializer? _activeVhsPayload;
     private int _cacheOperationState;
-    private int _prefetchCancellationCount;
     private readonly ReusableSpanBuffers?[] _reusableSpanBuffers = new ReusableSpanBuffers?[ReusableSpanBufferSetCapacity];
     private readonly bool _useApproxFloat32Sync;
     private readonly bool _useApproxFloat32FieldPayloads;
@@ -131,7 +123,9 @@ public sealed class RfBlockStreamDecoder : IDisposable
         PrefetchWorkerThreads = Math.Min(
             Math.Min(WorkerThreads, PrefetchBlocks),
             prefetchWorkerLimit);
-        _decodedBlockCacheCapacity = checked(DecodedBlockCacheCapacity + PrefetchBlocks);
+        BlockCache = new RfDecodedBlockCache(pipeline, checked(DecodedBlockCacheCapacity + PrefetchBlocks));
+        _prefetcher = new RfBlockPrefetcher(
+            pipeline, BlockCache, BlockLength, BlockStride, PrefetchBlocks, PrefetchWorkerThreads);
         _laserDiscCompatibilityPrefetchBlocks = laserDiscCompatibilityPrefetchBlocks;
     }
 
@@ -152,14 +146,9 @@ public sealed class RfBlockStreamDecoder : IDisposable
         {
             if (Volatile.Read(ref _hasStartedRead) != 0
                 || _ownedImmediateReader is not null
-                || _decodedBlockCacheStream is not null
-                || _lastReadFirstBlock is not null
-                || _lastSequentialDecodedBlock is not null
-                || _prefetchOperation is not null
+                || !BlockCache.IsUnused
+                || _prefetcher.HasActiveOperation
                 || _activeVhsPayload is not null
-                || _decodedBlockCache.Count != 0
-                || _prefetchedBlockCache.Count != 0
-                || _sequentialBlockCache.Count != 0
                 || _laserDiscCompatibilityMtfByBlock.Count != 0
                 || _serialDeferredReleases.Count != 0
                 || _reusableSpanBuffers.Any(static buffers => buffers is not null))
@@ -489,9 +478,11 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
     internal int PrefetchWorkerThreads { get; }
 
-    internal int PrefetchCancellationCount => Volatile.Read(ref _prefetchCancellationCount);
+    internal int PrefetchCancellationCount => _prefetcher.CancellationCount;
 
-    internal int CachedDecodedBlockCount => _decodedBlockCache.Count;
+    internal RfDecodedBlockCache BlockCache { get; }
+
+    internal int CachedDecodedBlockCount => BlockCache.DecodedCount;
 
     internal IDisposable PushDiagnosticLogger(Action<string, string> diagnosticLogger)
         => _pipeline.PushDiagnosticLogger(diagnosticLogger);
@@ -501,28 +492,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
             ? response
             : null;
 
-    internal int CachedPrefetchedBlockCount
-    {
-        get
-        {
-            int completedActiveBlocks = 0;
-            PrefetchOperation? operation = Volatile.Read(ref _prefetchOperation);
-            if (operation is not null)
-            {
-                foreach (PrefetchSlot slot in operation.Slots)
-                {
-                    if (!slot.Harvested
-                        && slot.Completion.Task is { IsCompletedSuccessfully: true } completed
-                        && completed.Result is not null)
-                    {
-                        completedActiveBlocks++;
-                    }
-                }
-            }
-
-            return _prefetchedBlockCache.Count + completedActiveBlocks;
-        }
-    }
+    internal int CachedPrefetchedBlockCount => BlockCache.PrefetchedCount + _prefetcher.CompletedBlockCount;
 
     internal static int RecommendedPrefetchBlocks(int workerThreads, int processorCount)
     {
@@ -586,13 +556,8 @@ public sealed class RfBlockStreamDecoder : IDisposable
         EnterOrdinaryCacheOperation();
         try
         {
-            FinishPrefetch(cancel: true, suppressFailures: true);
-            ClearBlockCache(_decodedBlockCache);
-            ClearBlockCache(_prefetchedBlockCache);
-            ClearBlockCache(_sequentialBlockCache);
-            _decodedBlockCacheStream = null;
-            _lastReadFirstBlock = null;
-            _lastSequentialDecodedBlock = null;
+            _prefetcher.Cancel();
+            BlockCache.Reset();
             _laserDiscCompatibilityMtfByBlock.Clear();
         }
         finally
@@ -1138,12 +1103,9 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
         if (WorkerThreads <= 1 || firstBlock == lastBlock || _pipeline.RequiresSequentialBlockDecode)
         {
-            if (_pipeline.RequiresSequentialBlockDecode && _sequentialBlockCache.Count > 0)
+            if (_pipeline.RequiresSequentialBlockDecode)
             {
-                foreach (long staleBlock in _sequentialBlockCache.Keys.Where(block => block < firstBlock).ToArray())
-                {
-                    RemoveAndReleaseBlock(_sequentialBlockCache, staleBlock);
-                }
+                BlockCache.PruneSequentialBefore(firstBlock);
             }
 
             List<RfPipelineBlock> deferredReleases = _serialDeferredReleases;
@@ -1152,7 +1114,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                 for (long block = firstBlock; block <= lastBlock; block++)
                 {
                     if (_pipeline.RequiresSequentialBlockDecode
-                        && _lastSequentialDecodedBlock is { } lastDecoded
+                        && BlockCache.LastSequentialBlock is { } lastDecoded
                         && block > lastDecoded + 1)
                     {
                         for (long warmBlock = lastDecoded + 1; warmBlock < block; warmBlock++)
@@ -1170,14 +1132,13 @@ public sealed class RfBlockStreamDecoder : IDisposable
                                 return null;
                             }
 
-                            _sequentialBlockCache[warmBlock] = warmed;
-                            _lastSequentialDecodedBlock = warmBlock;
+                            BlockCache.StoreSequential(warmBlock, warmed);
                         }
                     }
 
                     RfPipelineBlock? pipelineBlock;
                     if (_pipeline.RequiresSequentialBlockDecode
-                        && _sequentialBlockCache.TryGetValue(block, out RfPipelineBlock? cachedBlock))
+                        && BlockCache.TryGetSequential(block, out RfPipelineBlock? cachedBlock))
                     {
                         pipelineBlock = cachedBlock;
                     }
@@ -1188,7 +1149,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     }
                     else
                     {
-                        StopPrefetchBeforeDirectRead();
+                        _prefetcher.Cancel();
                         long sample = checked(block * BlockStride);
                         pipelineBlock = _pipeline.DecodeStreamBlockWithInput(
                             stream,
@@ -1200,15 +1161,11 @@ public sealed class RfBlockStreamDecoder : IDisposable
                             projectRawDemod: projectRawDemod);
                         if (pipelineBlock is not null && _pipeline.RequiresSequentialBlockDecode)
                         {
-                            _sequentialBlockCache[block] = pipelineBlock;
-                            if (!_lastSequentialDecodedBlock.HasValue || block > _lastSequentialDecodedBlock.Value)
-                            {
-                                _lastSequentialDecodedBlock = block;
-                            }
+                            BlockCache.StoreSequential(block, pipelineBlock);
                         }
                         else if (pipelineBlock is not null)
                         {
-                            CacheDecodedBlock(block, pipelineBlock, deferredReleases);
+                            BlockCache.StoreDecoded(block, pipelineBlock, deferredReleases);
                         }
                     }
 
@@ -1274,7 +1231,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                             continue;
                         }
 
-                        StopPrefetchBeforeDirectRead();
+                        _prefetcher.Cancel();
                         long sample = checked((firstBlock + i) * BlockStride);
                         double[]? preparedInput = _pipeline.LoadStreamBlockInput(
                             stream,
@@ -1467,7 +1424,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                 for (int i = 0; i < missingBlockCount; i++)
                 {
                     int blockIndex = missingBlocks[i];
-                    CacheDecodedBlock(
+                    BlockCache.StoreDecoded(
                         firstBlock + blockIndex,
                         decodedBlocks[blockIndex],
                         deferredReleases);
@@ -1514,7 +1471,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
         try
         {
-            StartPrefetch(stream, lastBlock);
+            _prefetcher.Start(stream, lastBlock);
             ScheduleLaserDiscCompatibilityPrefetch(lastBlock);
             if (stageVhsPayload)
             {
@@ -1604,13 +1561,11 @@ public sealed class RfBlockStreamDecoder : IDisposable
         try
         {
             Volatile.Read(ref _activeVhsPayload)?.Dispose();
-            FinishPrefetch(cancel: true, suppressFailures: true);
+            _prefetcher.Cancel();
         }
         finally
         {
-            ClearBlockCache(_decodedBlockCache);
-            ClearBlockCache(_prefetchedBlockCache);
-            ClearBlockCache(_sequentialBlockCache);
+            BlockCache.Reset();
             _laserDiscCompatibilityMtfByBlock.Clear();
             for (int i = 0; i < _reusableSpanBuffers.Length; i++)
             {
@@ -1715,34 +1670,6 @@ public sealed class RfBlockStreamDecoder : IDisposable
         }
     }
 
-    private void ClearBlockCache(Dictionary<long, RfPipelineBlock> cache)
-    {
-        foreach (RfPipelineBlock block in cache.Values)
-        {
-            _pipeline.ReleaseStreamBlock(block);
-        }
-
-        cache.Clear();
-    }
-
-    private void RemoveAndReleaseBlock(
-        Dictionary<long, RfPipelineBlock> cache,
-        long blockNumber,
-        ICollection<RfPipelineBlock>? deferredReleases = null)
-    {
-        if (cache.Remove(blockNumber, out RfPipelineBlock? block))
-        {
-            if (deferredReleases is null)
-            {
-                _pipeline.ReleaseStreamBlock(block);
-            }
-            else
-            {
-                deferredReleases.Add(block);
-            }
-        }
-    }
-
     private void ReleaseDeferredBlocks(List<RfPipelineBlock> deferredReleases)
     {
         foreach (RfPipelineBlock block in deferredReleases)
@@ -1843,14 +1770,11 @@ public sealed class RfBlockStreamDecoder : IDisposable
             return;
         }
 
-        bool streamChanged = !ReferenceEquals(_decodedBlockCacheStream, stream);
-        bool resetCache = streamChanged
-            || (_lastReadFirstBlock.HasValue && firstBlock < _lastReadFirstBlock.Value);
-        if (resetCache)
+        bool streamChanged = BlockCache.IsDifferentStream(stream);
+        if (streamChanged || BlockCache.IsRewind(firstBlock))
         {
-            FinishPrefetch(cancel: true, suppressFailures: true);
-            ClearBlockCache(_decodedBlockCache);
-            ClearBlockCache(_prefetchedBlockCache);
+            _prefetcher.Cancel();
+            BlockCache.Restart(stream, firstBlock);
             if (streamChanged)
             {
                 _laserDiscCompatibilityMtfByBlock.Clear();
@@ -1858,31 +1782,9 @@ public sealed class RfBlockStreamDecoder : IDisposable
         }
         else
         {
-            PrefetchOperation? operation = _prefetchOperation;
-            if (operation?.ProducerTask.IsCompleted == true)
-            {
-                FinishPrefetch(cancel: false, suppressFailures: false);
-            }
-
-            if (_decodedBlockCache.Count > 0)
-            {
-                foreach (long staleBlock in _decodedBlockCache.Keys.Where(block => block < firstBlock).ToArray())
-                {
-                    RemoveAndReleaseBlock(_decodedBlockCache, staleBlock);
-                }
-            }
-
-            if (_prefetchedBlockCache.Count > 0)
-            {
-                foreach (long staleBlock in _prefetchedBlockCache.Keys.Where(block => block < firstBlock).ToArray())
-                {
-                    RemoveAndReleaseBlock(_prefetchedBlockCache, staleBlock);
-                }
-            }
+            _prefetcher.CompleteIfReady();
+            BlockCache.AdvanceTo(firstBlock);
         }
-
-        _decodedBlockCacheStream = stream;
-        _lastReadFirstBlock = firstBlock;
     }
 
     private void PrepareLaserDiscCompatibilityMtf(long firstBlock, long lastBlock)
@@ -1947,82 +1849,24 @@ public sealed class RfBlockStreamDecoder : IDisposable
         }
     }
 
-    private void CacheDecodedBlock(
-        long block,
-        RfPipelineBlock decoded,
-        ICollection<RfPipelineBlock>? deferredReleases = null)
-    {
-        if (_decodedBlockCache.TryGetValue(block, out RfPipelineBlock? previous)
-            && !ReferenceEquals(previous, decoded))
-        {
-            if (deferredReleases is null)
-            {
-                _pipeline.ReleaseStreamBlock(previous);
-            }
-            else
-            {
-                deferredReleases.Add(previous);
-            }
-        }
-
-        _decodedBlockCache[block] = decoded;
-        while (_decodedBlockCache.Count > _decodedBlockCacheCapacity)
-        {
-            RemoveAndReleaseBlock(
-                _decodedBlockCache,
-                _decodedBlockCache.Keys.Min(),
-                deferredReleases);
-        }
-    }
-
     private bool TryTakeDecodedBlock(
         long block,
         out RfPipelineBlock decoded,
         ICollection<RfPipelineBlock>? deferredReleases = null)
     {
-        if (_decodedBlockCache.TryGetValue(block, out RfPipelineBlock? cached))
+        if (BlockCache.TryGetDecoded(block, out decoded))
         {
-            decoded = cached;
             return true;
         }
 
-        if (_prefetchedBlockCache.Remove(block, out cached))
+        if (!BlockCache.TryTakePrefetched(block, out decoded) && !_prefetcher.TryTake(block, out decoded))
         {
-            decoded = cached;
-            ReportDeferredDiagnosticsOrRelease(decoded);
-            CacheDecodedBlock(block, decoded, deferredReleases);
-            return true;
+            return false;
         }
 
-        PrefetchOperation? operation = _prefetchOperation;
-        PrefetchSlot? slot = operation?.Find(block);
-        if (slot is not null && !slot.Harvested)
-        {
-            RfPipelineBlock? prefetched;
-            try
-            {
-                prefetched = slot.Completion.Task.GetAwaiter().GetResult();
-            }
-            catch
-            {
-                FinishPrefetch(cancel: true, suppressFailures: true);
-                throw;
-            }
-
-            slot.Harvested = true;
-            if (prefetched is not null)
-            {
-                decoded = prefetched;
-                ReportDeferredDiagnosticsOrRelease(decoded);
-                CacheDecodedBlock(block, decoded, deferredReleases);
-                return true;
-            }
-
-            FinishPrefetch(cancel: false, suppressFailures: false);
-        }
-
-        decoded = null!;
-        return false;
+        ReportDeferredDiagnosticsOrRelease(decoded);
+        BlockCache.StoreDecoded(block, decoded, deferredReleases);
+        return true;
     }
 
     private void ReportDeferredDiagnosticsOrRelease(RfPipelineBlock decoded)
@@ -2035,283 +1879,6 @@ public sealed class RfBlockStreamDecoder : IDisposable
         {
             _pipeline.ReleaseStreamBlock(decoded);
             throw;
-        }
-    }
-
-    private void StartPrefetch(Stream stream, long lastBlock)
-    {
-        if (PrefetchBlocks == 0 || lastBlock == long.MaxValue)
-        {
-            return;
-        }
-
-        if (_prefetchOperation is { } pending)
-        {
-            if (!pending.ProducerTask.IsCompleted)
-            {
-                return;
-            }
-
-            FinishPrefetch(cancel: false, suppressFailures: false);
-        }
-
-        int availableSlots = PrefetchBlocks - _prefetchedBlockCache.Count;
-        if (availableSlots <= 0)
-        {
-            return;
-        }
-
-        var blockNumbers = new long[availableSlots];
-        int blockCount = 0;
-        long candidate = lastBlock + 1;
-        while (blockCount < availableSlots)
-        {
-            if (!_decodedBlockCache.ContainsKey(candidate)
-                && !_prefetchedBlockCache.ContainsKey(candidate))
-            {
-                blockNumbers[blockCount] = candidate;
-                blockCount++;
-            }
-
-            if (candidate == long.MaxValue)
-            {
-                break;
-            }
-
-            candidate++;
-        }
-
-        if (blockCount == 0)
-        {
-            return;
-        }
-
-        if (blockCount != availableSlots)
-        {
-            Array.Resize(ref blockNumbers, blockCount);
-        }
-
-        var operation = new PrefetchOperation(
-            stream,
-            blockNumbers,
-            Math.Min(PrefetchWorkerThreads, blockNumbers.Length));
-        _prefetchOperation = operation;
-        operation.ProducerTask = Task.Run(() => ProducePrefetchedBlocks(operation));
-    }
-
-    private void ProducePrefetchedBlocks(PrefetchOperation operation)
-    {
-        CancellationToken cancellationToken = operation.Cancellation.Token;
-        var workers = new List<Task>(operation.Slots.Length);
-        bool inputUnavailable = false;
-        Exception? terminalFailure = null;
-        try
-        {
-            foreach (PrefetchSlot slot in operation.Slots)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                operation.WorkerSlots.Wait(cancellationToken);
-
-                double[]? preparedInput;
-                try
-                {
-                    long sample = checked(slot.Block * BlockStride);
-                    preparedInput = _pipeline.LoadStreamBlockInput(
-                        operation.Stream,
-                        sample,
-                        BlockLength,
-                        parallelDecode: true);
-                }
-                catch (Exception exception) when (
-                    exception is not OutOfMemoryException and not AccessViolationException)
-                {
-                    operation.WorkerSlots.Release();
-                    inputUnavailable = true;
-                    break;
-                }
-
-                if (preparedInput is null)
-                {
-                    operation.WorkerSlots.Release();
-                    inputUnavailable = true;
-                    break;
-                }
-
-                double[] workerInput = preparedInput;
-                Task workerTask;
-                try
-                {
-                    workerTask = Task.Run(() =>
-                    {
-                        try
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            RfPipelineBlock decoded = _pipeline.DecodePreparedStreamBlock(
-                                workerInput,
-                                reportDiagnostics: false,
-                                ownedImmediateEnvelopeShape: _ownedImmediateReader?.EnvelopeShape);
-                            slot.Completion.TrySetResult(decoded);
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            slot.Completion.TrySetCanceled(cancellationToken);
-                        }
-                        catch (Exception exception)
-                        {
-                            slot.Completion.TrySetException(exception);
-                            throw;
-                        }
-                        finally
-                        {
-                            _pipeline.ReturnStreamBlockInput(workerInput, parallelDecode: true);
-                            operation.WorkerSlots.Release();
-                        }
-                    });
-                }
-                catch
-                {
-                    _pipeline.ReturnStreamBlockInput(workerInput, parallelDecode: true);
-                    operation.WorkerSlots.Release();
-                    throw;
-                }
-
-                workers.Add(workerTask);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            terminalFailure = exception;
-            throw;
-        }
-        finally
-        {
-            try
-            {
-                try
-                {
-                    Task.WhenAll(workers).GetAwaiter().GetResult();
-                }
-                catch (Exception exception)
-                {
-                    terminalFailure ??= exception;
-                    throw;
-                }
-            }
-            finally
-            {
-                foreach (PrefetchSlot slot in operation.Slots)
-                {
-                    if (!slot.Completion.Task.IsCompleted)
-                    {
-                        if (cancellationToken.IsCancellationRequested)
-                        {
-                            slot.Completion.TrySetCanceled(cancellationToken);
-                        }
-                        else if (terminalFailure is not null)
-                        {
-                            slot.Completion.TrySetException(terminalFailure);
-                        }
-                        else if (inputUnavailable)
-                        {
-                            slot.Completion.TrySetResult(null);
-                        }
-                        else
-                        {
-                            slot.Completion.TrySetException(new InvalidOperationException(
-                                "RF prefetch ended before the block reached a terminal state."));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private void StopPrefetchBeforeDirectRead()
-    {
-        if (_prefetchOperation is not null)
-        {
-            // A speculative block must not fail the direct read that replaces it.
-            FinishPrefetch(cancel: true, suppressFailures: true);
-        }
-    }
-
-    private void FinishPrefetch(bool cancel, bool suppressFailures)
-    {
-        PrefetchOperation? operation = _prefetchOperation;
-        if (operation is null)
-        {
-            return;
-        }
-
-        _prefetchOperation = null;
-        if (cancel)
-        {
-            operation.Cancellation.Cancel();
-            Interlocked.Increment(ref _prefetchCancellationCount);
-        }
-
-        try
-        {
-            operation.ProducerTask.GetAwaiter().GetResult();
-            if (!cancel)
-            {
-                foreach (PrefetchSlot slot in operation.Slots)
-                {
-                    if (slot.Harvested
-                        || !slot.Completion.Task.IsCompletedSuccessfully
-                        || slot.Completion.Task.Result is not { } decoded)
-                    {
-                        continue;
-                    }
-
-                    slot.Harvested = true;
-                    if (!_decodedBlockCache.ContainsKey(slot.Block))
-                    {
-                        if (_prefetchedBlockCache.TryGetValue(
-                                slot.Block,
-                                out RfPipelineBlock? existing))
-                        {
-                            if (!ReferenceEquals(existing, decoded))
-                            {
-                                _pipeline.ReleaseStreamBlock(decoded);
-                            }
-                        }
-                        else
-                        {
-                            _prefetchedBlockCache[slot.Block] = decoded;
-                        }
-                    }
-                    else
-                    {
-                        _pipeline.ReleaseStreamBlock(decoded);
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cancel || suppressFailures)
-        {
-        }
-        catch (Exception exception) when (
-            suppressFailures && exception is not OutOfMemoryException and not AccessViolationException)
-        {
-        }
-        finally
-        {
-            foreach (PrefetchSlot slot in operation.Slots)
-            {
-                if (!slot.Harvested
-                    && slot.Completion.Task.IsCompletedSuccessfully
-                    && slot.Completion.Task.Result is { } decoded)
-                {
-                    slot.Harvested = true;
-                    _pipeline.ReleaseStreamBlock(decoded);
-                }
-            }
-
-            operation.Dispose();
         }
     }
 
@@ -3266,62 +2833,5 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
             return (_audioLeft!, _audioRight!);
         }
-    }
-
-    private sealed class PrefetchOperation : IDisposable
-    {
-        internal PrefetchOperation(Stream stream, long[] blockNumbers, int workerCount)
-        {
-            Stream = stream;
-            Slots = blockNumbers.Select(block => new PrefetchSlot(block)).ToArray();
-            WorkerSlots = new SemaphoreSlim(workerCount, workerCount);
-        }
-
-        internal Stream Stream { get; }
-
-        internal PrefetchSlot[] Slots { get; }
-
-        internal SemaphoreSlim WorkerSlots { get; }
-
-        internal CancellationTokenSource Cancellation { get; } = new();
-
-        internal Task ProducerTask { get; set; } = Task.CompletedTask;
-
-        internal PrefetchSlot? Find(long block)
-        {
-            foreach (PrefetchSlot slot in Slots)
-            {
-                if (slot.Block == block)
-                {
-                    return slot;
-                }
-            }
-
-            return null;
-        }
-
-        public void Dispose()
-        {
-            foreach (PrefetchSlot slot in Slots)
-            {
-                if (slot.Completion.Task.IsFaulted)
-                {
-                    _ = slot.Completion.Task.Exception;
-                }
-            }
-
-            WorkerSlots.Dispose();
-            Cancellation.Dispose();
-        }
-    }
-
-    private sealed class PrefetchSlot(long block)
-    {
-        internal long Block { get; } = block;
-
-        internal TaskCompletionSource<RfPipelineBlock?> Completion { get; } = new(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal bool Harvested { get; set; }
     }
 }

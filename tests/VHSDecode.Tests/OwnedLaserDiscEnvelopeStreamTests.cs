@@ -456,12 +456,8 @@ public sealed class OwnedLaserDiscEnvelopeStreamTests
     private static RfBlockStreamDecoder.RfDecodedSpanLease Required(RfBlockStreamDecoder.RfDecodedSpanLease? lease)
         => Assert.IsType<RfBlockStreamDecoder.RfDecodedSpanLease>(lease);
 
-    // Inspect only the two existing block caches to prove actual producer omission, not just field projection.
     private static RfPipelineBlock[] CachedBlocks(RfBlockStreamDecoder decoder)
-        => new[] { "_decodedBlockCache", "_sequentialBlockCache" }
-            .SelectMany(name => ((Dictionary<long, RfPipelineBlock>)typeof(RfBlockStreamDecoder)
-                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(decoder)!).Values)
-            .ToArray();
+        => decoder.BlockCache.RetainedDecodedBlocks.ToArray();
 
     private static void Poison(double[] values)
     {

@@ -267,10 +267,12 @@ public sealed class LaserDiscEnvelopeProjectionTests
 
     private static void CorruptEnvelope(RfBlockStreamDecoder decoder, bool nullEnvelope)
     {
-        var cache = (Dictionary<long, RfPipelineBlock>)typeof(RfBlockStreamDecoder)
-            .GetField("_decodedBlockCache", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(decoder)!;
-        RfPipelineBlock block = cache[0];
-        cache[0] = block with { Demodulated = block.Demodulated with { Envelope = nullEnvelope ? null! : new double[BlockLength - 1] } };
+        RfDecodedBlockCache cache = decoder.BlockCache;
+        Assert.True(cache.TryGetDecoded(0, out RfPipelineBlock block));
+        cache.StoreDecoded(0, block with
+        {
+            Demodulated = block.Demodulated with { Envelope = nullEnvelope ? null! : new double[BlockLength - 1] }
+        });
     }
 
     private static Exception? Capture(Action action)
