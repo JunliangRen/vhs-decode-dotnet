@@ -4057,7 +4057,9 @@ public static class VhsChromaDecoder
         float maximumCodyWaite = cosine ? 71_476.0625f : 117_435.992f;
         if (MathF.Abs(input) > maximumCodyWaite)
         {
-            return cosine ? MathF.Cos(input) : MathF.Sin(input);
+            // Keep the float32 angle. Evaluate large-angle trigonometry at double
+            // precision before rounding the carrier coefficient to float32.
+            return (float)(cosine ? Math.Cos(input) : Math.Sin(input));
         }
 
         float twoOverPi = BitConverter.Int32BitsToSingle(unchecked((int)0x3F22F983));
