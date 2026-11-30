@@ -24,12 +24,12 @@ FIELD_KEYS = (
 )
 
 
-def load_run(directory, target):
+def load_run(directory, target, backend="exact"):
     run = json.loads((directory / "run.json").read_text(encoding="utf-8"))
     _, architecture = target.split("-")
     if (run["platform"] != target or run["dotnet_host_architecture"] != architecture
-            or run["backend"] != "exact" or run["profile"] != "v0.4.0"):
-        raise ValueError(f"{directory}: expected native {target}, the exact backend and the v0.4.0 profile")
+            or run["backend"] != backend or run["profile"] != "v0.4.0"):
+        raise ValueError(f"{directory}: expected native {target}, the {backend} backend and the v0.4.0 profile")
     if not re.fullmatch("[0-9a-f]{40}", run["commit"]) or not re.fullmatch("[0-9a-f]{64}", run["input_sha256"]):
         raise ValueError(f"{directory}: invalid Git commit or PAL VHS sample SHA-256")
     return run

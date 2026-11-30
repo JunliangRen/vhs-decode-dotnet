@@ -44,7 +44,7 @@ internal sealed class ChromaSuperGaussianFinalFilter : IDisposable
             colorUnderCarrierHz);
         _ippDft = dspBackend switch
         {
-            DspBackend.Exact => null,
+            DspBackend.Exact or DspBackend.VdspFast => null,
             DspBackend.IppFast => new IppRealDft32(_paddedLength),
             DspBackend.CudaFast => null,
             DspBackend.ApproxFast when approxProvider == ApproxProvider.Ipp

@@ -7,12 +7,11 @@ namespace VHSDecode.Core.Dsp;
 // Each RF workspace owns a setup and its split-complex scratch.
 internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
 {
-    internal const string ExperimentVariable = "VHSDECODE_EXPERIMENTAL_VDSP_FFT";
-
     private const string Accelerate = "/System/Library/Frameworks/Accelerate.framework/Accelerate";
     private const int Radix2 = 0;
     private const int ForwardDirection = 1;
     private const int InverseDirection = -1;
+    private static readonly Lazy<string?> UnavailableReason = new(Probe);
     private readonly FftSetup _setup;
     private readonly nuint _log2Length;
     private readonly double[] _real;
@@ -21,11 +20,49 @@ internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
     internal static bool IsSupported => OperatingSystem.IsMacOS()
         && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
 
+    internal static bool IsAvailable() => UnavailableReason.Value is null;
+
+    internal static void RequireAvailable()
+    {
+        if (UnavailableReason.Value is { } reason)
+        {
+            throw new PlatformNotSupportedException($"The explicit 'vdsp-fast' DSP backend is unavailable: {reason}");
+        }
+    }
+
+    private static string? Probe()
+    {
+        if (!IsSupported)
+        {
+            return "Accelerate/vDSP requires native macOS ARM64.";
+        }
+
+        try
+        {
+            // Exercise the same 32 Ki-sample plan and all native entry points as the file decoder.
+            const int length = 32 * 1024;
+            using var plan = new VdspVhsRealFftPlan(length);
+            var impulse = new double[length];
+            var spectrum = new Complex[length / 2 + 1];
+            impulse[0] = 1.0;
+            plan.Forward(impulse, spectrum);
+            plan.Inverse(spectrum, impulse);
+            return Math.Abs(impulse[0] - 1.0) <= 1e-12 && Math.Abs(impulse[^1]) <= 1e-12
+                ? null
+                : "Accelerate failed the real FFT self-test.";
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException
+            or BadImageFormatException or InvalidOperationException)
+        {
+            return error.Message;
+        }
+    }
+
     internal VdspVhsRealFftPlan(int length)
     {
         if (!IsSupported)
         {
-            throw new PlatformNotSupportedException("The experimental vDSP FFT requires native macOS ARM64.");
+            throw new PlatformNotSupportedException("The vDSP FFT requires native macOS ARM64.");
         }
 
         if (length < 4 || !BitOperations.IsPow2(length))

@@ -140,6 +140,19 @@ public sealed class VhsRealFftPlanTests
         Assert.All(plans, plan => Assert.Equal(1, plan.Disposals));
     }
 
+    [Theory]
+    [InlineData("vhs", true, false, DspBackend.VdspFast)]
+    [InlineData("vhs", false, true, DspBackend.IppFast)]
+    [InlineData("vhs", false, false, DspBackend.Exact)]
+    [InlineData("ld", true, false, DspBackend.Exact)]
+    [InlineData("ld", false, true, DspBackend.IppFast)]
+    public void AutomaticCpuBackendUsesAvailableNativePlan(
+        string command, bool vdspAvailable, bool ippAvailable, DspBackend expected)
+    {
+        Assert.Equal(expected, DspBackendSupport.SelectAutomaticCpuBackend(
+            command, ippProbe: () => ippAvailable, vdspProbe: () => vdspAvailable));
+    }
+
     private static Func<int, IVhsRealFftPlan> SelectFactory(bool useIpp)
     {
         if (useIpp)

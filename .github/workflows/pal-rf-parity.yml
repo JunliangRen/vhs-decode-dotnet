@@ -83,6 +83,12 @@ jobs:
           python3 -B tools/verify-pal-rf.py decode
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
           fixture/pal-vhs.s16 rf-output --platform ${{ matrix.rid }}
+      - name: Verify automatic Exact fallback without a native accelerator
+        if: matrix.rid == 'linux-arm64'
+        run: >-
+          python3 -B tools/verify-pal-rf.py decode
+          src/VHSDecode.Cli/bin/Release/net11.0/linux-arm64/decode.dll
+          fixture/pal-vhs.s16 rf-output/default --platform linux-arm64 --default-backend
       - name: Run the FFT contract and RF block tests on ARM64
         if: endsWith(matrix.rid, '-arm64')
         run: |

@@ -54,9 +54,9 @@ internal static class PreviewBackendSelector
             return await createBackend(explicitBackend, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!allowAutomaticCuda || !IsAutomaticCudaCandidate(command))
+        if (!allowAutomaticCuda || VdspVhsRealFftPlan.IsSupported || !IsAutomaticCudaCandidate(command))
         {
-            DspBackend cpuBackend = ResolveCpuBackend(ippProbe);
+            DspBackend cpuBackend = DspBackendSupport.SelectAutomaticCpuBackend(command.Spec.Name, ippProbe);
             return await createBackend(cpuBackend, cancellationToken).ConfigureAwait(false);
         }
 
@@ -65,7 +65,7 @@ internal static class PreviewBackendSelector
             ?? CudaFastRuntimeProvisioner.ProbeCuda13Driver)();
         if (!probe.IsAvailable)
         {
-            DspBackend cpuBackend = ResolveCpuBackend(ippProbe);
+            DspBackend cpuBackend = DspBackendSupport.SelectAutomaticCpuBackend(command.Spec.Name, ippProbe);
             diagnosticOutput.WriteLine(
                 $"CUDA-fast preview preflight unavailable ({probe.Diagnostic}); falling back to {DisplayName(cpuBackend)}.");
             return await createBackend(cpuBackend, cancellationToken).ConfigureAwait(false);
@@ -80,7 +80,7 @@ internal static class PreviewBackendSelector
         }
         catch (AutomaticCudaPreviewUnavailableException ex)
         {
-            DspBackend cpuBackend = ResolveCpuBackend(ippProbe);
+            DspBackend cpuBackend = DspBackendSupport.SelectAutomaticCpuBackend(command.Spec.Name, ippProbe);
             diagnosticOutput.WriteLine(
                 $"CUDA-fast preview initialization was unavailable ({ex.Message}); falling back to {DisplayName(cpuBackend)}.");
             return await createBackend(cpuBackend, cancellationToken).ConfigureAwait(false);
@@ -134,14 +134,11 @@ internal static class PreviewBackendSelector
         }
     }
 
-    private static bool IsIppAvailable()
-        => IppRuntime.TryProbe(out _);
-
-    private static DspBackend ResolveCpuBackend(Func<bool>? ippProbe)
-        => (ippProbe ?? IsIppAvailable)()
-            ? DspBackend.IppFast
-            : DspBackend.Exact;
-
     private static string DisplayName(DspBackend backend)
-        => backend == DspBackend.IppFast ? "IPP-fast" : "Exact";
+        => backend switch
+        {
+            DspBackend.IppFast => "IPP-fast",
+            DspBackend.VdspFast => "vDSP-fast",
+            _ => "Exact"
+        };
 }
