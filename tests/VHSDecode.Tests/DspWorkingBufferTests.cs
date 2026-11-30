@@ -935,7 +935,6 @@ public sealed class DspWorkingBufferTests
             sampleRateHz,
             DspBackend.Exact,
             parallelizeVhsInverseStaging: true,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 4);
 
         RfDemodulatedBlock expected = DecodeComplexVhsProbe(
@@ -997,7 +996,6 @@ public sealed class DspWorkingBufferTests
             sampleRateHz,
             DspBackend.Exact,
             parallelizeVhsInverseStaging: true,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 2);
 
         ArgumentException exception = Assert.Throws<ArgumentException>(() =>
@@ -1094,7 +1092,6 @@ public sealed class DspWorkingBufferTests
             sampleRateHz,
             DspBackend.IppFast,
             parallelizeVhsInverseStaging: true,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 4);
 
         RfDemodulatedBlock expected = DecodeComplexVhsProbe(
@@ -1145,20 +1142,24 @@ public sealed class DspWorkingBufferTests
         Complex[] identity = RfDemodulator.IdentityFilter(length);
         SosSection[] identitySos = [new SosSection(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)];
         using var serial = new RfDemodulator(sampleRateHz, DspBackend.IppFast);
-        int companionCreationAttempts = 0;
+        int planCreationAttempts = 0;
         using var fallback = new RfDemodulator(
             sampleRateHz,
             DspBackend.IppFast,
             parallelizeVhsInverseStaging: true,
-            companionIppFftFactory: _ =>
+            vhsInverseCompanionWorkerThreads: 2,
+            vhsRealFftPlanFactory: planLength =>
             {
-                companionCreationAttempts++;
+                if (++planCreationAttempts == 1)
+                {
+                    return VhsRealFftPlans.CreateIpp(planLength);
+                }
+
                 throw new IppNativeException(
                     "fft64_create",
                     -1,
                     "injected companion allocation failure");
-            },
-            vhsInverseCompanionWorkerThreads: 2);
+            });
 
         RfDemodulatedBlock expected = DecodeComplexVhsProbe(
             serial,
@@ -1179,7 +1180,7 @@ public sealed class DspWorkingBufferTests
             retainDiagnosticOutputs: false,
             useNumpyComplexVhsAnalytic: false);
 
-        Assert.Equal(1, companionCreationAttempts);
+        Assert.Equal(2, planCreationAttempts);
         Assert.Equal(Hash(expected), Hash(actual));
     }
 

@@ -91,7 +91,8 @@ public sealed class RfBlockDecodePipeline : IDisposable
         bool useCompactApproxFloat32Outputs = false,
         bool useDirectStreamOutputBufferLease = false,
         bool useApproxFrequencyDomainChroma = false,
-        IVhsCudaRealFft? vhsCudaFft = null)
+        IVhsCudaRealFft? vhsCudaFft = null,
+        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null)
     {
         _loader = loader;
         _filters = filters;
@@ -100,10 +101,10 @@ public sealed class RfBlockDecodePipeline : IDisposable
             sampleRateHz,
             dspBackend,
             parallelizeVhsInverseStaging,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: vhsInverseCompanionWorkerThreads,
             approxProvider: approxProvider,
-            vhsCudaFft: vhsCudaFft);
+            vhsCudaFft: vhsCudaFft,
+            vhsRealFftPlanFactory: vhsRealFftPlanFactory);
         _approxFilterBank = useImmutableApproxFilterBank
             && dspBackend == DspBackend.ApproxFast
             ? ApproxRfFilterBank.Create(filters, filters.RfVideo.Length)
