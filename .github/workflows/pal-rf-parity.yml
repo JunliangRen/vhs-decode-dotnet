@@ -97,7 +97,26 @@ jobs:
                     if test.get("outcome") == "Passed" and "useIpp: False" in test.get("testName", "")]
           if len(passed) != 2:
               raise SystemExit("Expected both managed FFT contract and RF block tests to pass on ARM64")
+          if "${{ matrix.rid }}" == "osx-arm64":
+              vdsp = [test for test in results.findall(".//{*}UnitTestResult")
+                      if test.get("outcome") == "Passed" and "Vdsp" in test.get("testName", "")]
+              if len(vdsp) != 2:
+                  raise SystemExit("Expected both vDSP FFT contract and RF block tests to pass on macOS ARM64")
           PY
+      - name: Compare and benchmark vDSP against managed Exact on macOS
+        if: matrix.rid == 'osx-arm64'
+        run: >-
+          python3 -B tools/verify-vdsp-pal-rf.py
+          src/VHSDecode.Cli/bin/Release/net11.0/osx-arm64/decode.dll
+          fixture/pal-vhs.s16 rf-output vdsp-experiment
+      - name: Save vDSP comparison and performance evidence
+        if: always() && matrix.rid == 'osx-arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pal-vhs-vdsp-experiment
+          path: vdsp-experiment/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Save the native decode, metadata and execution evidence
         if: always()
         uses: actions/upload-artifact@v7
