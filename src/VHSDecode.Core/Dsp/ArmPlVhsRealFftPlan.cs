@@ -105,16 +105,9 @@ internal sealed unsafe class ArmPlVhsRealFftPlan : IVhsRealFftPlan
             path = Path.Combine(root, OperatingSystem.IsWindows() ? "bin" : "lib", name);
         }
 
-        if (string.IsNullOrWhiteSpace(path) && OperatingSystem.IsWindows())
+        if (string.IsNullOrWhiteSpace(path))
         {
-            string installs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "Arm Performance Libraries");
-            if (Directory.Exists(installs))
-            {
-                path = Directory.GetDirectories(installs, "armpl_*")
-                    .OrderDescending(StringComparer.OrdinalIgnoreCase)
-                    .Select(directory => Path.Combine(directory, "bin", name)).FirstOrDefault(File.Exists);
-            }
+            path = FindStandardInstallation(name);
         }
 
         if (!string.IsNullOrWhiteSpace(path) && !Path.IsPathFullyQualified(path))
@@ -163,6 +156,23 @@ internal sealed unsafe class ArmPlVhsRealFftPlan : IVhsRealFftPlan
                 NativeLibrary.Free(handle);
             }
         }
+    }
+
+    private static string? FindStandardInstallation(string libraryName)
+    {
+        bool windows = OperatingSystem.IsWindows();
+        string root = windows
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Arm Performance Libraries")
+            : "/opt/arm";
+        if (!Directory.Exists(root))
+        {
+            return null;
+        }
+
+        return Directory.EnumerateDirectories(root, "armpl_*", new EnumerationOptions { IgnoreInaccessible = true })
+            .OrderDescending(StringComparer.OrdinalIgnoreCase)
+            .Select(directory => Path.Combine(directory, windows ? "bin" : "lib", libraryName))
+            .FirstOrDefault(File.Exists);
     }
 
     private sealed class Library(nint handle)

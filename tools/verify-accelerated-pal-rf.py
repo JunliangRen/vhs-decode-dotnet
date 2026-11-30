@@ -94,6 +94,15 @@ def run(cli, fixture, baseline, output, target):
             or runs["automatic"]["rf_fft"] != accelerator or runs["automatic"]["selection"] != "automatic"):
         raise ValueError(f"Expected explicit Exact and both explicit and automatic {backend}")
     managed_fields, _ = compare.load_metadata(baseline)
+    if target in verify.ARMPL_PLATFORMS:
+        fallback = baseline / "default"
+        runs["fallback"] = compare.load_run(fallback, target)
+        fallback_fields, _ = compare.load_metadata(fallback)
+        if (runs["fallback"]["selection"] != "automatic" or fallback_fields != managed_fields
+                or any(verify.release.sha256(fallback / filename) != verify.release.sha256(baseline / filename)
+                       for filename in PLANES.values())):
+            raise ValueError("Automatic Exact fallback did not match the explicit Exact decode")
+
     candidate_fields, _ = compare.load_metadata(candidate)
     planes = {plane: compare.compare_plane({"managed": baseline, accelerator: candidate}, filename, managed_fields["video"])
               for plane, filename in PLANES.items()}

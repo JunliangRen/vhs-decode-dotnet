@@ -320,9 +320,10 @@ selections fall back to `exact`. CVBS, Betamax HiFi, and Hilbert HiFi default to
 `exact`.
 An explicit request for `ipp-fast`, `vdsp-fast`, or `armpl-fast` requires its native runtime.
 Install the serial LP64 [Arm Performance Libraries](https://learn.arm.com/install-guides/armpl/)
-for ArmPL acceleration. Set `ARMPL_DIR` to its installation root, or
+for ArmPL acceleration. The standard installation is detected automatically.
+For a custom installation, set `ARMPL_DIR` to its root, or
 `VHSDECODE_ARMPL_LIBRARY` to the absolute path of `libarmpl_lp64.so` on Linux or
-`armpl_lp64.dll` on Windows for a custom installation.
+`armpl_lp64.dll` on Windows.
 The `current` VHS profile
 accepts `--skip_vbi_dod` to start dropout detection at the first active field line.
 
