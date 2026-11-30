@@ -35,5 +35,9 @@ public sealed class DecodeCommandSpec
 
     public int MaximumPositionals { get; }
 
+    internal (Dictionary<string, object?> Values, Dictionary<string, ParsedOptionSource> Sources) CreateDefaults()
+        => (Options.ToDictionary(option => option.Destination, option => option.DefaultValue),
+            Options.ToDictionary(option => option.Destination, _ => ParsedOptionSource.Default));
+
     public bool TryGetOption(string name, out OptionSpec option) => _optionsByName.TryGetValue(name, out option!);
 }

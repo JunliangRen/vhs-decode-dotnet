@@ -13,7 +13,7 @@ namespace VHSDecode.Preview;
 public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
 {
     private const double PrerollSeconds = PreviewFileDecoder.PrerollSeconds;
-    private readonly ParsedCommand _template;
+    private readonly FileDecodeRequest _template;
     private readonly PreviewServerOptions _options;
     private readonly double _baseStartSeconds;
     private readonly double _decodeSampleRateHz;
@@ -24,7 +24,7 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
     private bool _disposed;
 
     private DecodePreviewSegmentProvider(
-        ParsedCommand template,
+        FileDecodeRequest template,
         PreviewServerOptions options,
         double baseStartSeconds,
         double decodeSampleRateHz,
@@ -128,13 +128,13 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
     {
         bool automaticCuda = command.GetSource("dsp_backend") == ParsedOptionSource.Default
             && backend == DspBackend.CudaFast;
-        ParsedCommand template = PreviewDecodeCommandFactory.CreateFastTemplate(
-            command,
+        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(command),
             backend);
 
         using DecodeSession session = DecodeSessionFactory.Create(template);
         double framesPerSecond = session.Parameters.SysParams.GetProperty("FPS").GetDouble();
-        double inputSampleRateHz = ResolveInputSampleRateHz(command);
+        double inputSampleRateHz = template.PreviewSourceRateMHz * 1_000_000.0;
         double sourceDuration = await PreviewSourceProbe.GetDurationSecondsAsync(
             command.InputFile,
             inputSampleRateHz,
@@ -359,13 +359,12 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
             (targetSeconds - decodeStartSeconds) * Timeline.FramesPerSecond * 2.0));
         int prerollFrameCount = (prerollFieldCount + 1) / 2;
         int maximumFields = checked((decodedFrameCount * 2) + prerollFieldCount + 8);
-        ParsedCommand windowCommand = PreviewDecodeCommandFactory.ForWindow(
-            _template,
+        FileDecodeRequest window = _template.ForWindow(
             decodeStartSeconds,
             SourceSampleRateHz,
             decodedFrameCount + prerollFrameCount + 8);
         using DecodeSession session = DecodeSessionFactory.CreateForPreview(
-            windowCommand,
+            window,
             _approxProviderSelection);
         using FileStream input = new(
             session.InputFile,
@@ -439,20 +438,6 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         _cudaSession?.Dispose();
         _windowConcurrency.Dispose();
         return ValueTask.CompletedTask;
-    }
-
-    private static double ResolveInputSampleRateHz(ParsedCommand command)
-    {
-        if (command.Spec.Name == "vhs" && command.Get<bool>("cxadc"))
-        {
-            return FrequencyParser.CxAdcMHz * 1_000_000.0;
-        }
-
-        double value = command.Values.TryGetValue("inputfreq", out object? parsed)
-            && parsed is double frequency
-                ? frequency
-                : FrequencyParser.DddMHz;
-        return (value > 0.0 ? value : FrequencyParser.DddMHz) * 1_000_000.0;
     }
 
     internal static (int Width, int Height) PreviewDimensions(string system)

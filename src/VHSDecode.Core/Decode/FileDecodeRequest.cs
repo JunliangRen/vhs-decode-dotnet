@@ -1,0 +1,62 @@
+using VHSDecode.Core.CommandLine;
+using VHSDecode.Core.Dsp;
+
+namespace VHSDecode.Core.Decode;
+
+// Format-specific options keep the CLI's defaults and provenance. A preview window
+// is expressed separately in original RF samples, even when the decoder runs at half rate.
+internal sealed record FileDecodeRequest(ParsedCommand Options)
+{
+    internal (long StartSourceSample, int FrameCount)? Window { get; private init; }
+
+    internal DspBackend Backend => DspBackendParser.Parse(Options.Get<string>("dsp_backend"));
+
+    internal double PreviewSourceRateMHz
+    {
+        get
+        {
+            if (Options.Spec.Name == "vhs" && Options.Get<bool>("cxadc"))
+                return FrequencyParser.CxAdcMHz;
+            return Options.Values.TryGetValue("inputfreq", out object? value) && value is double rate && rate > 0
+                ? rate : FrequencyParser.DddMHz;
+        }
+    }
+
+    internal static FileDecodeRequest ForPreviewFile(
+        DecodeCommandSpec spec, string inputFile, bool pal, double inputSampleRateHz,
+        DspBackend backend, int? threads)
+    {
+        var (values, sources) = spec.CreateDefaults();
+        void Set(string name, object value, ParsedOptionSource source)
+        {
+            values[name] = value;
+            sources[name] = source;
+        }
+
+        Set("preview_server", true, ParsedOptionSource.Flag);
+        Set(pal ? "pal" : "ntsc", true, ParsedOptionSource.Flag);
+        // The file API historically supplied a numeric MHz option to the CLI.
+        double frequencyMHz = inputSampleRateHz / 1_000_000.0;
+        Set("inputfreq", FrequencyParser.ToMHz(frequencyMHz, 1_000_000.0), ParsedOptionSource.ExplicitValue);
+        Set("dsp_backend", DspBackendParser.ToCommandLineValue(backend), ParsedOptionSource.ExplicitValue);
+        if (threads is int workers)
+        {
+            Set("threads", workers, ParsedOptionSource.ExplicitValue);
+        }
+
+        return new FileDecodeRequest(new ParsedCommand(spec, values, [inputFile], optionSources: sources));
+    }
+
+    internal FileDecodeRequest ForWindow(double startSeconds, double sourceSampleRateHz, int requestedFrames)
+    {
+        if (!double.IsFinite(startSeconds) || startSeconds < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(startSeconds));
+        if (!double.IsFinite(sourceSampleRateHz) || sourceSampleRateHz <= 0.0)
+            throw new ArgumentOutOfRangeException(nameof(sourceSampleRateHz));
+        if (requestedFrames <= 0)
+            throw new ArgumentOutOfRangeException(nameof(requestedFrames));
+
+        long start = checked((long)Math.Round(startSeconds * sourceSampleRateHz, MidpointRounding.AwayFromZero));
+        return this with { Window = (start, requestedFrames) };
+    }
+}

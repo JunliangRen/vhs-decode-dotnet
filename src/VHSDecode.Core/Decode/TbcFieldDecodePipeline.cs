@@ -113,18 +113,6 @@ internal sealed record TbcDeferredRenderSource(
     int FirstLine,
     int FieldNumber);
 
-public sealed record LaserDiscAnalogAudioOutputOptions(
-    double LinePeriodUs,
-    int LineCount,
-    double OutputFrequency,
-    double LeftCarrierHz,
-    double RightCarrierHz,
-    double FramesPerSecond = 0.0);
-
-public sealed record LaserDiscRfTbcOptions(
-    bool WriteRfTbc,
-    double VideoWhiteOffsetSamples);
-
 public sealed record LaserDiscVitsLevelSlice(
     int Line,
     double StartUsec,
@@ -723,8 +711,9 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             session.DropoutOptions,
             session.Filters.RfHighPassOffset,
             session.FieldOrderOptions.Confidence,
-            BuildLaserDiscAnalogAudioOutputOptions(session),
-            BuildLaserDiscRfTbcOptions(session),
+            LaserDiscAnalogAudioOutputOptions.Create(
+                session.Spec.Name, session.Parameters, session.Filters, session.TbcFrameSpec, session.LaserDiscAudioOptions),
+            LaserDiscRfTbcOptions.Create(session.Spec.Name, session.Filters, session.LaserDiscAudioOptions),
             BuildLaserDiscAgcOptions(session),
             session.HSyncRefineOptions,
             session.SyncDetectionOptions,
@@ -6102,40 +6091,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
         mean = sum / (endIndex - startIndex);
         return true;
-    }
-
-    private static LaserDiscAnalogAudioOutputOptions? BuildLaserDiscAnalogAudioOutputOptions(DecodeSession session)
-    {
-        LaserDiscAudioOptions? audioOptions = session.LaserDiscAudioOptions;
-        if (session.Spec.Name != "ld"
-            || audioOptions is null
-            || !audioOptions.DecodeAnalogAudio
-            || audioOptions.AnalogAudioFrequency == 0.0
-            || session.Filters.LdAnalogAudio is null)
-        {
-            return null;
-        }
-
-        return new LaserDiscAnalogAudioOutputOptions(
-            JsonDouble(session.Parameters.SysParams, "line_period"),
-            session.TbcFrameSpec.OutputLineCount,
-            audioOptions.AnalogAudioFrequency,
-            JsonDouble(session.Parameters.SysParams, "audio_lfreq"),
-            JsonDouble(session.Parameters.SysParams, "audio_rfreq"),
-            JsonDouble(session.Parameters.SysParams, "FPS"));
-    }
-
-    private static LaserDiscRfTbcOptions? BuildLaserDiscRfTbcOptions(DecodeSession session)
-    {
-        LaserDiscAudioOptions? audioOptions = session.LaserDiscAudioOptions;
-        if (session.Spec.Name != "ld" || audioOptions is null || (!audioOptions.WriteRfTbc && !audioOptions.Ac3))
-        {
-            return null;
-        }
-
-        return new LaserDiscRfTbcOptions(
-            WriteRfTbc: true,
-            VideoWhiteOffsetSamples: session.Filters.LdVideoWhiteOffset);
     }
 
     private static LaserDiscAgcOptions? BuildLaserDiscAgcOptions(DecodeSession session)

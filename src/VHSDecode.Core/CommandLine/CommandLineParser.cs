@@ -11,10 +11,7 @@ public sealed class CommandLineParser
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(args);
 
-        var values = spec.Options.ToDictionary(option => option.Destination, option => option.DefaultValue);
-        var optionSources = spec.Options.ToDictionary(
-            option => option.Destination,
-            _ => ParsedOptionSource.Default);
+        var (values, optionSources) = spec.CreateDefaults();
         OptionSpec? versionOption = spec.Options.FirstOrDefault(option => option.Destination == "version");
         if (versionOption is not null && args.Any(versionOption.Names.Contains))
         {

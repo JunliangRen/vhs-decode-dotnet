@@ -31,6 +31,8 @@ public static class FrequencyParser
         }
 
         double value = PythonNumericParser.ParseFloat(valueText);
-        return (multiplier * value) / 1.0e6;
+        return ToMHz(value, multiplier);
     }
+
+    internal static double ToMHz(double value, double unitHz) => (unitHz * value) / 1.0e6;
 }

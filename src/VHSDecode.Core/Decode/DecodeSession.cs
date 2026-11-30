@@ -167,14 +167,17 @@ public static class DecodeSessionFactory
     public const int DefaultBlockLength = 32 * 1024;
 
     public static DecodeSession Create(ParsedCommand command, int blockLength = DefaultBlockLength)
+        => Create(new FileDecodeRequest(command), blockLength);
+
+    internal static DecodeSession Create(FileDecodeRequest request, int blockLength = DefaultBlockLength)
         => Create(
-            command,
+            request,
             blockLength,
             enforceVhsFieldClass: true,
             pinnedApproxProviderSelection: null);
 
     internal static DecodeSession CreateForPrivateExactLaserDiscRfSix(ParsedCommand command)
-        => Create(command, DefaultBlockLength, enforceVhsFieldClass: true,
+        => Create(new FileDecodeRequest(command), DefaultBlockLength, enforceVhsFieldClass: true,
             pinnedApproxProviderSelection: null, verifyExactLaserDiscRfSixInput: true);
 
     internal static DecodeSession CreateForVhsCudaCurrent(ParsedCommand exactComplementCommand, IVhsCudaRealFft fft)
@@ -187,16 +190,16 @@ public static class DecodeSessionFactory
             throw new ArgumentException("The CUDA FFT requires the managed VHS Current pipeline.", nameof(exactComplementCommand));
         }
 
-        return Create(exactComplementCommand, fft.RealLength, enforceVhsFieldClass: true,
+        return Create(new FileDecodeRequest(exactComplementCommand), fft.RealLength, enforceVhsFieldClass: true,
             pinnedApproxProviderSelection: null, vhsCudaFft: fft);
     }
 
     internal static DecodeSession CreateForPreview(
-        ParsedCommand command,
+        FileDecodeRequest request,
         ApproxProviderSelection? pinnedApproxProviderSelection,
         int blockLength = DefaultBlockLength)
         => Create(
-            command,
+            request,
             blockLength,
             enforceVhsFieldClass: true,
             pinnedApproxProviderSelection);
@@ -205,19 +208,20 @@ public static class DecodeSessionFactory
         ParsedCommand command,
         int blockLength = DefaultBlockLength)
         => Create(
-            command,
+            new FileDecodeRequest(command),
             blockLength,
             enforceVhsFieldClass: false,
             pinnedApproxProviderSelection: null);
 
     private static DecodeSession Create(
-        ParsedCommand command,
+        FileDecodeRequest request,
         int blockLength,
         bool enforceVhsFieldClass,
         ApproxProviderSelection? pinnedApproxProviderSelection,
         bool verifyExactLaserDiscRfSixInput = false,
         IVhsCudaRealFft? vhsCudaFft = null)
     {
+        ParsedCommand command = request.Options;
         bool previewServer = IsPreviewServer(command);
         if (command.Positionals.Count < (previewServer ? 1 : 2))
         {
@@ -231,7 +235,7 @@ public static class DecodeSessionFactory
             throw new ArgumentException("Block length must be a positive even value.", nameof(blockLength));
         }
 
-        DspBackend dspBackend = DspBackendParser.Parse(command.Get<string>("dsp_backend"));
+        DspBackend dspBackend = request.Backend;
         DspBackendSupport.EnsureCommandSupported(dspBackend, command.Spec.Name);
         bool approxProviderIsExplicit =
             command.GetSource("approx_provider") != ParsedOptionSource.Default;
@@ -310,21 +314,21 @@ public static class DecodeSessionFactory
         return command.Spec.Name switch
         {
             "vhs" => CreateVhs(
-                command,
+                request,
                 blockLength,
                 enforceVhsFieldClass,
                 approxProviderSelection,
                 approxResampler,
                 approxPrecision,
                 vhsCudaFft),
-            "cvbs" => CreateCvbs(command, blockLength),
-            "ld" => CreateLaserDisc(command, blockLength, verifyExactLaserDiscRfSixInput),
+            "cvbs" => CreateCvbs(request, blockLength),
+            "ld" => CreateLaserDisc(request, blockLength, verifyExactLaserDiscRfSixInput),
             _ => throw new NotSupportedException($"Unsupported decode command '{command.Spec.Name}'.")
         };
     }
 
     private static DecodeSession CreateVhs(
-        ParsedCommand command,
+        FileDecodeRequest request,
         int blockLength,
         bool enforceFieldClass,
         ApproxProviderSelection? approxProviderSelection,
@@ -332,13 +336,14 @@ public static class DecodeSessionFactory
         ApproxPrecision? approxPrecision,
         IVhsCudaRealFft? vhsCudaFft)
     {
+        ParsedCommand command = request.Options;
         string system = VideoSystemSelector.Select(command);
         double selectedSampleRateMHz = SelectCommonSampleFrequencyMHz(command);
         bool noResample = command.Get<bool>("no_resample");
         bool decodeAt20Msps = BoolValueOrDefault(
             command,
             CliSpecs.DecodeAt20MspsDestination);
-        DspBackend dspBackend = DspBackendParser.Parse(command.Get<string>("dsp_backend"));
+        DspBackend dspBackend = request.Backend;
         if (decodeAt20Msps)
         {
             ValidateTwentyMspsVhsMode(command, selectedSampleRateMHz,
@@ -409,7 +414,7 @@ public static class DecodeSessionFactory
             NullableString(command, "params_file"));
         parameters = paramsOverride.Parameters;
         DecodeSession session = Build(
-            command,
+            request,
             system,
             parameters,
             decodeSampleRateMHz,
@@ -435,8 +440,9 @@ public static class DecodeSessionFactory
         throw new VhsFieldClassSelectionException(system, diagnostics);
     }
 
-    private static DecodeSession CreateCvbs(ParsedCommand command, int blockLength)
+    private static DecodeSession CreateCvbs(FileDecodeRequest request, int blockLength)
     {
+        ParsedCommand command = request.Options;
         string system = VideoSystemSelector.Select(command);
         bool vhd = command.Get<string?>("cvbs_tape_format") == "VHD";
         bool receiver = vhd || BoolValueOrDefault(command, "cvbs_50ohms");
@@ -456,13 +462,14 @@ public static class DecodeSessionFactory
         double selectedSampleRateMHz = SelectCommonSampleFrequencyMHz(command);
         IRfSampleLoader loader = RfLoaderFactory.CreateResampling(command.InputFile, selectedSampleRateMHz);
         FormatParameterSet parameters = FormatCatalog.Default.GetCvbsParameters(system);
-        return Build(command, system, parameters, FrequencyParser.DddMHz, blockLength, blockCut: 1024, blockCutEnd: 1024, loader)
+        return Build(request, system, parameters, FrequencyParser.DddMHz, blockLength, blockCut: 1024, blockCutEnd: 1024, loader)
             with { RestoreVhdCvbsLuma = vhd };
     }
 
     private static DecodeSession CreateLaserDisc(
-        ParsedCommand command, int blockLength, bool verifyExactLaserDiscRfSixInput)
+        FileDecodeRequest request, int blockLength, bool verifyExactLaserDiscRfSixInput)
     {
+        ParsedCommand command = request.Options;
         bool pal = command.Get<bool>("pal");
         bool ntsc = command.Get<bool>("ntsc");
         bool ntscj = command.Get<bool>("ntscj");
@@ -488,12 +495,12 @@ public static class DecodeSessionFactory
         string system = pal ? "PAL" : "NTSC";
         FormatParameterSet parameters = FormatCatalog.Default.GetLaserDiscParameters(system, command.Get<bool>("lowband"));
         parameters = ApplyLaserDiscOverrides(parameters, command);
-        return Build(command, system, parameters, FrequencyParser.DddMHz, blockLength, blockCut: 1024, blockCutEnd: 32,
+        return Build(request, system, parameters, FrequencyParser.DddMHz, blockLength, blockCut: 1024, blockCutEnd: 32,
             loader, verifiedExactLaserDiscRfSixInput: verifiedWrappedInput);
     }
 
     private static DecodeSession Build(
-        ParsedCommand command,
+        FileDecodeRequest request,
         string system,
         FormatParameterSet parameters,
         double sampleRateMHz,
@@ -508,6 +515,7 @@ public static class DecodeSessionFactory
         bool verifiedExactLaserDiscRfSixInput = false,
         IVhsCudaRealFft? vhsCudaFft = null)
     {
+        ParsedCommand command = request.Options;
         double sampleRateHz = sampleRateMHz * 1_000_000.0;
         bool suppressFileOutputs = IsPreviewServer(command);
         DecodeSession? activeSession = null;
@@ -685,8 +693,8 @@ public static class DecodeSessionFactory
             dropoutOptions,
             filters.RfHighPassOffset,
             fieldOrderOptions.Confidence,
-            BuildLaserDiscAnalogAudioOutputOptions(command, parameters, filters, tbcFrameSpec, laserDiscAudioOptions),
-            BuildLaserDiscRfTbcOptions(command, filters, laserDiscAudioOptions),
+            LaserDiscAnalogAudioOutputOptions.Create(command.Spec.Name, parameters, filters, tbcFrameSpec, laserDiscAudioOptions),
+            LaserDiscRfTbcOptions.Create(command.Spec.Name, filters, laserDiscAudioOptions),
             TbcFieldDecodePipeline.BuildLaserDiscAgcOptions(command.Spec.Name, parameters, laserDiscAudioOptions),
             hSyncRefineOptions,
             syncDetectionOptions,
@@ -740,8 +748,7 @@ public static class DecodeSessionFactory
                 executionOptions.ApproxPrecision == ApproxPrecision.Aggressive,
             useApproxFloat32FieldPayloads:
                 executionOptions.ApproxPrecision == ApproxPrecision.Aggressive);
-        DecodeRunBounds runBounds = DecodeRunBounds.FromCommand(
-            command,
+        DecodeRunBounds runBounds = DecodeRunBounds.FromRequest(request,
             tbcFieldDecoder.EstimateNominalFieldSampleCount(),
             sourceSamplesPerDecodeSample);
         activeSession = new DecodeSession(
@@ -880,46 +887,6 @@ public static class DecodeSessionFactory
             ClampDcOffset: BoolValueOrDefault(command, "enable_dc_offset"),
             UseFallbackVSync: BoolValueOrDefault(command, "fallback_vsync") || useImplicitFallbackVSync,
             RelaxedLine0: BoolValueOrDefault(command, "relaxed_line0"));
-    }
-
-    private static LaserDiscAnalogAudioOutputOptions? BuildLaserDiscAnalogAudioOutputOptions(
-        ParsedCommand command,
-        FormatParameterSet parameters,
-        DecodeFilterSet filters,
-        TbcFrameSpec tbcFrameSpec,
-        LaserDiscAudioOptions? audioOptions)
-    {
-        if (command.Spec.Name != "ld"
-            || audioOptions is null
-            || !audioOptions.DecodeAnalogAudio
-            || audioOptions.AnalogAudioFrequency == 0.0
-            || filters.LdAnalogAudio is null)
-        {
-            return null;
-        }
-
-        return new LaserDiscAnalogAudioOutputOptions(
-            JsonRequiredDouble(parameters.SysParams, "line_period"),
-            tbcFrameSpec.OutputLineCount,
-            audioOptions.AnalogAudioFrequency,
-            JsonRequiredDouble(parameters.SysParams, "audio_lfreq"),
-            JsonRequiredDouble(parameters.SysParams, "audio_rfreq"),
-            JsonRequiredDouble(parameters.SysParams, "FPS"));
-    }
-
-    private static LaserDiscRfTbcOptions? BuildLaserDiscRfTbcOptions(
-        ParsedCommand command,
-        DecodeFilterSet filters,
-        LaserDiscAudioOptions? audioOptions)
-    {
-        if (command.Spec.Name != "ld" || audioOptions is null || (!audioOptions.WriteRfTbc && !audioOptions.Ac3))
-        {
-            return null;
-        }
-
-        return new LaserDiscRfTbcOptions(
-            WriteRfTbc: true,
-            VideoWhiteOffsetSamples: filters.LdVideoWhiteOffset);
     }
 
     private static ChromaDecodeOptions? BuildChromaOptions(
