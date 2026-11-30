@@ -82,24 +82,31 @@ def run(arguments, cwd, environment):
     return result.stdout + result.stderr
 
 
-def read_result(prefix, backend, provider=None, mode="vhs"):
-    # The production writer uses .tbc.db for both VHS --write_db and LD output.
-    suffixes = (".tbc", ".tbc.json", ".log", ".tbc.db")
-    for suffix in suffixes:
+def read_frame_metadata(prefix, mode):
+    for suffix in (".tbc", ".tbc.json", ".log"):
         path = Path(str(prefix) + suffix)
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Decode omitted nonempty output {path}")
-    sqlite_compatibility.snapshot(Path(str(prefix) + ".tbc.db"))
     metadata = json.loads(Path(str(prefix) + ".tbc.json").read_text())
     video = metadata["videoParameters"]
     if video["numberOfSequentialFields"] != 2 or len(metadata["fields"]) != 2:
         raise ValueError(f"Decode did not complete one frame: {prefix}")
-    # Exact and IPP deliberately retain the compatible upstream metadata schema.
-    # IPP selection is checked against the runtime diagnostic by the caller.
-    if provider and video.get("approxProvider") != provider:
-        raise ValueError(f"Decode metadata did not select provider {provider}: {video}")
     if mode == "vhs":
         verify_chroma(prefix, video)
+    return metadata
+
+
+def read_result(prefix, backend, provider=None, mode="vhs"):
+    metadata = read_frame_metadata(prefix, mode)
+    # The production writer uses .tbc.db for both VHS --write_db and LD output.
+    database = Path(str(prefix) + ".tbc.db")
+    if not database.is_file() or not database.stat().st_size:
+        raise ValueError(f"Decode omitted nonempty output {database}")
+    sqlite_compatibility.snapshot(database)
+    # Exact and IPP retain the upstream metadata schema. Verify IPP in its runtime log.
+    video = metadata["videoParameters"]
+    if provider and video.get("approxProvider") != provider:
+        raise ValueError(f"Decode metadata did not select provider {provider}: {video}")
     return metadata
 
 

@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Generate the shared PAL VHS fixture or exercise Exact on one native Linux host."""
+
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+
+TOOLS = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("linux_release", TOOLS / "verify-linux-release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+PAL_SHA256 = "6fbb241b23f632cfe5deea44b1d1d0069e1727dc169695fd229553160081e53d"
+LINUX_MACHINES = {"x64": "x86_64", "arm64": "aarch64"}
+
+
+def check_fixture(path):
+    digest = release.sha256(path)
+    if digest != PAL_SHA256:
+        raise ValueError(f"Unexpected PAL VHS fixture SHA-256: {digest}")
+    return digest
+
+
+def write_text(path, text):
+    path.write_text(text, encoding="utf-8", newline="\r\n")
+
+
+def decode(cli, fixture, output, arch):
+    machine = platform.machine()
+    if platform.system() != "Linux" or machine != LINUX_MACHINES[arch]:
+        raise ValueError(f"Expected native Linux {arch}, found {platform.system()} {machine}")
+    environment = release.clean_environment()
+    environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
+    host_info = release.run(["dotnet", "--info"], TOOLS.parent, environment)
+    host = re.search(r"^Host:\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+Architecture:[ \t]+(\S+)", host_info, re.M)
+    if not host or host.group(1) != arch:
+        raise ValueError(f"Expected a {arch} .NET host:\n{host_info}")
+    commit = release.run(["git", "rev-parse", "HEAD"], TOOLS.parent, environment).strip()
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError(f"Could not identify the source revision: {commit}")
+    digest = check_fixture(fixture)
+    ipp_bridge = next(cli.parent.rglob("libvhsdecode_ipp.so*"), None)
+    if ipp_bridge is not None:
+        raise ValueError(f"Expected a CLI build without the IPP bridge, found {ipp_bridge}")
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise ValueError(f"Use an empty output directory: {output}")
+
+    common = ["dotnet", str(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
+              "--compat-version", "v0.4.0", "--dsp-backend"]
+    # The same host must reject an explicitly requested IPP backend for the expected reason.
+    negative = subprocess.run([*common, "ipp-fast", str(fixture), "ipp-control"], cwd=output,
+                              env=environment, capture_output=True, text=True, timeout=180)
+    ipp_log = negative.stdout + negative.stderr
+    write_text(output / "ipp-control.console.txt", ipp_log)
+    expected = ("the v1 native backend requires an x64 process, but this process is Arm64."
+                if arch == "arm64" else
+                "native library 'vhsdecode_ipp', or one of its IPP dependencies, could not be loaded.")
+    reason = "The explicit 'ipp-fast' DSP backend is unavailable: " + expected
+    if negative.returncode != 1 or reason not in ipp_log:
+        raise ValueError(f"IPP control returned {negative.returncode}:\n{ipp_log}")
+
+    trace = output / "managed-fft.jit.txt"
+    environment.update(DOTNET_JitDisasm="*ManagedPlan:Forward* *ManagedPlan:Inverse",
+                       DOTNET_JitStdOutFile=str(trace))
+    console = release.run([*common, "exact", fixture, "capture"], output, environment)
+    write_text(output / "exact.console.txt", console)
+    methods = set(re.findall(r"^; Assembly listing for method VHSDecode\.Core\.Dsp\."
+                             r"VhsRealFftPlans\+ManagedPlan:(Forward|ForwardOwned|Inverse)\(",
+                             trace.read_text(encoding="utf-8"), re.M))
+    if methods != {"Forward", "ForwardOwned", "Inverse"}:
+        raise ValueError(f"Expected managed RF FFT transforms, observed {sorted(methods)}")
+
+    prefix = output / "capture"
+    metadata = release.read_frame_metadata(prefix, "vhs")
+    video = metadata["videoParameters"]
+    if video["system"] != "PAL" or video["tapeFormat"] != "VHS":
+        raise ValueError(f"Unexpected decode format: {video}")
+    expected_bytes = 2 * video["fieldWidth"] * video["fieldHeight"] * video["numberOfSequentialFields"]
+    if prefix.with_suffix(".tbc").stat().st_size != expected_bytes:
+        raise ValueError("Luma byte length differs from field geometry")
+    report = {"architecture": arch, "kernel_machine": machine, "dotnet_host_architecture": host.group(1),
+              "commit": commit, "input_sha256": digest, "backend": "exact", "profile": "v0.4.0",
+              "fft_methods": sorted(methods), "ipp_unavailable": reason}
+    write_text(output / "run.json", json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("generate").add_argument("fixture", type=Path)
+    run = commands.add_parser("decode")
+    run.add_argument("cli", type=Path)
+    run.add_argument("fixture", type=Path)
+    run.add_argument("output", type=Path)
+    run.add_argument("--arch", choices=LINUX_MACHINES, required=True)
+    args = parser.parse_args()
+    if args.command == "generate":
+        args.fixture.parent.mkdir(parents=True, exist_ok=True)
+        release.generate_pal_rf(args.fixture, "vhs")
+        print(check_fixture(args.fixture))
+    else:
+        decode(args.cli.resolve(), args.fixture.resolve(), args.output.resolve(), args.arch)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"Linux PAL RF validation failed: {error}")

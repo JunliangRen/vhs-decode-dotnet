@@ -1,0 +1,124 @@
+name: Linux PAL VHS RF parity
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - 'src/**'
+      - 'tests/VHSDecode.Tests/VhsRealFftPlanTests.cs'
+      - 'tools/*linux*.py'
+      - 'tools/sqlite_compatibility.py'
+      - 'tools/linux-ipp-packages.json'
+      - 'global.json'
+      - 'Directory.*'
+      - '.github/workflows/linux-pal-rf.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/VHSDecode.Tests/VhsRealFftPlanTests.cs'
+      - 'tools/*linux*.py'
+      - 'tools/sqlite_compatibility.py'
+      - 'tools/linux-ipp-packages.json'
+      - 'global.json'
+      - 'Directory.*'
+      - '.github/workflows/linux-pal-rf.yml'
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  fixture:
+    name: Generate shared PAL VHS input
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -B tools/verify-linux-pal-rf.py generate fixture/pal-vhs.s16
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pal-vhs-input
+          path: fixture/pal-vhs.s16
+          if-no-files-found: error
+          retention-days: 14
+
+  decode:
+    name: Native Linux ${{ matrix.arch }} Exact
+    needs: fixture
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: pal-vhs-input
+          path: fixture
+      - name: Build the file decoder for this runner
+        run: dotnet build src/VHSDecode.Cli/VHSDecode.Cli.csproj -c Release -r linux-${{ matrix.arch }}
+      - name: Verify the managed file decode and the unavailable IPP control
+        run: >-
+          python3 -B tools/verify-linux-pal-rf.py decode
+          src/VHSDecode.Cli/bin/Release/net11.0/linux-${{ matrix.arch }}/decode.dll
+          fixture/pal-vhs.s16 rf-output --arch ${{ matrix.arch }}
+      - name: Run the FFT contract and RF block tests on ARM64
+        if: matrix.arch == 'arm64'
+        run: |
+          dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r linux-arm64 \
+            --filter-class VHSDecode.Tests.VhsRealFftPlanTests --minimum-expected-tests 2 \
+            --timeout 5m --results-directory "$PWD/rf-output/tests" --report-trx
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          results = ElementTree.parse(next(Path("rf-output/tests").rglob("*.trx")))
+          passed = [test for test in results.findall(".//{*}UnitTestResult")
+                    if test.get("outcome") == "Passed" and "useIpp: False" in test.get("testName", "")]
+          if len(passed) != 2:
+              raise SystemExit("Expected both managed FFT contract and RF block tests to pass on ARM64")
+          PY
+      - name: Save the native decode, metadata and execution evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pal-vhs-${{ matrix.arch }}
+          path: rf-output/
+          if-no-files-found: warn
+          retention-days: 14
+
+  compare:
+    name: Compare decoded fields and samples
+    needs: decode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pal-vhs-*64
+          path: runs
+      - run: >-
+          python3 -B tools/compare-linux-pal-rf.py
+          runs/pal-vhs-x64 runs/pal-vhs-arm64 --report comparison.json
+      - name: Save the comparison report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pal-vhs-comparison
+          path: comparison.json
+          if-no-files-found: error
+          retention-days: 14
