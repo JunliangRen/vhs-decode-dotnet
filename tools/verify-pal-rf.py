@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the shared PAL VHS fixture or exercise Exact on one native Linux host."""
+"""Generate the shared PAL VHS fixture or exercise Exact on one supported native host."""
 
 import argparse
 import importlib.util
@@ -17,7 +17,11 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 PAL_SHA256 = "6fbb241b23f632cfe5deea44b1d1d0069e1727dc169695fd229553160081e53d"
-LINUX_MACHINES = {"x64": "x86_64", "arm64": "aarch64"}
+NATIVE_PLATFORMS = {
+    "linux-x64": ("Linux", "x86_64", "x64"),
+    "linux-arm64": ("Linux", "aarch64", "arm64"),
+    "osx-arm64": ("Darwin", "arm64", "arm64"),
+}
 
 
 def check_fixture(path):
@@ -31,11 +35,15 @@ def write_text(path, text):
     path.write_text(text, encoding="utf-8", newline="\r\n")
 
 
-def decode(cli, fixture, output, arch):
-    machine = platform.machine()
-    if platform.system() != "Linux" or machine != LINUX_MACHINES[arch]:
-        raise ValueError(f"Expected native Linux {arch}, found {platform.system()} {machine}")
+def decode(cli, fixture, output, target):
+    expected_system, expected_machine, arch = NATIVE_PLATFORMS[target]
+    system, machine = platform.system(), platform.machine()
+    if (system, machine) != (expected_system, expected_machine):
+        raise ValueError(f"Expected native {target}, found {system} {machine}")
     environment = release.clean_environment()
+    for key in tuple(environment):
+        if key.startswith("DYLD_"):
+            environment.pop(key)
     environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
     host_info = release.run(["dotnet", "--info"], TOOLS.parent, environment)
     host = re.search(r"^Host:\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+Architecture:[ \t]+(\S+)", host_info, re.M)
@@ -45,7 +53,7 @@ def decode(cli, fixture, output, arch):
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError(f"Could not identify the source revision: {commit}")
     digest = check_fixture(fixture)
-    ipp_bridge = next(cli.parent.rglob("libvhsdecode_ipp.so*"), None)
+    ipp_bridge = next(cli.parent.rglob("*vhsdecode_ipp*"), None)
     if ipp_bridge is not None:
         raise ValueError(f"Expected a CLI build without the IPP bridge, found {ipp_bridge}")
     output.mkdir(parents=True, exist_ok=True)
@@ -85,7 +93,8 @@ def decode(cli, fixture, output, arch):
     expected_bytes = 2 * video["fieldWidth"] * video["fieldHeight"] * video["numberOfSequentialFields"]
     if prefix.with_suffix(".tbc").stat().st_size != expected_bytes:
         raise ValueError("Luma byte length differs from field geometry")
-    report = {"architecture": arch, "kernel_machine": machine, "dotnet_host_architecture": host.group(1),
+    report = {"platform": target, "architecture": arch, "kernel_system": system, "kernel_machine": machine,
+              "dotnet_host_architecture": host.group(1),
               "commit": commit, "input_sha256": digest, "backend": "exact", "profile": "v0.4.0",
               "fft_methods": sorted(methods), "ipp_unavailable": reason}
     write_text(output / "run.json", json.dumps(report, indent=2) + "\n")
@@ -100,18 +109,18 @@ def main():
     run.add_argument("cli", type=Path)
     run.add_argument("fixture", type=Path)
     run.add_argument("output", type=Path)
-    run.add_argument("--arch", choices=LINUX_MACHINES, required=True)
+    run.add_argument("--platform", choices=NATIVE_PLATFORMS, required=True)
     args = parser.parse_args()
     if args.command == "generate":
         args.fixture.parent.mkdir(parents=True, exist_ok=True)
         release.generate_pal_rf(args.fixture, "vhs")
         print(check_fixture(args.fixture))
     else:
-        decode(args.cli.resolve(), args.fixture.resolve(), args.output.resolve(), args.arch)
+        decode(args.cli.resolve(), args.fixture.resolve(), args.output.resolve(), args.platform)
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        sys.exit(f"Linux PAL RF validation failed: {error}")
+        sys.exit(f"Native PAL RF validation failed: {error}")
