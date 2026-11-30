@@ -532,7 +532,9 @@ possible capture has already been proven byte-for-byte identical.
 - v0.4.0's shared VHS/CVBS DB writer argument-order behavior is preserved:
   CVBS and VHS `--noDOD` field/subtable rows use `capture_id = 0` while the
   capture row remains `1`; SQLite foreign-key checking is left disabled upstream
-- shared VHS/CVBS DB field rows use `seqNo - 1` for `field_id` and leave the
+- VHS DB field rows use the zero-based TBC output position for `field_id`.
+  A repeated field keeps its original JSON `seqNo` and receives a distinct DB
+  row at its output position. CVBS uses `seqNo - 1`. Both formats leave the
   LD-only `audio_samples`, `efm_t_values`, and `median_burst_ire` columns `NULL`
 - PAL-M `--write_db` retains v0.4.0's schema mismatch: JSON system `PAL-M` is
   inserted unchanged even though the SQLite CHECK accepts only `PAL_M`, so the
