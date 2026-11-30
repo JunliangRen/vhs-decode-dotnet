@@ -516,10 +516,18 @@ public static class TbcSqliteMetadataWriter
         long fieldCaptureId = session.Spec.Name is "vhs" or "cvbs"
             ? session.DropoutOptions.Enabled ? captureId : 0L
             : captureId;
-        int fieldId = session.Spec.Name is "vhs" or "cvbs"
-            ? (IntValue(field, "seqNo")
-                ?? throw new InvalidOperationException("VHS/CVBS field metadata did not contain 'seqNo'.")) - 1
-            : fieldIndex;
+        int fieldId = fieldIndex;
+        if (session.Spec.Name is "vhs" or "cvbs")
+        {
+            int sequenceNumber = IntValue(field, "seqNo")
+                ?? throw new InvalidOperationException("VHS/CVBS field metadata did not contain 'seqNo'.");
+            // VHS can write the same decoded field twice with the same JSON seqNo.
+            // Use its position in the TBC output to identify each occurrence.
+            if (session.Spec.Name == "cvbs")
+            {
+                fieldId = sequenceNumber - 1;
+            }
+        }
         int? decodeFaults = IntValue(field, "decodeFaults");
         Execute(
             connection,

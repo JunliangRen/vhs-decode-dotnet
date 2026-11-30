@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using VHSDecode.Core.CommandLine;
@@ -312,6 +314,70 @@ public sealed class TbcSqliteLifecycleCompatibilityTests
             Assert.NotNull(result.Paths.DbPath);
             Assert.Equal(0, QueryLong(result.Paths.DbPath!, "SELECT COUNT(*) FROM capture"));
             Assert.Equal(0, QueryLong(result.Paths.DbPath!, "SELECT COUNT(*) FROM field_record"));
+        }
+        finally
+        {
+            Directory.Delete(tempDirectory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VhsSqliteFieldIdsFollowTbcOrderWhenAFieldIsRepeated(bool streaming)
+    {
+        string tempDirectory = CreateTempDirectory();
+        try
+        {
+            string outputBase = Path.Combine(tempDirectory, "repeated");
+            ParsedCommand parsed = new CommandLineParser().Parse(CliSpecs.Vhs,
+                ["--pal", "--write_db", "--field_order_action", "duplicate", "input.u8", outputBase]);
+            using DecodeSession session = DecodeSessionFactory.Create(parsed);
+            bool[] firstFields = [true, false, true, true, false];
+            int samplesPerField = session.TbcFrameSpec.FieldSampleCount;
+            TbcDecodedField[] fields = firstFields.Select((first, index) =>
+                BuildField(startSample: index * 100, detectedFirstField: first) with
+                {
+                    Samples = Enumerable.Repeat((ushort)(index + 1), samplesPerField).ToArray(),
+                    ChromaSamples = new ushort[samplesPerField],
+                    NextFieldOffsetSamples = 100,
+                    NominalFieldLengthSamples = 100
+                }).ToArray();
+            var engine = new TbcFieldSequenceDecodeEngine(
+                readField: (_, _, _, _, number) => number < fields.Length ? fields[number] : null);
+
+            TbcFieldSequenceDecodeResult result = streaming
+                ? engine.TryDecodeAndWrite(session, Stream.Null, maxFields: fields.Length + 1)
+                : engine.WriteDecodedFields(session, fields);
+
+            Assert.True(result.Success, result.Message);
+            TbcOutputPaths paths = Assert.IsType<TbcOutputPaths>(result.Paths);
+            ushort[] expectedSamples = [1, 2, 3, 2, 4, 5];
+            int bytesPerField = samplesPerField * sizeof(ushort);
+            Assert.Equal(expectedSamples.Length, result.WrittenFieldCount);
+            byte[] tbc = File.ReadAllBytes(paths.TbcPath);
+            Assert.Equal(expectedSamples.Length * bytesPerField, tbc.Length);
+            using JsonDocument metadata = JsonDocument.Parse(File.ReadAllBytes(paths.JsonPath));
+            JsonElement jsonFields = metadata.RootElement.GetProperty("fields");
+            Assert.Equal(expectedSamples.Length, jsonFields.GetArrayLength());
+            Assert.Equal(jsonFields[1].GetProperty("seqNo").GetInt32(), jsonFields[3].GetProperty("seqNo").GetInt32());
+
+            using var database = new SqliteConnection(
+                new SqliteConnectionStringBuilder { DataSource = paths.DbPath, Pooling = false }.ToString());
+            database.Open();
+            using SqliteCommand command = database.CreateCommand();
+            command.CommandText = "SELECT field_id, file_loc, is_first_field FROM field_record ORDER BY field_id";
+            using SqliteDataReader rows = command.ExecuteReader();
+            for (int i = 0; i < expectedSamples.Length; i++)
+            {
+                Assert.True(rows.Read());
+                Assert.Equal(i, rows.GetInt32(0));
+                Assert.Equal(jsonFields[i].GetProperty("fileLoc").GetDouble(), rows.GetDouble(1));
+                Assert.Equal(jsonFields[i].GetProperty("isFirstField").GetBoolean(), rows.GetBoolean(2));
+                Assert.Equal(expectedSamples[i],
+                    BinaryPrimitives.ReadUInt16LittleEndian(tbc.AsSpan(i * bytesPerField, sizeof(ushort))));
+            }
+            Assert.False(rows.Read());
         }
         finally
         {
