@@ -123,7 +123,6 @@ public sealed class ApproxFastBackendTests
             SampleRateHz,
             DspBackend.ApproxFast,
             parallelizeVhsInverseStaging: false,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 0,
             approxProvider: provider,
             useResidentApproxSpectra: false);
@@ -189,7 +188,6 @@ public sealed class ApproxFastBackendTests
             SampleRateHz,
             DspBackend.ApproxFast,
             parallelizeVhsInverseStaging: false,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 0,
             approxProvider: provider,
             useResidentApproxSpectra: false);

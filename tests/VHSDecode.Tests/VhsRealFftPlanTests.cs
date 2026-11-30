@@ -1,0 +1,163 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using VHSDecode.Core.Decode;
+using VHSDecode.Core.Dsp;
+using VHSDecode.Core.Formats;
+using VHSDecode.Core.Rf;
+using Xunit;
+
+namespace VHSDecode.Tests;
+
+public sealed class VhsRealFftPlanTests
+{
+    private const double SampleRateHz = 40_000_000;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlansUseTheUnscaledHalfSpectrumAndNormalizedInverse(bool useIpp)
+    {
+        Func<int, IVhsRealFftPlan> create = SelectFactory(useIpp);
+        using IVhsRealFftPlan plan = create(8);
+        double[] input = [0, 1, 0, 0, 0, 0, 0, 0];
+        Complex sentinel = new(7, 9);
+        Complex[] spectrum = Enumerable.Repeat(sentinel, 6).ToArray();
+        plan.Forward(input, spectrum);
+        Assert.Equal(new double[] { 0, 1, 0, 0, 0, 0, 0, 0 }, input);
+        Assert.Equal(sentinel, spectrum[5]);
+        for (int bin = 0; bin < 5; bin++)
+        {
+            Complex expected = Complex.FromPolarCoordinates(1, -Math.Tau * bin / 8);
+            Assert.InRange(Complex.Abs(spectrum[bin] - expected), 0.0, 1e-14);
+        }
+
+        double[] restored = Enumerable.Repeat(123.0, 9).ToArray();
+        plan.Inverse(spectrum.AsSpan(0, 5), restored);
+        Assert.Equal(123.0, restored[8]);
+        AssertChannel(input, restored[..8]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangingOnlyTheRealFftPlanPreservesVhsRfBlocks(bool useIpp)
+    {
+        Func<int, IVhsRealFftPlan> create = SelectFactory(useIpp);
+        const int length = 1024;
+        using var stream = new MemoryStream(BuildRfBlock(length), writable: false);
+        var options = new DecodeFilterOptions(FmDemodulatorMode: RfFmDemodulatorMode.VhsRustApproximation);
+        DecodeFilterSet filters = DecodeFilterSetBuilder.BuildBasic(
+            FormatCatalog.Default.GetTapeParameters("NTSC", "VHS", "sp"), SampleRateHz, length, options);
+        using var reference = new RfBlockDecodePipeline(new Pcm16StreamSampleLoader(), filters, SampleRateHz, options);
+        RfPipelineBlock expected = Assert.IsType<RfPipelineBlock>(reference.DecodeBlockWithInput(stream, 0, length));
+
+        var plans = new List<RecordingPlan>();
+        using (var pipeline = new RfBlockDecodePipeline(
+            new Pcm16StreamSampleLoader(), filters, SampleRateHz, options,
+            cvbsOptions: null, inputProcessor: null, diagnosticLogger: null,
+            retainRfDiagnosticChannels: false, dspBackend: DspBackend.Exact, approxProvider: null,
+            upstreamBehaviorProfile: UpstreamBehaviorProfile.V040, parallelizeVhsInverseStaging: false,
+            vhsRealFftPlanFactory: size =>
+            {
+                var plan = new RecordingPlan(create(size));
+                plans.Add(plan);
+                return plan;
+            }))
+        {
+            RfPipelineBlock full = Assert.IsType<RfPipelineBlock>(pipeline.DecodeBlockWithInput(stream, 0, length));
+            RecordingPlan plan = Assert.Single(plans);
+            Assert.True(plan.BorrowedForwards > 0);
+            Assert.True(plan.Inverses > 0);
+            Assert.Equal(0, plan.OwnedForwards);
+
+            int borrowedBefore = plan.BorrowedForwards;
+            int inverseBefore = plan.Inverses;
+            RfPipelineBlock compact = Assert.IsType<RfPipelineBlock>(pipeline.DecodeStreamBlockWithInput(stream, 0, length));
+            try
+            {
+                Assert.Single(plans);
+                Assert.True(plan.BorrowedForwards > borrowedBefore);
+                Assert.True(plan.Inverses > inverseBefore);
+                Assert.True(plan.OwnedForwards > 0);
+                Assert.Equal(0, plan.Disposals);
+                Assert.Empty(compact.Demodulated.DemodRaw);
+                Assert.Equal(expected.Input, full.Input);
+                AssertChannel(expected.Demodulated.DemodRaw, full.Demodulated.DemodRaw);
+                AssertChannel(expected.Demodulated.Video, full.Demodulated.Video);
+                AssertChannel(expected.Demodulated.Video, compact.Demodulated.Video);
+                AssertChannel(expected.Demodulated.VideoLowPass, compact.Demodulated.VideoLowPass);
+            }
+            finally
+            {
+                pipeline.ReleaseStreamBlock(compact);
+            }
+        }
+
+        Assert.Equal(1, Assert.Single(plans).Disposals);
+    }
+
+    private static Func<int, IVhsRealFftPlan> SelectFactory(bool useIpp)
+    {
+        if (useIpp)
+        {
+            Assert.SkipUnless(IppTestRuntime.TryProbe(out _), "Intel IPP runtime is unavailable.");
+            return VhsRealFftPlans.CreateIpp;
+        }
+        return VhsRealFftPlans.CreateManaged;
+    }
+
+    private static byte[] BuildRfBlock(int length)
+    {
+        var pcm = new byte[length * sizeof(short)];
+        for (int i = 0; i < length; i++)
+        {
+            double sample = 12_000.0 * Math.Cos(Math.Tau * 0.1 * i + 0.12 * Math.Sin(0.031 * i));
+            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * sizeof(short)), (short)Math.Round(sample));
+        }
+        return pcm;
+    }
+
+    private static void AssertChannel(double[] expected, double[] actual)
+    {
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.Length, actual.Length);
+        double tolerance = 1e-12 * Math.Max(1.0, expected.Max(value => Math.Abs(value)));
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.InRange(Math.Abs(actual[i] - expected[i]), 0.0, tolerance);
+        }
+    }
+
+    private sealed class RecordingPlan(IVhsRealFftPlan inner) : IVhsRealFftPlan
+    {
+        public int BorrowedForwards { get; private set; }
+        public int OwnedForwards { get; private set; }
+        public int Inverses { get; private set; }
+        public int Disposals { get; private set; }
+
+        public void Forward(ReadOnlySpan<double> input, Complex[] output)
+        {
+            BorrowedForwards++;
+            inner.Forward(input, output);
+        }
+
+        public void ForwardOwned(double[] input, Complex[] output)
+        {
+            OwnedForwards++;
+            inner.ForwardOwned(input, output);
+            Array.Fill(input, double.NaN);
+        }
+
+        public void Inverse(ReadOnlySpan<Complex> input, double[] output)
+        {
+            Inverses++;
+            inner.Inverse(input, output);
+        }
+
+        public void Dispose()
+        {
+            Disposals++;
+            inner.Dispose();
+        }
+    }
+}

@@ -68,7 +68,6 @@ public sealed class RfDemodulator : IDisposable
             sampleRateHz,
             dspBackend,
             parallelizeVhsInverseStaging: false,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 0,
             approxProvider: null)
     {
@@ -82,7 +81,6 @@ public sealed class RfDemodulator : IDisposable
             sampleRateHz,
             dspBackend,
             parallelizeVhsInverseStaging: false,
-            companionIppFftFactory: null,
             vhsInverseCompanionWorkerThreads: 0,
             approxProvider: approxProvider)
     {
@@ -92,12 +90,12 @@ public sealed class RfDemodulator : IDisposable
         double sampleRateHz,
         DspBackend dspBackend,
         bool parallelizeVhsInverseStaging,
-        Func<int, IppRealFft>? companionIppFftFactory = null,
         int vhsInverseCompanionWorkerThreads = 1,
         ApproxProvider? approxProvider = null,
         bool useResidentApproxSpectra = true,
         bool useResidentApproxTimeDomain = true,
-        IVhsCudaRealFft? vhsCudaFft = null)
+        IVhsCudaRealFft? vhsCudaFft = null,
+        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null)
     {
         if (sampleRateHz <= 0)
         {
@@ -124,6 +122,13 @@ public sealed class RfDemodulator : IDisposable
         if (vhsCudaFft is not null && dspBackend != DspBackend.Exact)
         {
             throw new ArgumentException("VHS Current CUDA FFT requires the Exact managed complement.", nameof(vhsCudaFft));
+        }
+
+        if (vhsRealFftPlanFactory is not null
+            && (vhsCudaFft is not null || dspBackend is not (DspBackend.Exact or DspBackend.IppFast)))
+        {
+            throw new ArgumentException("A VHS FP64 FFT plan factory requires a CPU Exact or IPP-fast decode.",
+                nameof(vhsRealFftPlanFactory));
         }
 
         ApproxProvider? effectiveApproxProvider = dspBackend == DspBackend.ApproxFast
@@ -154,10 +159,13 @@ public sealed class RfDemodulator : IDisposable
         _useResidentApproxSpectra = useResidentApproxSpectra;
         _useResidentApproxTimeDomain = useResidentApproxSpectra
             && useResidentApproxTimeDomain;
+        Func<int, IVhsRealFftPlan> createFftPlan = vhsRealFftPlanFactory ?? (dspBackend == DspBackend.IppFast
+            ? VhsRealFftPlans.CreateIpp
+            : VhsRealFftPlans.CreateManaged);
         _vhsRealFftWorkspacePool = new VhsRealFftWorkspacePool(
             dspBackend,
-            parallelizeVhsInverseStaging,
-            companionIppFftFactory,
+            createFftPlan,
+            useCompanionPlan: dspBackend == DspBackend.IppFast && parallelizeVhsInverseStaging,
             effectiveApproxProvider,
             vhsCudaFft);
         _vhsInverseCompanionWorkerThreads = parallelizeVhsInverseStaging
@@ -3105,8 +3113,9 @@ public sealed class RfDemodulator : IDisposable
     private sealed class VhsRealFftWorkspace : IDisposable
     {
         private readonly IVhsCudaRealFft? _cudaFft;
-        private readonly IppRealFft? _ippFft;
-        private readonly IppRealFft? _companionIppFft;
+        private readonly IVhsRealFftPlan? _fftPlan;
+        private readonly IVhsRealFftPlan? _companionFftPlan;
+        private readonly bool _useIppComplexMultiply;
         private readonly IppRealFft32? _ippFft32;
         private readonly ApproxProvider? _approxProvider;
         private readonly float[]? _approxRealInput;
@@ -3129,8 +3138,8 @@ public sealed class RfDemodulator : IDisposable
         public VhsRealFftWorkspace(
             int realLength,
             DspBackend dspBackend,
-            bool parallelizeInverseStaging,
-            Func<int, IppRealFft>? companionIppFftFactory,
+            Func<int, IVhsRealFftPlan> createFftPlan,
+            bool useCompanionPlan,
             ApproxProvider? approxProvider,
             IVhsCudaRealFft? cudaFft)
         {
@@ -3140,6 +3149,7 @@ public sealed class RfDemodulator : IDisposable
             }
 
             _cudaFft = cudaFft;
+            _useIppComplexMultiply = dspBackend == DspBackend.IppFast;
             RealLength = realLength;
             SpectrumLength = (realLength / 2) + 1;
             if (dspBackend != DspBackend.ApproxFast)
@@ -3150,32 +3160,33 @@ public sealed class RfDemodulator : IDisposable
                 _hilbertHalf = new Complex[SpectrumLength];
                 _diffedAnalytic = new Complex[realLength];
                 _fullAnalytic = new Complex[realLength];
-            }
-
-            if (dspBackend != DspBackend.ApproxFast)
-            {
                 _real = new double[realLength];
                 _imaginary = new double[realLength];
                 _rawEnvelope = new double[realLength];
-            }
-            if (dspBackend == DspBackend.IppFast)
-            {
-                _ippFft = new IppRealFft(realLength);
-                if (parallelizeInverseStaging)
+                if (cudaFft is null)
                 {
-                    try
+                    _fftPlan = createFftPlan(realLength);
+                }
+
+                try
+                {
+                    // Parallel transforms need independently disposable plans from the same factory.
+                    if (useCompanionPlan)
                     {
-                        _companionIppFft = companionIppFftFactory?.Invoke(realLength)
-                            ?? new IppRealFft(realLength);
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The companion is optional. Keep the primary plan and
-                        // use the original serial IPP path if native allocation fails.
+                        _companionFftPlan = createFftPlan(realLength);
                     }
                 }
+                catch (InvalidOperationException)
+                {
+                    // An unavailable companion leaves the primary inverse executable in serial.
+                }
+                catch
+                {
+                    _fftPlan?.Dispose();
+                    throw;
+                }
             }
-            else if (dspBackend == DspBackend.ApproxFast)
+            else
             {
                 _approxProvider = approxProvider
                     ?? VHSDecode.Core.Dsp.ApproxProvider.Managed;
@@ -3237,7 +3248,7 @@ public sealed class RfDemodulator : IDisposable
         public float[] ApproxRealOutput => _approxRealOutput
             ?? throw new InvalidOperationException(
                 "Approx float32 time-domain storage is unavailable for this workspace.");
-        public bool CanParallelizeIppInverseStaging => _companionIppFft is not null;
+        public bool CanParallelizeIppInverseStaging => _companionFftPlan is not null;
 
         public bool UsesResidentApproxSpectra => _approxProvider is not null;
 
@@ -3255,13 +3266,7 @@ public sealed class RfDemodulator : IDisposable
                 return;
             }
 
-            if (_ippFft is null)
-            {
-                PocketFftReal.Forward(input, output);
-                return;
-            }
-
-            _ippFft.Forward(input, output.AsSpan(0, _ippFft.SpectrumLength));
+            _fftPlan!.Forward(input, output);
         }
 
         public void ForwardOwned(double[] input, Complex[] output)
@@ -3278,13 +3283,7 @@ public sealed class RfDemodulator : IDisposable
                 return;
             }
 
-            if (_ippFft is null)
-            {
-                PocketFftReal.ForwardOwned(input, output);
-                return;
-            }
-
-            _ippFft.Forward(input, output.AsSpan(0, _ippFft.SpectrumLength));
+            _fftPlan!.ForwardOwned(input, output);
         }
 
         public void Inverse(ReadOnlySpan<Complex> input, double[] output)
@@ -3301,13 +3300,7 @@ public sealed class RfDemodulator : IDisposable
                 return;
             }
 
-            if (_ippFft is null)
-            {
-                PocketFftReal.Inverse(input, RealLength, output);
-                return;
-            }
-
-            _ippFft.Inverse(input, output.AsSpan(0, RealLength));
+            _fftPlan!.Inverse(input, output);
         }
 
         public void CompleteNumpyAnalyticInverse(int inputLength)
@@ -3334,10 +3327,10 @@ public sealed class RfDemodulator : IDisposable
             ReadOnlySpan<Complex> input,
             double[] output)
         {
-            IppRealFft companion = _companionIppFft
+            IVhsRealFftPlan companion = _companionFftPlan
                 ?? throw new InvalidOperationException(
                     "A companion IPP FFT plan was not configured for this workspace.");
-            companion.Inverse(input, output.AsSpan(0, RealLength));
+            companion.Inverse(input, output);
         }
 
         public void Multiply(
@@ -3351,7 +3344,7 @@ public sealed class RfDemodulator : IDisposable
                 return;
             }
 
-            if (_ippFft is null)
+            if (!_useIppComplexMultiply)
             {
                 NumpyComplexMultiply.Apply(left, right, output);
                 return;
@@ -3807,13 +3800,13 @@ public sealed class RfDemodulator : IDisposable
         {
             try
             {
-                _companionIppFft?.Dispose();
+                _companionFftPlan?.Dispose();
             }
             finally
             {
                 try
                 {
-                    _ippFft?.Dispose();
+                    _fftPlan?.Dispose();
                 }
                 finally
                 {
@@ -3830,8 +3823,8 @@ public sealed class RfDemodulator : IDisposable
         private const int MaximumRetainedWorkspaces = 16;
         private readonly ConcurrentStack<VhsRealFftWorkspace> _available = new();
         private readonly DspBackend _dspBackend;
-        private readonly bool _parallelizeInverseStaging;
-        private readonly Func<int, IppRealFft>? _companionIppFftFactory;
+        private readonly Func<int, IVhsRealFftPlan> _createFftPlan;
+        private readonly bool _useCompanionPlan;
         private readonly ApproxProvider? _approxProvider;
         private readonly IVhsCudaRealFft? _cudaFft;
         private int _retainedCount;
@@ -3839,15 +3832,15 @@ public sealed class RfDemodulator : IDisposable
 
         public VhsRealFftWorkspacePool(
             DspBackend dspBackend,
-            bool parallelizeInverseStaging,
-            Func<int, IppRealFft>? companionIppFftFactory,
+            Func<int, IVhsRealFftPlan> createFftPlan,
+            bool useCompanionPlan,
             ApproxProvider? approxProvider,
             IVhsCudaRealFft? cudaFft)
         {
             _cudaFft = cudaFft;
             _dspBackend = dspBackend;
-            _parallelizeInverseStaging = parallelizeInverseStaging;
-            _companionIppFftFactory = companionIppFftFactory;
+            _createFftPlan = createFftPlan;
+            _useCompanionPlan = useCompanionPlan;
             _approxProvider = approxProvider;
         }
 
@@ -3870,8 +3863,8 @@ public sealed class RfDemodulator : IDisposable
                 new VhsRealFftWorkspace(
                     realLength,
                     _dspBackend,
-                    _parallelizeInverseStaging,
-                    _companionIppFftFactory,
+                    _createFftPlan,
+                    _useCompanionPlan,
                     _approxProvider,
                     _cudaFft));
         }
