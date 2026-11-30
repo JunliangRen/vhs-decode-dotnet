@@ -230,7 +230,7 @@ IPP-to-managed CPU order. Standard 40 MSPS VHS preview also applies a fixed anti
 decodes its internal RF stream at 20 MSPS. Native 20 MSPS VHS input stays at
 20 MSPS. In other words, supported VHS preview routes force the same behavior as
 the full-decode `--decode-at-20msps` switch. Full VHS decode can opt into that
-switch with `ipp-fast`, `cuda-fast`, or `approx-fast`; Exact, S-VHS, other tape formats, and
+switch with `ipp-fast`, `vdsp-fast`, `cuda-fast`, or `approx-fast`; Exact, S-VHS, other tape formats, and
 LaserDisc retain their existing sample-rate behavior. Startup reports the selected video pipeline, IPP-FAST initialization,
 active decoder thread count, and separate in-place window-ID and real-time-FPS
 lines. A matching
@@ -312,16 +312,18 @@ The strict compatibility oracle is Python v0.4.0 commit `g4315520` with
 `--threads 0`. Python output hashes are not stable across its worker counts, so
 multithreaded Python runs are used for speed measurements only.
 
-VHS and LaserDisc file decode and VHS/8mm HiFi with quadrature demodulation
-prefer `ipp-fast` when the runtime supports the requested path, with `exact` as
-the fallback. CVBS, Betamax HiFi, and HiFi with Hilbert demodulation default to
+On native macOS ARM64, VHS file decode and CPU file preview prefer `vdsp-fast`
+when Accelerate is available. On x64, VHS and LaserDisc file decode and
+quadrature VHS/8mm HiFi prefer `ipp-fast` when IPP is available. These automatic
+selections fall back to `exact`. CVBS, Betamax HiFi, and Hilbert HiFi default to
 `exact`.
-An explicit `--dsp-backend ipp-fast` requires IPP. The `current` VHS profile
+An explicit request for `ipp-fast` or `vdsp-fast` requires its native runtime. The `current` VHS profile
 accepts `--skip_vbi_dod` to start dropout detection at the first active field line.
 
 | Value | Meaning |
 | --- | --- |
 | `exact` | Managed path for compatibility-sensitive decoding. |
+| `vdsp-fast` | Native macOS ARM64 VHS RF decode using Accelerate for double-precision real FFTs. |
 | `ipp-fast` | Experimental Windows x64 and Linux x64/glibc VHS and LaserDisc real-RF paths using Intel IPP. It can change floating-point bits. |
 | `cuda-fast` | Experimental Windows x64 NVIDIA CUDA 13 backend. PAL/NTSC VHS uses a full-signal GPU path under `v0.4.0` and CUDA FP64 RF transforms with managed field processing under `current`. Standard NTSC LaserDisc uses CUDA for EFM digital audio and eligible post-FM video filtering. |
 | `approx-fast` | Experimental VHS-only FP32 path with selectable TBC resampler and precision contract. The default `balanced` precision keeps the existing v1/v2 behavior; explicit `aggressive` selects the faster, deliberately lossy field-FP32/burst-IQ-prefix/chroma-FFT v6 contract. Nonzero RF high boost is not supported. |

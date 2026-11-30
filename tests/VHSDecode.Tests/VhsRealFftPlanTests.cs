@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Formats;
 using VHSDecode.Core.Rf;
+using VHSDecode.Preview;
 using Xunit;
 
 namespace VHSDecode.Tests;
@@ -151,6 +153,25 @@ public sealed class VhsRealFftPlanTests
     {
         Assert.Equal(expected, DspBackendSupport.SelectAutomaticCpuBackend(
             command, ippProbe: () => ippAvailable, vdspProbe: () => vdspAvailable));
+    }
+
+    [Fact]
+    public async Task VdspIsTheNativeVhsPreviewDefault()
+    {
+        Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
+        var parser = new CommandLineParser();
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        foreach ((string[] flags, DspBackend expected) in new (string[], DspBackend)[]
+        {
+            ([], DspBackend.VdspFast),
+            (["--dsp-backend", "exact"], DspBackend.Exact)
+        })
+        {
+            ParsedCommand command = parser.Parse(CliSpecs.Vhs, ["--preview-server", .. flags, "capture.s16"]);
+            DspBackend backend = await PreviewBackendSelector.SelectAsync(
+                command, (selected, _) => Task.FromResult(selected), TextWriter.Null, cancellation);
+            Assert.Equal(expected, backend);
+        }
     }
 
     private static Func<int, IVhsRealFftPlan> SelectFactory(bool useIpp)
