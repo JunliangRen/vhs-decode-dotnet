@@ -20,19 +20,19 @@ public sealed class ApproxFastPreviewTests
             "managed",
             "input.ldf");
 
-        ParsedCommand template = PreviewDecodeCommandFactory.CreateFastTemplate(command);
-        ParsedCommand window = PreviewDecodeCommandFactory.ForWindow(
-            template,
+        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(command));
+        FileDecodeRequest window = template.ForWindow(
             startSeconds: 1.25,
             sourceSampleRateHz: 40_000_000.0,
             requestedFrames: 3);
 
-        Assert.Equal("approx-fast", template.Get<string>("dsp_backend"));
-        Assert.Equal("managed", template.Get<string>("approx_provider"));
-        Assert.Equal(ParsedOptionSource.ExplicitValue, template.GetSource("dsp_backend"));
-        Assert.Equal(ParsedOptionSource.ExplicitValue, template.GetSource("approx_provider"));
-        Assert.Equal("managed", window.Get<string>("approx_provider"));
-        Assert.Equal(ParsedOptionSource.ExplicitValue, window.GetSource("approx_provider"));
+        Assert.Equal(DspBackend.ApproxFast, template.Backend);
+        Assert.Equal("managed", template.Options.Get<string>("approx_provider"));
+        Assert.Equal(ParsedOptionSource.ExplicitValue, template.Options.GetSource("dsp_backend"));
+        Assert.Equal(ParsedOptionSource.ExplicitValue, template.Options.GetSource("approx_provider"));
+        Assert.Equal("managed", window.Options.Get<string>("approx_provider"));
+        Assert.Equal(ParsedOptionSource.ExplicitValue, window.Options.GetSource("approx_provider"));
     }
 
     [Fact(DisplayName = "Preview backend selection pins explicit Approx without CPU or CUDA fallback")]
@@ -79,7 +79,7 @@ public sealed class ApproxFastPreviewTests
             "pinned preview fallback");
 
         using DecodeSession session = DecodeSessionFactory.CreateForPreview(
-            command,
+            new FileDecodeRequest(command),
             selection);
 
         Assert.Equal(ApproxProvider.Managed, session.ExecutionOptions.ApproxProvider);

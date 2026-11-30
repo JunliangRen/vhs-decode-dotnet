@@ -1,4 +1,3 @@
-using System.Globalization;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
@@ -163,46 +162,30 @@ public static class PreviewFileDecoder
         if (!double.IsFinite(options.InputSampleRateHz) || options.InputSampleRateHz <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.InputSampleRateHz));
 
-        string backend = options.Backend switch
-        {
-            DspBackend.Exact => "exact",
-            DspBackend.IppFast => "ipp-fast",
-            _ => throw new ArgumentOutOfRangeException(nameof(options.Backend))
-        };
+        if (options.Backend is not (DspBackend.Exact or DspBackend.IppFast))
+            throw new ArgumentOutOfRangeException(nameof(options.Backend));
         DecodeCommandSpec spec = options.SourceFormat switch
         {
             PreviewSourceFormat.Vhs => CliSpecs.Vhs,
             PreviewSourceFormat.LaserDisc => CliSpecs.LaserDisc,
             _ => throw new ArgumentOutOfRangeException(nameof(options.SourceFormat))
         };
-        string standard = options.Standard switch
+        bool pal = options.Standard switch
         {
-            PreviewVideoStandard.Ntsc => "--ntsc",
-            PreviewVideoStandard.Pal => "--pal",
+            PreviewVideoStandard.Ntsc => false,
+            PreviewVideoStandard.Pal => true,
             _ => throw new ArgumentOutOfRangeException(nameof(options.Standard))
         };
 
         cancellationToken.ThrowIfCancellationRequested();
-        List<string> arguments =
-        [
-            "--preview-server", standard, "--frequency",
-            (options.InputSampleRateHz / 1_000_000).ToString("R", CultureInfo.InvariantCulture),
-            "--dsp-backend", backend
-        ];
-        if (decodeThreads is int threads)
-        {
-            arguments.Add("--threads");
-            arguments.Add(threads.ToString(CultureInfo.InvariantCulture));
-        }
-        arguments.Add("--");
-        arguments.Add(Path.GetFullPath(options.Path));
-        ParsedCommand command = new CommandLineParser().Parse(spec, arguments);
-        ParsedCommand template = PreviewDecodeCommandFactory.CreateFastTemplate(command);
+        FileDecodeRequest request = FileDecodeRequest.ForPreviewFile(spec, Path.GetFullPath(options.Path),
+            pal, options.InputSampleRateHz, options.Backend, decodeThreads);
+        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(request);
         double targetSeconds = options.Start.TotalSeconds;
         double decodeStartSeconds = Math.Max(0, targetSeconds - PrerollSeconds);
         int prerollFrames = checked((int)Math.Ceiling((targetSeconds - decodeStartSeconds) * 30));
         int frames = checked(requestedFrames + prerollFrames + 8);
-        ParsedCommand window = PreviewDecodeCommandFactory.ForWindow(template, decodeStartSeconds,
+        FileDecodeRequest window = template.ForWindow(decodeStartSeconds,
             options.InputSampleRateHz, frames);
         using DecodeSession session = DecodeSessionFactory.CreateForPreview(window, pinnedApproxProviderSelection: null);
         using var input = new FileStream(session.InputFile, FileMode.Open, FileAccess.Read,

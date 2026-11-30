@@ -9,11 +9,12 @@ internal static class PreviewDecodeCommandFactory
 {
     internal const string DecodeAt20MspsOption = CliSpecs.DecodeAt20MspsDestination;
 
-    internal static ParsedCommand CreateFastTemplate(
-        ParsedCommand command,
+    internal static FileDecodeRequest CreateFastTemplate(
+        FileDecodeRequest request,
         DspBackend? automaticBackend = null)
     {
-        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(request);
+        ParsedCommand command = request.Options;
         if (command.Spec.Name is not ("vhs" or "ld")
             || !BoolValue(command, "preview_server"))
         {
@@ -31,7 +32,7 @@ internal static class PreviewDecodeCommandFactory
             ? automaticBackend ?? (IppRuntime.TryProbe(out _)
                 ? DspBackend.IppFast
                 : DspBackend.Exact)
-            : DspBackendParser.Parse(command.Get<string>("dsp_backend"));
+            : request.Backend;
         bool cudaFast = selectedBackend == DspBackend.CudaFast;
         if (cudaFast && command.Spec.Name != "vhs")
         {
@@ -77,13 +78,7 @@ internal static class PreviewDecodeCommandFactory
                 Set(values, sources, "compat_version", "current");
             }
 
-            double inputSampleRateMHz = command.Get<bool>("cxadc")
-                ? FrequencyParser.CxAdcMHz
-                : command.Values.TryGetValue("inputfreq", out object? inputFrequency)
-                    && inputFrequency is double parsedInputFrequency
-                    && parsedInputFrequency > 0.0
-                        ? parsedInputFrequency
-                        : FrequencyParser.DddMHz;
+            double inputSampleRateMHz = request.PreviewSourceRateMHz;
             if (string.Equals(
                     command.Get<string>("tape_format"),
                     "VHS",
@@ -123,52 +118,10 @@ internal static class PreviewDecodeCommandFactory
             Set(values, sources, "ignoreleadout", true);
         }
 
-        return new ParsedCommand(
-            command.Spec,
-            values,
-            [command.InputFile],
-            command.ProgramName,
-            sources);
-    }
-
-    internal static ParsedCommand ForWindow(
-        ParsedCommand template,
-        double startSeconds,
-        double sourceSampleRateHz,
-        int requestedFrames)
-    {
-        if (!double.IsFinite(startSeconds) || startSeconds < 0.0)
+        return request with
         {
-            throw new ArgumentOutOfRangeException(nameof(startSeconds));
-        }
-
-        if (!double.IsFinite(sourceSampleRateHz) || sourceSampleRateHz <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(sourceSampleRateHz));
-        }
-
-        if (requestedFrames <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(requestedFrames));
-        }
-
-        long startSourceSample = checked((long)Math.Round(
-            startSeconds * sourceSampleRateHz,
-            MidpointRounding.AwayFromZero));
-        var values = new Dictionary<string, object?>(template.Values, StringComparer.Ordinal)
-        {
-            // start_fileloc is always expressed in original input coordinates.
-            // DecodeRunBounds maps it to the reduced decode timeline exactly once.
-            ["start_fileloc"] = (double)startSourceSample,
-            ["length"] = new BigInteger(requestedFrames),
-            ["start"] = template.Spec.Name == "ld" ? 0.0 : BigInteger.Zero
+            Options = new ParsedCommand(command.Spec, values, [command.InputFile], command.ProgramName, sources)
         };
-        return new ParsedCommand(
-            template.Spec,
-            values,
-            [template.InputFile],
-            template.ProgramName,
-            template.OptionSources);
     }
 
     private static void Set(

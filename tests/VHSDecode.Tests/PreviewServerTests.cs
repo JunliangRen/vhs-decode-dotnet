@@ -176,19 +176,21 @@ public sealed class PreviewServerTests
             CliSpecs.Vhs,
             ["--preview-server", "capture.lds"]);
 
-        ParsedCommand template = PreviewDecodeCommandFactory.CreateFastTemplate(parsed);
+        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(parsed));
 
-        Assert.False(template.Get<bool>("skip_chroma"));
-        Assert.False(template.Get<bool>("nodod"));
-        Assert.True(template.Get<bool>("disable_comb"));
-        Assert.Equal(0.0, template.Get<double>("cti_mix"));
+        Assert.False(template.Options.Get<bool>("skip_chroma"));
+        Assert.False(template.Options.Get<bool>("nodod"));
+        Assert.True(template.Options.Get<bool>("disable_comb"));
+        Assert.Equal(0.0, template.Options.Get<double>("cti_mix"));
 
         ParsedCommand laserDisc = new CommandLineParser().Parse(
             CliSpecs.LaserDisc,
             ["--preview-server", "--ntsc", "capture.lds"]);
-        ParsedCommand laserDiscTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(laserDisc);
-        Assert.False(laserDiscTemplate.Get<bool>("nodod"));
-        Assert.True(laserDiscTemplate.Get<bool>("noefm"));
+        FileDecodeRequest laserDiscTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(laserDisc));
+        Assert.False(laserDiscTemplate.Options.Get<bool>("nodod"));
+        Assert.True(laserDiscTemplate.Options.Get<bool>("noefm"));
     }
 
     [Fact(DisplayName = "Preview template routes CUDA-fast only for native-rate VHS")]
@@ -197,17 +199,18 @@ public sealed class PreviewServerTests
         ParsedCommand vhs = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--dsp-backend", "cuda-fast", "capture.ldf"]);
-        ParsedCommand template = PreviewDecodeCommandFactory.CreateFastTemplate(vhs);
+        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(vhs));
 
-        Assert.Equal("cuda-fast", template.Get<string>("dsp_backend"));
-        Assert.True(template.Get<bool>(PreviewDecodeCommandFactory.DecodeAt20MspsOption));
-        Assert.Equal("v0.4.0", template.Get<string>("compat_version"));
+        Assert.Equal(DspBackend.CudaFast, template.Backend);
+        Assert.True(template.Options.Get<bool>(PreviewDecodeCommandFactory.DecodeAt20MspsOption));
+        Assert.Equal("v0.4.0", template.Options.Get<string>("compat_version"));
 
         ParsedCommand current = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--dsp-backend", "cuda-fast", "--compat-version", "current", "capture.ldf"]);
         NotSupportedException currentFailure = Assert.Throws<NotSupportedException>(
-            () => PreviewDecodeCommandFactory.CreateFastTemplate(current));
+            () => PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(current)));
         Assert.Contains("supports file decode only", currentFailure.Message, StringComparison.Ordinal);
 
         ParsedCommand laserDisc = new CommandLineParser().Parse(
@@ -215,7 +218,7 @@ public sealed class PreviewServerTests
             ["--preview-server", "--dsp-backend", "cuda-fast", "capture.ldf"]);
 
         NotSupportedException exception = Assert.Throws<NotSupportedException>(
-            () => PreviewDecodeCommandFactory.CreateFastTemplate(laserDisc));
+            () => PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(laserDisc)));
 
         Assert.Contains("VHS command only", exception.Message, StringComparison.Ordinal);
         Assert.Contains("no CPU preview fallback", exception.Message, StringComparison.Ordinal);
@@ -410,16 +413,18 @@ public sealed class PreviewServerTests
         ParsedCommand defaultVhs = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "capture.lds"]);
-        ParsedCommand defaultTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(defaultVhs);
-        Assert.True(defaultTemplate.Get<bool>(PreviewDecodeCommandFactory.DecodeAt20MspsOption));
+        FileDecodeRequest defaultTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(defaultVhs));
+        Assert.True(defaultTemplate.Options.Get<bool>(PreviewDecodeCommandFactory.DecodeAt20MspsOption));
 
         ParsedCommand nativeTwenty = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--frequency", "20", "capture.s16"]);
-        ParsedCommand nativeTwentyTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(nativeTwenty);
-        Assert.True(nativeTwentyTemplate.Get<bool>(
+        FileDecodeRequest nativeTwentyTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(nativeTwenty));
+        Assert.True(nativeTwentyTemplate.Options.Get<bool>(
             PreviewDecodeCommandFactory.DecodeAt20MspsOption));
-        Assert.True(nativeTwentyTemplate.Get<bool>("no_resample"));
+        Assert.True(nativeTwentyTemplate.Options.Get<bool>("no_resample"));
         using (DecodeSession nativeTwentySession = DecodeSessionFactory.Create(nativeTwentyTemplate))
         {
             Assert.Equal(20_000_000.0, nativeTwentySession.DecodeSampleRateHz);
@@ -429,15 +434,17 @@ public sealed class PreviewServerTests
         ParsedCommand superVhs = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--tape_format", "SVHS", "capture.lds"]);
-        ParsedCommand superVhsTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(superVhs);
-        Assert.False(superVhsTemplate.Get<bool>(
+        FileDecodeRequest superVhsTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(superVhs));
+        Assert.False(superVhsTemplate.Options.Get<bool>(
             PreviewDecodeCommandFactory.DecodeAt20MspsOption));
 
         ParsedCommand laserDisc = new CommandLineParser().Parse(
             CliSpecs.LaserDisc,
             ["--preview-server", "--pal", "capture.ldf"]);
-        ParsedCommand laserDiscTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(laserDisc);
-        Assert.False(laserDiscTemplate.Values.ContainsKey(
+        FileDecodeRequest laserDiscTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(laserDisc));
+        Assert.False(laserDiscTemplate.Options.Values.ContainsKey(
             PreviewDecodeCommandFactory.DecodeAt20MspsOption));
     }
 
@@ -558,7 +565,8 @@ public sealed class PreviewServerTests
         ParsedCommand preview = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--pal", "capture.lds"]);
-        ParsedCommand previewTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(preview);
+        FileDecodeRequest previewTemplate = PreviewDecodeCommandFactory.CreateFastTemplate(
+            new FileDecodeRequest(preview));
         using DecodeSession previewSession = DecodeSessionFactory.Create(previewTemplate);
 
         Assert.Equal(20_000_000.0, previewSession.DecodeSampleRateHz);
@@ -570,7 +578,7 @@ public sealed class PreviewServerTests
             CliSpecs.Vhs,
             ["--preview-server", "--pal", "capture.raw"]);
         using DecodeSession rawPreviewSession = DecodeSessionFactory.Create(
-            PreviewDecodeCommandFactory.CreateFastTemplate(rawPreview));
+            PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(rawPreview)));
         HalfRateSampleLoader rawPreviewLoader = Assert.IsType<HalfRateSampleLoader>(
             rawPreviewSession.Loader);
         Assert.IsType<Int16SampleLoader>(rawPreviewLoader.Source);
@@ -579,7 +587,7 @@ public sealed class PreviewServerTests
             CliSpecs.Vhs,
             ["--preview-server", "--pal", "capture.s8"]);
         using DecodeSession signedBytePreviewSession = DecodeSessionFactory.Create(
-            PreviewDecodeCommandFactory.CreateFastTemplate(signedBytePreview));
+            PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(signedBytePreview)));
         HalfRateSampleLoader signedBytePreviewLoader = Assert.IsType<HalfRateSampleLoader>(
             signedBytePreviewSession.Loader);
         Assert.IsType<Int8SampleLoader>(signedBytePreviewLoader.Source);
@@ -602,12 +610,11 @@ public sealed class PreviewServerTests
                 framesPerSecond: 25.0,
                 sourceSampleRateHz: 40_000_000.0));
 
-        ParsedCommand fortyMspsWindow = PreviewDecodeCommandFactory.ForWindow(
-            previewTemplate,
+        FileDecodeRequest fortyMspsWindow = previewTemplate.ForWindow(
             startSeconds: 1.88,
             sourceSampleRateHz: 40_000_000.0,
             requestedFrames: 58);
-        Assert.Equal(75_200_000.0, fortyMspsWindow.Get<double>("start_fileloc"));
+        Assert.Equal(75_200_000L, fortyMspsWindow.Window?.StartSourceSample);
         using (DecodeSession fortyMspsWindowSession = DecodeSessionFactory.Create(
             fortyMspsWindow))
         {
@@ -619,14 +626,13 @@ public sealed class PreviewServerTests
         ParsedCommand nativeTwentyPreview = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--frequency", "20", "capture.s16"]);
-        ParsedCommand nativeTwentyWindowTemplate =
-            PreviewDecodeCommandFactory.CreateFastTemplate(nativeTwentyPreview);
-        ParsedCommand nativeTwentyWindow = PreviewDecodeCommandFactory.ForWindow(
-            nativeTwentyWindowTemplate,
+        FileDecodeRequest nativeTwentyWindowTemplate =
+            PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(nativeTwentyPreview));
+        FileDecodeRequest nativeTwentyWindow = nativeTwentyWindowTemplate.ForWindow(
             startSeconds: 1.88,
             sourceSampleRateHz: 20_000_000.0,
             requestedFrames: 58);
-        Assert.Equal(37_600_000.0, nativeTwentyWindow.Get<double>("start_fileloc"));
+        Assert.Equal(37_600_000L, nativeTwentyWindow.Window?.StartSourceSample);
         using DecodeSession nativeTwentyWindowSession = DecodeSessionFactory.Create(
             nativeTwentyWindow);
         Assert.Equal(37_600_000L, nativeTwentyWindowSession.RunBounds.StartSample);
