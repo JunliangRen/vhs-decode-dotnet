@@ -1,8 +1,4 @@
-using VHSDecode.Core.Tbc;
-
 namespace VHSDecode.Core.Decode;
-
-public sealed record TbcOutputPaths(string TbcPath, string JsonPath, string? ChromaPath = null, string? DbPath = null);
 
 public sealed record TbcFirstFieldDecodeResult(
     bool Success,
@@ -59,69 +55,13 @@ public sealed class TbcFirstFieldDecodeEngine
     }
 
     public TbcFirstFieldDecodeResult WriteDecodedField(DecodeSession session, TbcDecodedField field)
-    {
-        TbcOutputPaths paths = BuildOutputPaths(session);
-        using (FileStream tbc = DecodeOutputFile.Create(paths.TbcPath))
-        {
-            TbcOutputWriter.WriteFrame(tbc, field.Samples, session.TbcFrameSpec, field.OutputPayload);
-        }
-
-        if (ShouldWriteChroma(session, [field]))
-        {
-            WriteChromaFields(session, [field], paths.ChromaPath);
-        }
-
-        TbcOutputMetadataWriter.WriteJson(session, [field], paths.JsonPath);
-        if (session.Spec.Name == "ld" || session.ExecutionOptions.WriteDebugData)
-        {
-            TbcSqliteMetadataWriter.Write(session, [field], paths.DbPath!);
-        }
-
-        return new TbcFirstFieldDecodeResult(true, $"Wrote first TBC field to {paths.TbcPath}", paths, field);
-    }
+        => TbcFieldBatchWriter.WriteFirst(session, field);
 
     public static TbcOutputPaths BuildOutputPaths(DecodeSession session)
-    {
-        bool oldRawChroma = session.ChromaOptions is { WriteChroma: true, UseOldRawChromaOutput: true };
-        return BuildOutputPaths(session.OutputBase, oldRawChroma);
-    }
+        => TbcOutputPaths.For(session);
 
     public static TbcOutputPaths BuildOutputPaths(string outputBase, bool oldRawChroma = false)
-    {
-        string tbcPath = outputBase + (oldRawChroma ? ".tbcy" : ".tbc");
-        string chromaPath = outputBase + (oldRawChroma ? ".tbcc" : "_chroma.tbc");
-        return new TbcOutputPaths(tbcPath, outputBase + ".tbc.json", chromaPath, outputBase + ".tbc.db");
-    }
-
-    internal static bool ShouldWriteChroma(DecodeSession session, IReadOnlyList<TbcDecodedField> fields)
-    {
-        return session.ChromaOptions?.WriteChroma == true
-            && fields.Any(static field => field.ChromaSamples is not null);
-    }
-
-    internal static void WriteChromaFields(
-        DecodeSession session,
-        IReadOnlyList<TbcDecodedField> fields,
-        string? chromaPath)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(chromaPath);
-        using FileStream chroma = DecodeOutputFile.Create(chromaPath);
-        foreach (TbcDecodedField field in fields)
-        {
-            if (field.ChromaSamples is null)
-            {
-                throw new InvalidOperationException("VHS chroma output was enabled but a decoded field did not contain chroma samples.");
-            }
-
-            if (field.ChromaSamples.Length != session.TbcFrameSpec.FieldSampleCount)
-            {
-                throw new ArgumentException(
-                    $"Decoded chroma field sample count {field.ChromaSamples.Length} does not match TBC frame spec {session.TbcFrameSpec.FieldSampleCount} for {chromaPath}.");
-            }
-
-            TbcOutputWriter.WriteFrame(chroma, field.ChromaSamples, session.TbcFrameSpec);
-        }
-    }
+        => TbcOutputPaths.For(outputBase, oldRawChroma);
 
     private static TbcFirstFieldDecodeResult Fail(string message)
     {

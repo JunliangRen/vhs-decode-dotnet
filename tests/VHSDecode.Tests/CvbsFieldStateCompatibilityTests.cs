@@ -12,18 +12,18 @@ public sealed class CvbsFieldStateCompatibilityTests
     [Fact(DisplayName = "CVBS previous-field line zero uses the exact end-line projection")]
     public void PreviousFieldLineZeroUsesExactEndLineProjection()
     {
-        double projected = TbcFieldDecodePipeline.TryProjectCvbsPreviousLine0(
+        double projected = TbcFieldSyncHistory.TryProjectCvbsPreviousLine0(
                 decodeType: "cvbs",
                 previousEndLineAbsoluteSample: 1_624_576.1816440187,
                 spanStartSample: 1_566_720)
             ?? throw new InvalidOperationException("Expected a CVBS previous-field projection.");
 
         Assert.Equal(57_856.18164401874, projected);
-        Assert.Null(TbcFieldDecodePipeline.TryProjectCvbsPreviousLine0(
+        Assert.Null(TbcFieldSyncHistory.TryProjectCvbsPreviousLine0(
             decodeType: "ld",
             previousEndLineAbsoluteSample: 1_624_576.1816440187,
             spanStartSample: 1_566_720));
-        Assert.Null(TbcFieldDecodePipeline.TryProjectCvbsPreviousLine0(
+        Assert.Null(TbcFieldSyncHistory.TryProjectCvbsPreviousLine0(
             decodeType: "cvbs",
             previousEndLineAbsoluteSample: double.NaN,
             spanStartSample: 1_566_720));
@@ -69,11 +69,11 @@ public sealed class CvbsFieldStateCompatibilityTests
 
         Assert.Equal(TbcFieldDecodeRecoveryKind.InsufficientData, exception.Kind);
         TbcFieldDecodeState state = pipeline.CaptureState();
-        Assert.Null(state.PreviousFirstHSyncLocation);
-        Assert.Null(state.PreviousFirstHSyncReadLocation);
-        Assert.Null(state.PreviousSyncConfidence);
-        Assert.Null(state.PreviousCvbsEndLineAbsoluteSample);
-        Assert.NotNull(state.PreviousDetectedFirstField);
+        Assert.Null(state.SyncHistory.PreviousFirstHSyncLocation);
+        Assert.Null(state.SyncHistory.PreviousFirstHSyncReadLocation);
+        Assert.Null(state.SyncHistory.PreviousSyncConfidence);
+        Assert.Null(state.SyncHistory.PreviousCvbsEndLineAbsoluteSample);
+        Assert.NotNull(state.SyncHistory.PreviousDetectedFirstField);
     }
 
     [Fact(DisplayName = "CVBS successful fields commit their exact end-line history")]
@@ -91,7 +91,7 @@ public sealed class CvbsFieldStateCompatibilityTests
 
         int fieldLineCount = field.DetectedFirstField == true ? 19 : 20;
         double expected = field.StartSample + field.LineLocations.Locations[fieldLineCount];
-        Assert.Equal(expected, pipeline.CaptureState().PreviousCvbsEndLineAbsoluteSample);
+        Assert.Equal(expected, pipeline.CaptureState().SyncHistory.PreviousCvbsEndLineAbsoluteSample);
     }
 
     [Fact(DisplayName = "CVBS recovery discards prevfield context and logs v0.4.0 diagnostics")]
@@ -113,12 +113,15 @@ public sealed class CvbsFieldStateCompatibilityTests
             TbcFieldDecodeState initialState = session.TbcFieldDecoder.CaptureState();
             session.TbcFieldDecoder.RestoreStateForRetry(initialState with
             {
-                PreviousFirstHSyncLocation = 1_000.0,
-                PreviousFirstHSyncReadLocation = 100_000,
-                PreviousSyncConfidence = 90,
-                PreviousCvbsEndLineAbsoluteSample = 900_000.0,
-                PreviousDetectedFirstField = true,
-                PreviousHSyncDifference = 0.25,
+                SyncHistory = initialState.SyncHistory with
+                {
+                    PreviousFirstHSyncLocation = 1_000.0,
+                    PreviousFirstHSyncReadLocation = 100_000,
+                    PreviousSyncConfidence = 90,
+                    PreviousCvbsEndLineAbsoluteSample = 900_000.0,
+                    PreviousDetectedFirstField = true,
+                    PreviousHSyncDifference = 0.25
+                },
                 LaserDiscNtscPhaseAdjustMedian = 0.5,
                 PreviousLaserDiscPalFieldPhaseId = 6,
                 PreviousLaserDiscPalPhaseAdjustments = new Dictionary<int, double>
@@ -151,12 +154,12 @@ public sealed class CvbsFieldStateCompatibilityTests
             Assert.Empty(fields);
             Assert.Equal(2, attempts);
             Assert.NotNull(recoveredState);
-            Assert.Null(recoveredState.PreviousFirstHSyncLocation);
-            Assert.Null(recoveredState.PreviousFirstHSyncReadLocation);
-            Assert.Null(recoveredState.PreviousSyncConfidence);
-            Assert.Null(recoveredState.PreviousCvbsEndLineAbsoluteSample);
-            Assert.True(recoveredState.PreviousDetectedFirstField);
-            Assert.Equal(-1.0, recoveredState.PreviousHSyncDifference);
+            Assert.Null(recoveredState.SyncHistory.PreviousFirstHSyncLocation);
+            Assert.Null(recoveredState.SyncHistory.PreviousFirstHSyncReadLocation);
+            Assert.Null(recoveredState.SyncHistory.PreviousSyncConfidence);
+            Assert.Null(recoveredState.SyncHistory.PreviousCvbsEndLineAbsoluteSample);
+            Assert.True(recoveredState.SyncHistory.PreviousDetectedFirstField);
+            Assert.Equal(-1.0, recoveredState.SyncHistory.PreviousHSyncDifference);
             Assert.Equal(0.0, recoveredState.LaserDiscNtscPhaseAdjustMedian);
             Assert.Null(recoveredState.PreviousLaserDiscPalFieldPhaseId);
             Assert.Null(recoveredState.PreviousLaserDiscPalPhaseAdjustments);
@@ -192,7 +195,7 @@ public sealed class CvbsFieldStateCompatibilityTests
                 outputBase
             ]);
             using DecodeSession session = DecodeSessionFactory.Create(command);
-            Assert.Equal(512_000, TbcFieldSequenceDecodeEngine.DirectVideoNoSyncAfterOutputOffsetSamples(session));
+            Assert.Equal(512_000, TbcFieldReadRecovery.DirectVideoNoSyncAfterOutputOffsetSamples(session));
 
             var readBegins = new List<long>();
             int attempts = 0;

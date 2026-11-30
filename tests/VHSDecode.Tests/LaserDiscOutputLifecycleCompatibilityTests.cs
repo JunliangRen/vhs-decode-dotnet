@@ -677,7 +677,7 @@ public sealed class LaserDiscOutputLifecycleCompatibilityTests
             Assert.True(result.Success);
             Assert.Equal(2, result.WrittenFieldCount);
             Assert.Equal([0, 100, 512_100], readBegins);
-            Assert.Equal(512_000, TbcFieldSequenceDecodeEngine.DirectVideoNoSyncAfterOutputOffsetSamples(session));
+            Assert.Equal(512_000, TbcFieldReadRecovery.DirectVideoNoSyncAfterOutputOffsetSamples(session));
             Assert.Contains(
                 "Unable to find any sync pulses, skipping one field",
                 error.ToString(),

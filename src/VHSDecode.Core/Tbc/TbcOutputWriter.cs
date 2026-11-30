@@ -63,6 +63,23 @@ public static class TbcOutputWriter
         WriteSamples(destination, samples);
     }
 
+    internal static void WriteChromaFrame(
+        Stream destination, ushort[]? samples, TbcFrameSpec frameSpec, string? path)
+    {
+        if (samples is null)
+        {
+            throw new InvalidOperationException("VHS chroma output was enabled but a decoded field did not contain chroma samples.");
+        }
+
+        if (samples.Length != frameSpec.FieldSampleCount)
+        {
+            throw new ArgumentException(
+                $"Decoded chroma field sample count {samples.Length} does not match TBC frame spec {frameSpec.FieldSampleCount} for {path}.");
+        }
+
+        WriteFrame(destination, samples, frameSpec);
+    }
+
     public static void WriteSamples(Stream destination, ReadOnlySpan<ushort> samples)
     {
         if (BitConverter.IsLittleEndian)

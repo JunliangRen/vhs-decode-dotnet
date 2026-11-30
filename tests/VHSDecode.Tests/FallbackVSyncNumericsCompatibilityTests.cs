@@ -62,13 +62,13 @@ public sealed class FallbackVSyncNumericsCompatibilityTests
         const double previousFirstHSyncLocation = 1_000.0;
         const double targetExpectedLine0 = 250.0;
         const long spanStartSample = 1_100;
-        TbcFieldDecodeState state = pipeline.CaptureState() with
+        TbcFieldSyncSnapshot state = pipeline.SyncRecovery.History.Capture() with
         {
             PreviousFirstHSyncLocation = previousFirstHSyncLocation,
             PreviousFirstHSyncReadLocation = previousReadLocation,
             PreviousDetectedFirstField = false
         };
-        pipeline.RestoreStateForRetry(state);
+        pipeline.SyncRecovery.History.Restore(state);
 
         var timing = new SyncTiming(
             analyzer.NominalLineLength,
@@ -77,13 +77,14 @@ public sealed class FallbackVSyncNumericsCompatibilityTests
             new SyncRange(8.0, 12.0),
             new SyncRange(4.0, 6.0),
             new SyncRange(35.0, 60.0));
-        Line0FallbackCandidate resolution = pipeline.TryResolveFallbackLine0(
+        Line0FallbackCandidate resolution = pipeline.SyncRecovery.TryResolveFallbackLine0(
             validPulses,
             rawPulses,
             new double[500],
             timing,
             spanStartSample,
-            measuredLineLength)!;
+            measuredLineLength,
+            diagnosticLogger: null)!;
 
         Assert.Equal(targetExpectedLine0, resolution.ExpectedLocation);
         Assert.Equal(100.0, resolution.Location);

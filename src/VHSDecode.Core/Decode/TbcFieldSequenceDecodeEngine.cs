@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.ExceptionServices;
 using VHSDecode.Core.Dsp;
@@ -389,9 +388,9 @@ public sealed class TbcFieldSequenceDecodeEngine
         bool overlapLaserDiscTail = _overlapOwnedLaserDiscTail && input.CanSeek
             && (maxFields.HasValue ? maxFields.Value > 100 : session.RunBounds.RequestedFieldCount > 100);
         using CvbsVhdLumaRestoration? vhdRestoration = session.RestoreVhdCvbsLuma
-            ? new CvbsVhdLumaRestoration(session, TbcFirstFieldDecodeEngine.BuildOutputPaths(session).TbcPath, _cancellationToken)
+            ? new CvbsVhdLumaRestoration(session, TbcOutputPaths.For(session).TbcPath, _cancellationToken)
             : null;
-        var output = new StreamingOutputSession(
+        var output = new TbcFieldOutputSession(
             session,
             _efmOutputWriter,
             CreateTbcOutput,
@@ -413,14 +412,8 @@ public sealed class TbcFieldSequenceDecodeEngine
                 input,
                 maxFields,
                 retainFields: false,
-                writeFields: writes =>
-                {
-                    output.Write(writes);
-                },
-                writeMetadataSnapshot: () =>
-                {
-                    output.WriteMetadataSnapshot();
-                },
+                writeFields: output.Write,
+                writeMetadataSnapshot: output.WriteMetadataSnapshot,
                 orderedTailOutput: overlapLaserDiscTail ? output : null);
             output.DrainPendingWrites();
             bool closeMappedInputBeforeCompletion = _completeCudaMappedReadAhead || _overlapExactBufferedCpuTail;
@@ -572,7 +565,7 @@ public sealed class TbcFieldSequenceDecodeEngine
         Action<IReadOnlyList<(TbcDecodedField Field, TbcFieldOrderDecision Decision)>>? writeFields,
         Action? writeMetadataSnapshot,
         Func<bool>? stopRequested = null,
-        StreamingOutputSession? orderedTailOutput = null)
+        TbcFieldOutputSession? orderedTailOutput = null)
     {
         if (session.ExecutionOptions.DspBackend == DspBackend.CudaFast)
         {
@@ -612,10 +605,7 @@ public sealed class TbcFieldSequenceDecodeEngine
         long startSample = begin;
 
         var fields = retainFields ? new List<TbcDecodedField>() : null;
-        using var writePlanner = new FieldWritePlanner(
-            session,
-            retainWrites: false,
-            deferTapeDiagnostics: true);
+        using var writePlanner = new TbcSequenceWritePlanner(session, deferTapeDiagnostics: true);
         int decodedFieldCount = 0;
         int laserDiscSpeculativeWrittenFieldCount = 0;
         TbcDecodedField? firstLaserDiscField = null;
@@ -820,7 +810,7 @@ public sealed class TbcFieldSequenceDecodeEngine
             else if (session.Spec.Name == "cvbs" && !isFirstField && writes.Count == 1)
             {
                 int rawFrame = checked((int)Math.Floor(
-                    ComputeFieldDiskLocation(session, completedField) / 2.0));
+                    TbcSequenceWritePlanner.ComputeFieldDiskLocation(session, completedField) / 2.0));
                 DecodeSessionLogWriter.Status(
                     session,
                     $"File Frame {rawFrame}: CAV Pulldown/Telecine Frame");
@@ -1007,13 +997,8 @@ public sealed class TbcFieldSequenceDecodeEngine
             {
                 deferredVhsFieldDiagnostics?.FlushFieldDiagnostics();
                 deferredVhsFieldDiagnostics?.FlushRenderDiagnostics();
-                bool directVideoNoSync = session.Spec.Name is "cvbs" or "ld"
-                    && ex.Kind == TbcFieldDecodeRecoveryKind.NoSyncPulses;
-                bool directVideoNoSyncAfterOutput = directVideoNoSync
-                    && writePlanner.WrittenFieldCount > 0;
-                bool useShortNoSyncRecovery = directVideoNoSyncAfterOutput
-                    || (directVideoNoSync && session.Spec.Name == "cvbs" && session.TbcRenderer.UseCvbsReceiver);
-                LogRecovery(session, ex, useShortNoSyncRecovery);
+                TbcFieldReadRecovery recovery = TbcFieldReadRecovery.ReportFailure(
+                    session, ex, decodedFieldCount, writePlanner.WrittenFieldCount);
                 pendingVhsRenderDiagnostics?.FlushRenderDiagnostics();
                 pendingVhsRenderDiagnostics = null;
                 FlushPendingTapeOutput();
@@ -1039,15 +1024,12 @@ public sealed class TbcFieldSequenceDecodeEngine
                     ApplyDeferredLaserDiscMtf();
                 }
 
-                if (ex.StopAfterDecodedFields && decodedFieldCount > 0 && !directVideoNoSync)
+                if (recovery.ShouldStop)
                 {
                     break;
                 }
 
-                long recoveryOffset = useShortNoSyncRecovery
-                    ? DirectVideoNoSyncAfterOutputOffsetSamples(session)
-                    : ex.SuggestedOffsetSamples;
-                begin = Math.Max(0L, checked(begin + recoveryOffset));
+                begin = recovery.NextStartSample(session, begin);
                 continue;
             }
             catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
@@ -1300,7 +1282,7 @@ public sealed class TbcFieldSequenceDecodeEngine
             catch (TbcFieldDecodeRecoveryException ex)
             {
                 terminalLookaheadDiagnostics?.FlushFieldDiagnostics();
-                LogRecovery(session, ex);
+                TbcFieldReadRecovery.ReportDiagnostic(session, ex);
             }
         }
 
@@ -1472,13 +1454,6 @@ public sealed class TbcFieldSequenceDecodeEngine
             TaskScheduler.Default);
     }
 
-    internal static long DirectVideoNoSyncAfterOutputOffsetSamples(DecodeSession session)
-    {
-        double linePeriodUs = session.Parameters.SysParams.GetProperty("line_period").GetDouble();
-        double nominalLineLength = linePeriodUs * (session.DecodeSampleRateHz / 1_000_000.0);
-        return checked((long)(nominalLineLength * 200.0));
-    }
-
     internal static bool ShouldWarnDirectVideoPlayerSkip(
         DecodeSession session,
         TbcDecodedField field)
@@ -1497,31 +1472,6 @@ public sealed class TbcFieldSequenceDecodeEngine
 
         double fieldLength = (locations[outputLines] - locations[0]) / field.MeanLineLength;
         return !(fieldLength >= outputLines - 2 && fieldLength <= outputLines + 2);
-    }
-
-    private static void LogRecovery(
-        DecodeSession session,
-        TbcFieldDecodeRecoveryException exception,
-        bool shortDirectVideoRetry = false)
-    {
-        string? message = (session.Spec.Name, exception.Kind) switch
-        {
-            ("vhs", TbcFieldDecodeRecoveryKind.NoSyncPulses) =>
-                "Unable to find any sync pulses, jumping 100 ms",
-            ("vhs" or "cvbs" or "ld", TbcFieldDecodeRecoveryKind.NoFirstHSync) =>
-                "Unable to determine start of field - dropping field",
-            ("cvbs" or "ld", TbcFieldDecodeRecoveryKind.NoSyncPulses) when shortDirectVideoRetry =>
-                "Unable to find any sync pulses, skipping one field",
-            ("cvbs" or "ld", TbcFieldDecodeRecoveryKind.NoSyncPulses) =>
-                "Unable to find any sync pulses, skipping one second",
-            ("cvbs", TbcFieldDecodeRecoveryKind.InsufficientData) =>
-                "Missing data at the end of field, possibly dropped samples skipping a little.",
-            _ => null
-        };
-        if (message is not null)
-        {
-            DecodeSessionLogWriter.Append(session, "ERROR", message);
-        }
     }
 
     private static void ApplyLaserDiscMtf(
@@ -2105,7 +2055,7 @@ public sealed class TbcFieldSequenceDecodeEngine
             }
             catch (TbcFieldDecodeRecoveryException ex)
             {
-                LogRecovery(session, ex);
+                TbcFieldReadRecovery.ReportDiagnostic(session, ex);
                 session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
                 current = Math.Max(0L, checked(current + ex.SuggestedOffsetSamples));
                 continue;
@@ -2182,72 +2132,7 @@ public sealed class TbcFieldSequenceDecodeEngine
     }
 
     public TbcFieldSequenceDecodeResult WriteDecodedFields(DecodeSession session, IReadOnlyList<TbcDecodedField> fields)
-    {
-        TbcOutputPaths paths = TbcFirstFieldDecodeEngine.BuildOutputPaths(session);
-        List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> writes = BuildWrites(session, fields);
-        var writtenFields = new List<TbcDecodedField>(writes.Count);
-        var writtenOrder = new List<TbcFieldOrderDecision>(writes.Count);
-        foreach ((TbcDecodedField field, TbcFieldOrderDecision decision) in writes)
-        {
-            if (field.Samples.Length != session.TbcFrameSpec.FieldSampleCount)
-            {
-                throw new ArgumentException(
-                    $"Decoded field sample count {field.Samples.Length} does not match TBC frame spec {session.TbcFrameSpec.FieldSampleCount} for {paths.TbcPath}.");
-            }
-
-            writtenFields.Add(field);
-            writtenOrder.Add(decision);
-        }
-        using (FileStream tbc = DecodeOutputFile.Create(paths.TbcPath))
-        {
-            foreach (TbcDecodedField field in writtenFields)
-            {
-                TbcOutputWriter.WriteFrame(tbc, field.Samples, session.TbcFrameSpec, field.OutputPayload);
-            }
-        }
-
-        if (writtenFields.Count == 0 && session.ChromaOptions?.WriteChroma == true)
-        {
-            DecodeOutputFile.Create(paths.ChromaPath!).Dispose();
-        }
-        else if (TbcFirstFieldDecodeEngine.ShouldWriteChroma(session, writtenFields))
-        {
-            TbcFirstFieldDecodeEngine.WriteChromaFields(session, writtenFields, paths.ChromaPath);
-        }
-
-        IReadOnlyList<TbcDecodedField> metadataFields = _efmOutputWriter.Write(session, writtenFields);
-        if (metadataFields.Count == 0)
-        {
-            using var metadata = new TbcOutputMetadataWriter.StreamingWriter(session, paths.JsonPath);
-            metadata.LeaveIncompleteJson();
-        }
-        else
-        {
-            TbcOutputMetadataWriter.WriteJson(
-                session,
-                metadataFields,
-                paths.JsonPath,
-                writtenOrder,
-                writtenFields);
-        }
-
-        if (session.Spec.Name == "ld" || session.ExecutionOptions.WriteDebugData)
-        {
-            TbcSqliteMetadataWriter.Write(
-                session,
-                metadataFields,
-                paths.DbPath!,
-                writtenOrder,
-                writtenFields);
-        }
-
-        return new TbcFieldSequenceDecodeResult(
-            true,
-            $"Wrote {writtenFields.Count} TBC field(s) to {paths.TbcPath}",
-            paths,
-            fields,
-            writtenFields.Count);
-    }
+        => TbcFieldBatchWriter.Write(session, fields, _efmOutputWriter);
 
     public LdTestLdfWriteResult? WriteOptionalTestLdf(
         DecodeSession session,
@@ -2333,927 +2218,6 @@ public sealed class TbcFieldSequenceDecodeEngine
                 : session.TbcFrameSpec.OutputLineCount * field.MeanLineLength;
     }
 
-    private static List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> BuildWrites(
-        DecodeSession session,
-        IReadOnlyList<TbcDecodedField> fields)
-    {
-        using var planner = new FieldWritePlanner(session, retainWrites: true);
-        foreach (TbcDecodedField field in fields)
-        {
-            planner.Add(field);
-        }
-
-        return [.. planner.Writes];
-    }
-
-    private sealed class StreamingOutputSession : IDisposable
-    {
-        private enum OutputWorkKind
-        {
-            Field,
-            MetadataSnapshot
-        }
-
-        private sealed record OutputWorkItem(
-            OutputWorkKind Kind,
-            TbcDecodedField? Field = null,
-            TbcFieldOrderDecision? Decision = null,
-            int ReportFieldsWrittenCount = 0,
-            TaskCompletionSource? Completion = null,
-            PreparedField? Prepared = null);
-
-        private readonly record struct PreparedField(
-            TbcDecodedField MetadataField,
-            System.Text.Json.Nodes.JsonObject FieldInfo,
-            int FieldCount,
-            VideoOutputConverter? OutputConverter);
-
-        private static readonly OutputWorkItem MetadataSnapshotWork = new(OutputWorkKind.MetadataSnapshot);
-
-        private readonly DecodeSession _session;
-        private readonly TbcOutputPaths _paths;
-        private readonly Stream _tbc;
-        private readonly Stream? _chroma;
-        private readonly ILaserDiscFieldOutputSession _laserDiscOutput;
-        private readonly TbcOutputMetadataWriter.StreamingWriter _metadata;
-        private readonly TbcSqliteMetadataWriter.SequenceWriter? _sqlite;
-        private readonly bool _parallelPayloadWrites;
-        private readonly bool _overlapLaserDiscTail;
-        private readonly CvbsVhdLumaRestoration? _vhdRestoration;
-        private BlockingCollection<OutputWorkItem>? _outputQueue;
-        private Thread? _outputThread;
-        private ExceptionDispatchInfo? _outputFailure;
-        private bool _outputWorkerStopped;
-        private TaskCompletionSource? _pendingLaserDiscTail;
-        private bool _payloadsClosed;
-        private bool _completed;
-        private int _writtenFieldCount;
-        private long _expectedTbcBytes;
-        private long _expectedChromaBytes;
-        private readonly long _initialTbcLength;
-        private readonly long _initialChromaLength;
-
-        public int WrittenFieldCount => _writtenFieldCount;
-
-        public bool ShouldReadWhileLaserDiscTailPending()
-        {
-            ThrowIfOutputFailed();
-            if (_pendingLaserDiscTail is not { } pending)
-            {
-                return false;
-            }
-
-            if (!pending.Task.IsCompleted)
-            {
-                return true;
-            }
-
-            WaitForLaserDiscTail();
-            return false;
-        }
-
-        public void WaitForLaserDiscTail()
-        {
-            if (_pendingLaserDiscTail is { } pending)
-            {
-                pending.Task.GetAwaiter().GetResult();
-                _pendingLaserDiscTail = null;
-                ThrowIfOutputFailed();
-            }
-        }
-
-        public StreamingOutputSession(
-            DecodeSession session,
-            ILaserDiscEfmOutputWriter efmOutputWriter,
-            Func<string, Stream> createTbcOutput,
-            Func<DecodeSession, string, TbcOutputMetadataWriter.StreamingWriter> createMetadataWriter,
-            bool parallelPayloadWrites,
-            bool overlapPayloadWrites,
-            bool overlapLaserDiscTail,
-            CvbsVhdLumaRestoration? vhdRestoration)
-        {
-            _session = session;
-            _overlapLaserDiscTail = overlapLaserDiscTail;
-            _vhdRestoration = vhdRestoration;
-            _paths = TbcFirstFieldDecodeEngine.BuildOutputPaths(session);
-            Stream? tbc = null;
-            Stream? chroma = null;
-            ILaserDiscFieldOutputSession? laserDiscOutput = null;
-            TbcOutputMetadataWriter.StreamingWriter? metadata = null;
-            TbcSqliteMetadataWriter.SequenceWriter? sqlite = null;
-            try
-            {
-                bool isLaserDisc = session.Spec.Name == "ld";
-                bool writeSqlite = isLaserDisc || session.ExecutionOptions.WriteDebugData;
-                if (writeSqlite && !isLaserDisc)
-                {
-                    sqlite = new TbcSqliteMetadataWriter.SequenceWriter(session, _paths.DbPath!);
-                }
-
-                tbc = createTbcOutput(_paths.TbcPath);
-                chroma = session.ChromaOptions?.WriteChroma == true
-                    ? createTbcOutput(_paths.ChromaPath!)
-                    : null;
-                laserDiscOutput = efmOutputWriter.Open(session);
-                if (writeSqlite && isLaserDisc)
-                {
-                    sqlite = new TbcSqliteMetadataWriter.SequenceWriter(session, _paths.DbPath!);
-                }
-
-                metadata = createMetadataWriter(session, _paths.JsonPath);
-                _tbc = tbc;
-                _chroma = chroma;
-                _initialTbcLength = tbc.CanSeek ? tbc.Length : 0;
-                _initialChromaLength = chroma?.CanSeek == true ? chroma.Length : 0;
-                _laserDiscOutput = laserDiscOutput;
-                _metadata = metadata;
-                _sqlite = sqlite;
-                _parallelPayloadWrites = parallelPayloadWrites;
-                if (overlapPayloadWrites)
-                {
-                    _outputQueue = new BlockingCollection<OutputWorkItem>(boundedCapacity: 1);
-                    _outputThread = new Thread(ConsumeOutputWork)
-                    {
-                        IsBackground = true,
-                        Name = "vhs-decode-payload-writer"
-                    };
-                    _outputThread.Start();
-                }
-            }
-            catch
-            {
-                _outputQueue?.Dispose();
-                sqlite?.Dispose();
-                metadata?.Dispose();
-                laserDiscOutput?.Dispose();
-                chroma?.Dispose();
-                tbc?.Dispose();
-                throw;
-            }
-        }
-
-        public void Write(IReadOnlyList<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> writes)
-        {
-            ObjectDisposedException.ThrowIf(_payloadsClosed, this);
-            int remaining = writes.Count;
-            foreach ((TbcDecodedField field, TbcFieldOrderDecision decision) in writes)
-            {
-                if (_outputQueue is null)
-                {
-                    WriteSynchronously(field, decision);
-                }
-                else if (_overlapLaserDiscTail)
-                {
-                    WaitForLaserDiscTail();
-                    if (TbcDecodedFieldOutputBufferRegistry.WasPooled(field)
-                        || field.RawInputSamples is not null || field.PreTbcVideoSamples is not null
-                        || field.DeferredRenderSource is not null || field.RfTbc is not null
-                        || field.ChromaSamples is not null)
-                    {
-                        throw new InvalidOperationException("Ordered LD output requires an owned field without auxiliary video output.");
-                    }
-
-                    PreparedField prepared = PrepareField(field, decision);
-                    var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    int reportCount = --remaining == 0 ? writes.Count : 0;
-                    var work = new OutputWorkItem(
-                        OutputWorkKind.Field, field, ReportFieldsWrittenCount: reportCount,
-                        Completion: completion, Prepared: prepared);
-                    field.RetainOutputBuffers();
-                    EnqueueOutput(work);
-                    _pendingLaserDiscTail = completion;
-                }
-                else
-                {
-                    var work = new OutputWorkItem(OutputWorkKind.Field, field, decision);
-                    field.RetainOutputBuffers();
-                    EnqueueOutput(work);
-                }
-            }
-        }
-
-        public void WriteMetadataSnapshot()
-        {
-            ObjectDisposedException.ThrowIf(_payloadsClosed, this);
-            if (_outputQueue is null)
-            {
-                _metadata.WriteSnapshot();
-            }
-            else if (_overlapLaserDiscTail)
-            {
-                WaitForLaserDiscTail();
-                _metadata.WriteSnapshot();
-            }
-            else
-            {
-                EnqueueOutput(MetadataSnapshotWork);
-            }
-        }
-
-        public void DrainPendingWrites() => StopOutputWorker()?.Throw();
-
-        public TbcFieldSequenceDecodeResult Complete(bool validateOutputConsistency = true)
-        {
-            if (_completed)
-            {
-                throw new InvalidOperationException("The streaming TBC output session was already completed.");
-            }
-
-            ExceptionDispatchInfo? outputFailure = StopOutputWorker();
-            if (outputFailure is null)
-            {
-                try
-                {
-                    if (validateOutputConsistency)
-                    {
-                        ValidateOutputConsistency();
-                    }
-
-                    CompleteMetadata();
-                    ClosePayloads();
-                    _completed = true;
-                    return BuildResult();
-                }
-                catch
-                {
-                    _metadata.PreserveRecoveryJournal();
-                    try
-                    {
-                        ClosePayloads();
-                    }
-                    catch
-                    {
-                        // Preserve the consistency or metadata failure.
-                    }
-
-                    _completed = true;
-                    throw;
-                }
-            }
-
-            try
-            {
-                CompleteMetadata();
-            }
-            catch
-            {
-                // Preserve the payload failure that interrupted output.
-            }
-
-            try
-            {
-                ClosePayloads();
-            }
-            catch
-            {
-                // Preserve the payload failure that interrupted output.
-            }
-
-            _completed = true;
-            outputFailure.Throw();
-            throw new InvalidOperationException("Payload output failure was not rethrown.");
-        }
-
-        private TbcFieldSequenceDecodeResult BuildResult()
-        {
-            return new TbcFieldSequenceDecodeResult(
-                true,
-                $"Wrote {_writtenFieldCount} TBC field(s) to {_paths.TbcPath}",
-                _paths,
-                [],
-                _writtenFieldCount);
-        }
-
-        public void Dispose()
-        {
-            ClosePayloads();
-            _sqlite?.Dispose();
-            _metadata.Dispose();
-            _outputQueue?.Dispose();
-        }
-
-        private void ConsumeOutputWork()
-        {
-            TaskCompletionSource? activeCompletion = null;
-            try
-            {
-                foreach (OutputWorkItem work in _outputQueue!.GetConsumingEnumerable())
-                {
-                    activeCompletion = work.Completion;
-                    try
-                    {
-                        if (work.Kind == OutputWorkKind.MetadataSnapshot)
-                        {
-                            _metadata.WriteSnapshot();
-                            continue;
-                        }
-
-                        TbcDecodedField field = work.Field
-                            ?? throw new InvalidOperationException("Field output work was missing its field.");
-                        if (work.Prepared is { } prepared)
-                        {
-                            WritePayload(field, prepared);
-                        }
-                        else
-                        {
-                            WriteSynchronously(field, work.Decision
-                                ?? throw new InvalidOperationException("Field output work was missing its decision."));
-                        }
-
-                        if (work.ReportFieldsWrittenCount != 0)
-                        {
-                            _session.RuntimeReporter?.FieldsWritten(work.ReportFieldsWrittenCount);
-                        }
-                    }
-                    finally
-                    {
-                        work.Field?.ReleaseOutputBuffers();
-                    }
-
-                    activeCompletion?.TrySetResult();
-                    activeCompletion = null;
-                }
-            }
-            catch (Exception exception)
-            {
-                Volatile.Write(ref _outputFailure, ExceptionDispatchInfo.Capture(exception));
-                activeCompletion?.TrySetResult();
-                try
-                {
-                    _outputQueue!.CompleteAdding();
-                }
-                catch (InvalidOperationException)
-                {
-                    // Another shutdown path already completed the queue.
-                }
-
-                while (_outputQueue!.TryTake(out OutputWorkItem? abandoned))
-                {
-                    abandoned.Field?.ReleaseOutputBuffers();
-                    abandoned.Completion?.TrySetResult();
-                }
-            }
-        }
-
-        private void EnqueueOutput(OutputWorkItem work)
-        {
-            bool added = false;
-            try
-            {
-                while (true)
-                {
-                    ThrowIfOutputFailed();
-                    try
-                    {
-                        if (_outputQueue!.TryAdd(work, millisecondsTimeout: 50))
-                        {
-                            added = true;
-                            break;
-                        }
-                    }
-                    catch (InvalidOperationException) when (Volatile.Read(ref _outputFailure) is { } failure)
-                    {
-                        failure.Throw();
-                        throw;
-                    }
-                }
-
-                ThrowIfOutputFailed();
-            }
-            finally
-            {
-                if (!added)
-                {
-                    work.Field?.ReleaseOutputBuffers();
-                }
-            }
-        }
-
-        public ExceptionDispatchInfo? StopOutputWorker()
-        {
-            if (_outputQueue is null || _outputWorkerStopped)
-            {
-                return Volatile.Read(ref _outputFailure);
-            }
-
-            _outputQueue.CompleteAdding();
-            _outputThread!.Join();
-            _outputWorkerStopped = true;
-            return Volatile.Read(ref _outputFailure);
-        }
-
-        private void ThrowIfOutputFailed()
-        {
-            Volatile.Read(ref _outputFailure)?.Throw();
-        }
-
-        private void CompleteMetadata()
-        {
-            if (_metadata.FieldCount == 0)
-            {
-                TbcOutputMetadataWriter.ValidatePcmAudioParameters(_session);
-                _metadata.LeaveIncompleteJson();
-            }
-            else
-            {
-                _metadata.Complete();
-            }
-
-            _sqlite?.Complete(_metadata.FieldCount);
-        }
-
-        private void WriteSynchronously(TbcDecodedField field, TbcFieldOrderDecision decision)
-        {
-            PreparedField prepared = PrepareField(field, decision);
-            WritePayload(field, prepared);
-        }
-
-        private PreparedField PrepareField(TbcDecodedField field, TbcFieldOrderDecision decision)
-        {
-            if (field.Samples.Length != _session.TbcFrameSpec.FieldSampleCount)
-            {
-                throw new ArgumentException(
-                    $"Decoded field sample count {field.Samples.Length} does not match TBC frame spec {_session.TbcFrameSpec.FieldSampleCount} for {_paths.TbcPath}.");
-            }
-
-            TbcDecodedField metadataField = _laserDiscOutput.WriteBeforeMetadata(field);
-            System.Text.Json.Nodes.JsonObject fieldInfo = _metadata.Add(metadataField, decision, field);
-            return new PreparedField(
-                metadataField, fieldInfo, _metadata.FieldCount, _metadata.LastOutputConverter);
-        }
-
-        private void WritePayload(TbcDecodedField field, PreparedField prepared)
-        {
-            _sqlite?.Add(prepared.FieldInfo, prepared.FieldCount, prepared.OutputConverter);
-
-            if (_parallelPayloadWrites && _chroma is not null)
-            {
-                Task chromaWrite = Task.Run(() => WriteChromaFrame(field));
-                Exception? tbcFailure = null;
-                try
-                {
-                    TbcOutputWriter.WriteFrame(
-                        _tbc,
-                        field.Samples,
-                        _session.TbcFrameSpec,
-                        field.OutputPayload);
-                }
-                catch (Exception exception)
-                {
-                    tbcFailure = exception;
-                }
-
-                try
-                {
-                    chromaWrite.GetAwaiter().GetResult();
-                }
-                catch when (tbcFailure is not null)
-                {
-                    // The serial path reports the luma write failure first.
-                }
-
-                if (tbcFailure is not null)
-                {
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(tbcFailure).Throw();
-                }
-            }
-            else
-            {
-                TbcOutputWriter.WriteFrame(
-                    _tbc,
-                    field.Samples,
-                    _session.TbcFrameSpec,
-                    field.OutputPayload);
-                if (_chroma is not null)
-                {
-                    WriteChromaFrame(field);
-                }
-            }
-
-            _expectedTbcBytes = checked(
-                _expectedTbcBytes
-                + (field.OutputPayload?.Bytes.LongLength
-                    ?? (field.Samples.LongLength * sizeof(ushort))));
-            if (_chroma is not null)
-            {
-                _expectedChromaBytes = checked(
-                    _expectedChromaBytes
-                    + (field.ChromaSamples!.LongLength * sizeof(ushort)));
-            }
-
-            _writtenFieldCount++;
-            _vhdRestoration?.Add(field);
-            _laserDiscOutput.WriteAfterVideo(prepared.MetadataField);
-        }
-
-        private void WriteChromaFrame(TbcDecodedField field)
-        {
-            if (field.ChromaSamples is null)
-            {
-                throw new InvalidOperationException("VHS chroma output was enabled but a decoded field did not contain chroma samples.");
-            }
-
-            if (field.ChromaSamples.Length != _session.TbcFrameSpec.FieldSampleCount)
-            {
-                throw new ArgumentException(
-                    $"Decoded chroma field sample count {field.ChromaSamples.Length} does not match TBC frame spec {_session.TbcFrameSpec.FieldSampleCount} for {_paths.ChromaPath}.");
-            }
-
-            TbcOutputWriter.WriteFrame(_chroma!, field.ChromaSamples, _session.TbcFrameSpec);
-        }
-
-        private void ValidateOutputConsistency()
-        {
-            if (_metadata.FieldCount != _writtenFieldCount)
-            {
-                throw new IOException(
-                    $"TBC output metadata contains {_metadata.FieldCount} fields, but only {_writtenFieldCount} payload fields were written. "
-                    + $"Recovery journal: '{_paths.JsonPath}.fields.tmp'.");
-            }
-
-            _tbc.Flush();
-            _chroma?.Flush();
-            ValidateStreamLength(
-                _tbc,
-                checked(_initialTbcLength + _expectedTbcBytes),
-                _paths.TbcPath,
-                _writtenFieldCount);
-            if (_chroma is not null)
-            {
-                ValidateStreamLength(
-                    _chroma,
-                    checked(_initialChromaLength + _expectedChromaBytes),
-                    _paths.ChromaPath!,
-                    _writtenFieldCount);
-            }
-        }
-
-        private static void ValidateStreamLength(
-            Stream stream,
-            long expectedLength,
-            string path,
-            int fieldCount)
-        {
-            if (!stream.CanSeek)
-            {
-                return;
-            }
-
-            long actualLength = stream.Length;
-            if (actualLength != expectedLength)
-            {
-                throw new IOException(
-                    $"TBC output '{path}' contains {actualLength} bytes after {fieldCount} fields; expected {expectedLength} bytes.");
-            }
-        }
-
-        private void ClosePayloads()
-        {
-            if (_payloadsClosed)
-            {
-                return;
-            }
-
-            _ = StopOutputWorker();
-            _payloadsClosed = true;
-            _chroma?.Dispose();
-            _tbc.Dispose();
-            _laserDiscOutput.Dispose();
-        }
-    }
-
-    private sealed class FieldWritePlanner : IDisposable
-    {
-        private readonly DecodeSession _session;
-        private readonly List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)>? _retainedWrites;
-        private readonly List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> _history = [];
-        private readonly Dictionary<bool, (TbcDecodedField Field, TbcFieldOrderDecision Decision)> _lastValid = [];
-        private readonly bool _deferTapeDiagnostics;
-        private readonly List<(string Level, string Message)> _lastDiagnostics = [];
-        private bool _duplicatePreviousField = true;
-        private bool _disposed;
-        private int _writtenFieldCount;
-
-        public FieldWritePlanner(
-            DecodeSession session,
-            bool retainWrites,
-            bool deferTapeDiagnostics = false)
-        {
-            _session = session;
-            _retainedWrites = retainWrites ? [] : null;
-            _deferTapeDiagnostics = deferTapeDiagnostics;
-        }
-
-        public IReadOnlyList<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> Writes
-            => _retainedWrites ?? [];
-
-        public TbcFieldOrderDecision? LastDecision { get; private set; }
-
-        public IReadOnlyList<(string Level, string Message)> LastDiagnostics
-            => _lastDiagnostics;
-
-        public int WrittenFieldCount => _writtenFieldCount;
-
-        public IReadOnlyList<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> Add(TbcDecodedField field)
-        {
-            LastDecision = null;
-            _lastDiagnostics.Clear();
-            var emitted = new List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)>(2);
-            if (_session.Spec.Name is "ld" or "cvbs")
-            {
-                AddLaserDiscStyleField(field, emitted);
-            }
-            else
-            {
-                AddTapeField(field, emitted);
-            }
-
-            return emitted;
-        }
-
-        private void AddTapeField(
-            TbcDecodedField field,
-            List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> emitted)
-        {
-            bool detectedFirstField = field.DetectedFirstField
-                ?? (_writtenFieldCount == 0 || !_history[^1].Decision.IsFirstField);
-            if (_writtenFieldCount == 0 && !detectedFirstField)
-            {
-                return;
-            }
-
-            int seqNo = _writtenFieldCount + 1;
-            bool isFirstField = detectedFirstField;
-            bool isDuplicateField = false;
-            bool writeField = true;
-            int syncConfidence = 100;
-            int decodeFaults = 0;
-
-            if (_writtenFieldCount > 0 && _history[^1].Decision.IsFirstField == isFirstField)
-            {
-                double distance = ComputeFieldDiskLocation(_session, field)
-                    - ComputeFieldDiskLocation(_session, _history[^1].Field);
-                bool progressive = _session.FieldOrderOptions.AllowProgressiveFlip
-                    && _history[^1].Decision.DetectedFirstField == detectedFirstField
-                    && _writtenFieldCount > 1
-                    && _history[^2].Decision.DetectedFirstField == _history[^1].Decision.DetectedFirstField
-                    && distance >= 0.9
-                    && distance <= 1.1;
-                if (progressive)
-                {
-                    LogTapeDiagnostic(
-                        "ERROR",
-                        "Detected progressive video content..., manually flipping the field order to compensate");
-                    decodeFaults |= 1;
-                    syncConfidence = 10;
-                    isFirstField = !_history[^1].Decision.IsFirstField;
-                }
-                else
-                {
-                    switch (_session.FieldOrderOptions.Action)
-                    {
-                        case TbcFieldOrderAction.Duplicate:
-                            _duplicatePreviousField = true;
-                            break;
-                        case TbcFieldOrderAction.Drop:
-                            _duplicatePreviousField = false;
-                            break;
-                        case TbcFieldOrderAction.Detect:
-                            _duplicatePreviousField = distance > 1.1
-                                ? true
-                                : distance < 0.9
-                                    ? false
-                                    : !_duplicatePreviousField;
-                            break;
-                    }
-
-                    decodeFaults |= 4;
-                    syncConfidence = 0;
-                    if (_session.FieldOrderOptions.Action == TbcFieldOrderAction.None)
-                    {
-                        if (_session.Parameters.TapeFormat != "TYPEC")
-                        {
-                            LogTapeDiagnostic(
-                                "ERROR",
-                                "Possibly skipped field (Two fields with same isFirstField in a row), manually flipping the field order to compensate");
-                        }
-
-                        isFirstField = !_history[^1].Decision.IsFirstField;
-                    }
-                    else if (_duplicatePreviousField)
-                    {
-                        LogTapeDiagnostic(
-                            "ERROR",
-                            "Possibly skipped field (Two fields with same isFirstField in a row), duplicating the last field to compensate...");
-                        isDuplicateField = true;
-                    }
-                    else
-                    {
-                        LogTapeDiagnostic(
-                            "ERROR",
-                            "Possibly skipped field (Two fields with same isFirstField in a row), dropping the last field to compensate...");
-                        writeField = false;
-                    }
-                }
-            }
-
-            TbcFieldOrderDecision decision = new(
-                seqNo,
-                isFirstField,
-                detectedFirstField,
-                isDuplicateField,
-                writeField,
-                syncConfidence,
-                decodeFaults);
-            LastDecision = decision;
-            var current = (Field: field, Decision: decision);
-            if (writeField)
-            {
-                ReplaceLastValid(detectedFirstField, current);
-            }
-
-            if (isDuplicateField)
-            {
-                if (_lastValid.TryGetValue(!detectedFirstField, out var opposite)
-                    && _lastValid.TryGetValue(detectedFirstField, out var duplicateCurrent))
-                {
-                    Emit(opposite, emitted);
-                    Emit(duplicateCurrent, emitted);
-                }
-
-                return;
-            }
-
-            if (writeField)
-            {
-                Emit(current, emitted);
-            }
-        }
-
-        private void LogTapeDiagnostic(string level, string message)
-        {
-            if (_deferTapeDiagnostics)
-            {
-                _lastDiagnostics.Add((level, message));
-                return;
-            }
-
-            DecodeSessionLogWriter.Append(_session, level, message);
-        }
-
-        private void AddLaserDiscStyleField(
-            TbcDecodedField field,
-            List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> emitted)
-        {
-            bool detectedFirstField = field.DetectedFirstField
-                ?? (_writtenFieldCount == 0 || !_history[^1].Decision.IsFirstField);
-            if (_writtenFieldCount == 0 && !detectedFirstField)
-            {
-                return;
-            }
-
-            bool isFirstField = detectedFirstField;
-            bool isDuplicateField = false;
-            int syncConfidence = 100;
-            int decodeFaults = 0;
-            int? previousMismatchedPhase = null;
-            if (_writtenFieldCount > 0)
-            {
-                (TbcDecodedField Field, TbcFieldOrderDecision Decision) previous = _history[^1];
-                if (field.FieldPhaseId.HasValue
-                    && previous.Field.FieldPhaseId.HasValue
-                    && !IsExpectedLaserDiscFieldPhase(
-                        previous.Field.FieldPhaseId.Value,
-                        field.FieldPhaseId.Value,
-                        LaserDiscFieldPhaseCount(_session)))
-                {
-                    decodeFaults |= 2;
-                    previousMismatchedPhase = previous.Field.FieldPhaseId.Value;
-                }
-
-                if (previous.Decision.IsFirstField == isFirstField)
-                {
-                    double distance = ComputeFieldDiskLocation(_session, field)
-                        - ComputeFieldDiskLocation(_session, previous.Field);
-                    if (distance >= 0.95 && distance <= 1.05)
-                    {
-                        decodeFaults |= 1;
-                        syncConfidence = 10;
-                        isFirstField = !previous.Decision.IsFirstField;
-                    }
-                    else
-                    {
-                        decodeFaults |= 4;
-                        syncConfidence = 0;
-                        isDuplicateField = true;
-                    }
-                }
-            }
-
-            TbcFieldOrderDecision decision = new(
-                SeqNo: _writtenFieldCount + 1,
-                isFirstField,
-                detectedFirstField,
-                isDuplicateField,
-                WriteField: true,
-                syncConfidence,
-                decodeFaults);
-            LastDecision = decision;
-            var current = (Field: field, Decision: decision);
-            ReplaceLastValid(detectedFirstField, current);
-
-            if (isDuplicateField)
-            {
-                if (previousMismatchedPhase.HasValue && field.FieldPhaseId.HasValue)
-                {
-                    DecodeSessionLogWriter.Append(
-                        _session,
-                        "WARNING",
-                        $"At field #{decision.SeqNo - 1}, Field phaseID sequence mismatch ({previousMismatchedPhase.Value}->{field.FieldPhaseId.Value}) (player may be paused)");
-                }
-
-                DecodeSessionLogWriter.Append(_session, "ERROR", "Skipped field");
-                if (_lastValid.TryGetValue(!detectedFirstField, out var opposite))
-                {
-                    Emit(opposite, emitted);
-                    Emit(current, emitted);
-                }
-
-                return;
-            }
-
-            Emit(current, emitted);
-        }
-
-        private void Emit(
-            (TbcDecodedField Field, TbcFieldOrderDecision Decision) write,
-            List<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> emitted)
-        {
-            emitted.Add(write);
-            _retainedWrites?.Add(write);
-            _writtenFieldCount++;
-            write.Field.RetainOutputBuffers();
-            _history.Add(write);
-            if (_history.Count > 2)
-            {
-                _history[0].Field.ReleaseOutputBuffers();
-                _history.RemoveAt(0);
-            }
-        }
-
-        private void ReplaceLastValid(
-            bool detectedFirstField,
-            (TbcDecodedField Field, TbcFieldOrderDecision Decision) current)
-        {
-            current.Field.RetainOutputBuffers();
-            if (_lastValid.TryGetValue(detectedFirstField, out var previous))
-            {
-                previous.Field.ReleaseOutputBuffers();
-            }
-
-            _lastValid[detectedFirstField] = current;
-        }
-
-        public void Dispose()
-        {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _disposed = true;
-            foreach ((TbcDecodedField field, _) in _history)
-            {
-                field.ReleaseOutputBuffers();
-            }
-
-            foreach ((TbcDecodedField field, _) in _lastValid.Values)
-            {
-                field.ReleaseOutputBuffers();
-            }
-
-            _history.Clear();
-            _lastValid.Clear();
-        }
-    }
-
-    private static double ComputeFieldDiskLocation(DecodeSession session, TbcDecodedField field)
-    {
-        if (field.DiskLocation.HasValue)
-        {
-            return field.DiskLocation.Value;
-        }
-
-        double framesPerSecond = session.Parameters.SysParams.GetProperty("FPS").GetDouble();
-        if (framesPerSecond <= 0.0)
-        {
-            return 0.0;
-        }
-
-        double samplesPerField = ((int)(session.DecodeSampleRateHz / (framesPerSecond * 2.0))) + 1;
-        return Math.Round((field.StartSample / samplesPerField) * 10.0, MidpointRounding.ToEven) / 10.0;
-    }
-
     internal static int ComputeRawFileFrame(
         long startSample,
         double sampleRateHz,
@@ -3296,18 +2260,6 @@ public sealed class TbcFieldSequenceDecodeEngine
             field.StartSample,
             session.DecodeSampleRateHz,
             session.Parameters.SysParams.GetProperty("FPS").GetDouble());
-    }
-
-    private static bool IsExpectedLaserDiscFieldPhase(int previous, int current, int fieldPhaseCount)
-    {
-        return (current == 1 && previous == fieldPhaseCount) || current == previous + 1;
-    }
-
-    private static int LaserDiscFieldPhaseCount(DecodeSession session)
-    {
-        return session.Parameters.SysParams.TryGetProperty("fieldPhases", out var fieldPhases)
-            ? fieldPhases.GetInt32()
-            : 4;
     }
 
     private static bool ValidPositive(double? value)

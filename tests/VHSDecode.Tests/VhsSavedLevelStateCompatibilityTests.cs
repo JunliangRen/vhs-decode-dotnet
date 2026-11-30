@@ -588,10 +588,10 @@ public sealed class VhsSavedLevelStateCompatibilityTests
 
         Assert.Equal(TbcFieldDecodeRecoveryKind.InsufficientData, exception.Kind);
         TbcFieldDecodeState state = pipeline.CaptureState();
-        Assert.NotNull(state.PreviousFirstHSyncLocation);
-        Assert.Equal(500_000, state.PreviousFirstHSyncReadLocation);
-        Assert.NotNull(state.PreviousDetectedFirstField);
-        Assert.Null(state.PreviousSyncConfidence);
+        Assert.NotNull(state.SyncHistory.PreviousFirstHSyncLocation);
+        Assert.Equal(500_000, state.SyncHistory.PreviousFirstHSyncReadLocation);
+        Assert.NotNull(state.SyncHistory.PreviousDetectedFirstField);
+        Assert.Null(state.SyncHistory.PreviousSyncConfidence);
     }
 
     private static TbcFieldDecodePipeline CreatePipeline(

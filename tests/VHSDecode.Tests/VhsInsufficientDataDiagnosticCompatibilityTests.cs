@@ -33,9 +33,12 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
             TbcFieldDecodeState state = session.TbcFieldDecoder.CaptureState();
             session.TbcFieldDecoder.RestoreStateForRetry(state with
             {
-                PreviousFirstHSyncLocation = 100.0,
-                PreviousFirstHSyncReadLocation = 0,
-                PreviousSyncConfidence = 100,
+                SyncHistory = state.SyncHistory with
+                {
+                    PreviousFirstHSyncLocation = 100.0,
+                    PreviousFirstHSyncReadLocation = 0,
+                    PreviousSyncConfidence = 100
+                },
                 PreviousVhsFieldNumber = 7,
                 PreviousVhsFieldReadLocation = 0
             });
@@ -69,9 +72,12 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
         TbcFieldDecodeState state = session.TbcFieldDecoder.CaptureState();
         session.TbcFieldDecoder.RestoreStateForRetry(state with
         {
-            PreviousFirstHSyncLocation = 100.0,
-            PreviousFirstHSyncReadLocation = 0,
-            PreviousSyncConfidence = 100,
+            SyncHistory = state.SyncHistory with
+            {
+                PreviousFirstHSyncLocation = 100.0,
+                PreviousFirstHSyncReadLocation = 0,
+                PreviousSyncConfidence = 100
+            },
             PreviousVhsFieldNumber = 7,
             PreviousVhsFieldReadLocation = 0,
             ChromaRotationIndex = 1,
@@ -94,9 +100,9 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
         Assert.Null(recovered.PreviousVhsFieldNumber);
         Assert.Null(recovered.PreviousVhsFieldReadLocation);
         Assert.Equal(0, recovered.PreviousBurstDetectedLine);
-        Assert.Equal(100, recovered.PreviousSyncConfidence);
-        Assert.Equal(100.0, recovered.PreviousFirstHSyncLocation);
-        Assert.Equal(0, recovered.PreviousFirstHSyncReadLocation);
+        Assert.Equal(100, recovered.SyncHistory.PreviousSyncConfidence);
+        Assert.Equal(100.0, recovered.SyncHistory.PreviousFirstHSyncLocation);
+        Assert.Equal(0, recovered.SyncHistory.PreviousFirstHSyncReadLocation);
         Assert.Equal(1, recovered.ChromaRotationIndex);
         Assert.Equal(629_000.0, recovered.ChromaAfcCarrierHz);
         Assert.Equal(0.25, recovered.ChromaAfcPhaseRadians);

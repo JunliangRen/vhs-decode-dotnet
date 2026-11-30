@@ -25,13 +25,16 @@ public sealed class LaserDiscRecoveryStateCompatibilityTests
             {
                 PreviousAnalogAudioStartSample = 123_000,
                 PreviousAnalogAudioFieldNumber = 7,
-                PreviousFirstHSyncLocation = 1_000.0,
-                PreviousFirstHSyncReadLocation = 100_000,
-                PreviousSyncConfidence = 90,
-                PreviousLaserDiscPalEndLineAbsoluteSample = 900_000.0,
-                PreviousCvbsEndLineAbsoluteSample = 800_000.0,
-                PreviousDetectedFirstField = true,
-                PreviousHSyncDifference = 0.25,
+                SyncHistory = initial.SyncHistory with
+                {
+                    PreviousFirstHSyncLocation = 1_000.0,
+                    PreviousFirstHSyncReadLocation = 100_000,
+                    PreviousSyncConfidence = 90,
+                    PreviousLaserDiscPalEndLineAbsoluteSample = 900_000.0,
+                    PreviousCvbsEndLineAbsoluteSample = 800_000.0,
+                    PreviousDetectedFirstField = true,
+                    PreviousHSyncDifference = 0.25
+                },
                 LaserDiscNtscPhaseAdjustMedian = 0.5,
                 PreviousLaserDiscPalFieldPhaseId = 6,
                 PreviousLaserDiscPalPhaseAdjustments = new Dictionary<int, double>
@@ -67,13 +70,13 @@ public sealed class LaserDiscRecoveryStateCompatibilityTests
             Assert.NotNull(recoveredState);
             Assert.Equal(123_000, recoveredState.PreviousAnalogAudioStartSample);
             Assert.Equal(7, recoveredState.PreviousAnalogAudioFieldNumber);
-            Assert.Null(recoveredState.PreviousFirstHSyncLocation);
-            Assert.Null(recoveredState.PreviousFirstHSyncReadLocation);
-            Assert.Null(recoveredState.PreviousSyncConfidence);
-            Assert.Null(recoveredState.PreviousLaserDiscPalEndLineAbsoluteSample);
-            Assert.Equal(800_000.0, recoveredState.PreviousCvbsEndLineAbsoluteSample);
-            Assert.Null(recoveredState.PreviousDetectedFirstField);
-            Assert.Equal(-1.0, recoveredState.PreviousHSyncDifference);
+            Assert.Null(recoveredState.SyncHistory.PreviousFirstHSyncLocation);
+            Assert.Null(recoveredState.SyncHistory.PreviousFirstHSyncReadLocation);
+            Assert.Null(recoveredState.SyncHistory.PreviousSyncConfidence);
+            Assert.Null(recoveredState.SyncHistory.PreviousLaserDiscPalEndLineAbsoluteSample);
+            Assert.Equal(800_000.0, recoveredState.SyncHistory.PreviousCvbsEndLineAbsoluteSample);
+            Assert.Null(recoveredState.SyncHistory.PreviousDetectedFirstField);
+            Assert.Equal(-1.0, recoveredState.SyncHistory.PreviousHSyncDifference);
             Assert.Equal(0.0, recoveredState.LaserDiscNtscPhaseAdjustMedian);
             Assert.Null(recoveredState.PreviousLaserDiscPalFieldPhaseId);
             Assert.Null(recoveredState.PreviousLaserDiscPalPhaseAdjustments);
