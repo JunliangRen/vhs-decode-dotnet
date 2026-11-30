@@ -147,9 +147,12 @@ public sealed class RfDemodulator : IDisposable
         _useResidentApproxSpectra = useResidentApproxSpectra;
         _useResidentApproxTimeDomain = useResidentApproxSpectra
             && useResidentApproxTimeDomain;
-        Func<int, IVhsRealFftPlan> createFftPlan = vhsRealFftPlanFactory ?? (dspBackend == DspBackend.IppFast
-            ? VhsRealFftPlans.CreateIpp
-            : VhsRealFftPlans.CreateManaged);
+        Func<int, IVhsRealFftPlan> createFftPlan = vhsRealFftPlanFactory ?? (dspBackend switch
+        {
+            DspBackend.IppFast => VhsRealFftPlans.CreateIpp,
+            DspBackend.VdspFast => length => new VdspVhsRealFftPlan(length),
+            _ => VhsRealFftPlans.CreateManaged
+        });
         _vhsRealFftWorkspacePool = new VhsRealFftWorkspacePool(
             dspBackend,
             createFftPlan,

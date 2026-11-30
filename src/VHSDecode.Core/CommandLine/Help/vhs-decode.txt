@@ -3,7 +3,7 @@ usage: vhs-decode [-h] [--preview-server] [--preview-port port]
                   [--system system] [-s start]
                   [--start_fileloc start_fileloc] [-l length] [--overwrite]
                   [--write_db] [-f FREQ] [-t threads]
-                  [--dsp-backend {exact,ipp-fast,cuda-fast,approx-fast}]
+                  [--dsp-backend {exact,ipp-fast,cuda-fast,approx-fast,vdsp-fast}]
                   [--decode-at-20msps]
                   [--compat-version {v0.4.0,current}]
                   [--approx-resampler {sinc16,catmull-rom4}]
@@ -42,10 +42,11 @@ options:
   --system system       video system (overriden by individual options)
   -t threads, --threads threads
                         number of CPU threads to use
-  --dsp-backend {exact,ipp-fast,cuda-fast,approx-fast}
-                        DSP implementation for file decode (default: ipp-fast if available, exact otherwise)
+  --dsp-backend {exact,ipp-fast,cuda-fast,approx-fast,vdsp-fast}
+                        DSP implementation (default: vdsp-fast on native macOS ARM64,
+                        ipp-fast when available on x64, exact otherwise)
   --decode-at-20msps, --decode_at_20msps
-                        decode PAL/NTSC VHS internally at 20 MSPS with ipp-fast,
+                        decode PAL/NTSC VHS internally at 20 MSPS with ipp-fast, vdsp-fast,
                         cuda-fast, or approx-fast (preview enables this automatically)
   --compat-version {v0.4.0,current}
                         upstream behavior profile (default: v0.4.0; current

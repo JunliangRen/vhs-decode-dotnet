@@ -425,10 +425,10 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                 checked((int)Math.Round(syncAnalyzer.NominalLineLength, MidpointRounding.ToEven)),
                 syncAnalyzer.UsecToSamples(0.22),
                 workerThreads,
-                parallelizePreciseEdgeScan: dspBackend == DspBackend.Exact,
+                parallelizePreciseEdgeScan: DspBackendKernelPolicy.UsesManagedExactSemantics(dspBackend),
                 useCompactParallelRadix:
-                    dspBackend == DspBackend.Exact || useApproxFloat32Sync,
-                useWideParallelPreprocessing: dspBackend == DspBackend.Exact);
+                    DspBackendKernelPolicy.UsesManagedExactSemantics(dspBackend) || useApproxFloat32Sync,
+                useWideParallelPreprocessing: DspBackendKernelPolicy.UsesManagedExactSemantics(dspBackend));
             _vhsVSyncLevelRefiner = new VhsVSyncLevelRefiner();
         }
 
@@ -502,7 +502,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
     internal bool CanUseVhsWavefront
         => _upstreamBehaviorProfile != UpstreamBehaviorProfile.Current
-            || _dspBackend != DspBackend.Exact;
+            || !DspBackendKernelPolicy.UsesManagedExactSemantics(_dspBackend);
 
     internal bool CurrentVhsVSyncLevelRefinementEnabled
         => _vhsVSyncLevelRefiner is not null

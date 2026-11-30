@@ -24,7 +24,7 @@ public sealed class CommandLineDspBackendTests
         Assert.Equal(ParsedOptionSource.Default, command.GetSource("dsp_backend"));
     }
 
-    [Theory(DisplayName = "DSP backend accepts exact, ipp-fast, cuda-fast, and approx-fast case-insensitively")]
+    [Theory(DisplayName = "DSP backend accepts supported names case-insensitively")]
     [MemberData(nameof(Commands))]
     public void DspBackendAcceptsSupportedValues(DecodeCommandSpec spec)
     {
@@ -32,6 +32,7 @@ public sealed class CommandLineDspBackendTests
         Assert.Equal("ipp-fast", Parse(spec, "--dsp-backend=IPP-FAST").Get<string>("dsp_backend"));
         Assert.Equal("cuda-fast", Parse(spec, "--dsp-backend", "CUDA-FAST").Get<string>("dsp_backend"));
         Assert.Equal("approx-fast", Parse(spec, "--dsp-backend=APPROX-FAST").Get<string>("dsp_backend"));
+        Assert.Equal("vdsp-fast", Parse(spec, "--dsp-backend=VDSP-FAST").Get<string>("dsp_backend"));
     }
 
     [Theory(DisplayName = "DSP backend rejects auto and unknown values")]
@@ -44,10 +45,10 @@ public sealed class CommandLineDspBackendTests
             () => Parse(spec, "--dsp-backend", "cuda"));
 
         Assert.Equal(
-            "argument --dsp-backend: invalid choice: 'auto' (choose from exact, ipp-fast, cuda-fast, approx-fast)",
+            "argument --dsp-backend: invalid choice: 'auto' (choose from exact, ipp-fast, cuda-fast, approx-fast, vdsp-fast)",
             auto.Message);
         Assert.Equal(
-            "argument --dsp-backend: invalid choice: 'cuda' (choose from exact, ipp-fast, cuda-fast, approx-fast)",
+            "argument --dsp-backend: invalid choice: 'cuda' (choose from exact, ipp-fast, cuda-fast, approx-fast, vdsp-fast)",
             unknown.Message);
     }
 
@@ -63,6 +64,7 @@ public sealed class CommandLineDspBackendTests
         Assert.Equal(exact, ippFast);
         Assert.Equal(exact, cudaFast);
         Assert.Equal(exact, approxFast);
+        Assert.Equal(exact, PythonNamespaceFormatter.Format(Parse(spec, "--dsp-backend", "vdsp-fast")));
         Assert.DoesNotContain("dsp_backend", exact, StringComparison.Ordinal);
     }
 

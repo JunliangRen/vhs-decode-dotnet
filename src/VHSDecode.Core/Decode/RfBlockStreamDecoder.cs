@@ -1210,7 +1210,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
             ExceptionDispatchInfo? seedFailure = null;
             bool compactPostFmVideo = ownedReader?.CompactCpuPostFmVideo == true;
             bool reuseExactLaserDiscS0 = ownedReader?.ReuseExactLaserDiscS0 == true;
-            bool canSeedCpuBlock = _pipeline.ActiveDspBackend == DspBackend.Exact
+            bool canSeedCpuBlock = DspBackendKernelPolicy.UsesManagedExactSemantics(_pipeline.ActiveDspBackend)
                 || (compactPostFmVideo && !_pipeline.HasLaserDiscEfm);
             bool missingBlocksDecoded = false;
             int cachedMissingBlockCount = 0;

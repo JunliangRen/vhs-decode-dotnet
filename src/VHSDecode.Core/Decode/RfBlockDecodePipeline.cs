@@ -147,7 +147,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
             && _filters.ChromaBurstVideoNotch is null;
         _useCurrentChromaShiftDc =
             upstreamBehaviorProfile == UpstreamBehaviorProfile.Current;
-        _useNumpyComplexVhsAnalytic = dspBackend == DspBackend.Exact;
+        _useNumpyComplexVhsAnalytic = DspBackendKernelPolicy.UsesManagedExactSemantics(dspBackend);
         if (DspBackendKernelPolicy.UsesIpp(dspBackend, approxProvider))
         {
             _chromaBurstIppSos = _useApproxFrequencyDomainChroma

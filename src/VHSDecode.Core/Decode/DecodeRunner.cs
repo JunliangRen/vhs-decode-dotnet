@@ -373,6 +373,11 @@ public sealed class DecodeRunner
                             FormatIppDiagnostic(IppRuntime.RequireAvailable()));
                     }
 
+                    if (dspBackend == DspBackend.VdspFast)
+                    {
+                        DecodeSessionLogWriter.Append(session, "INFO", "vDSP-fast: Accelerate FP64 VHS real FFT active.");
+                    }
+
                     bool overlapLaserDiscTail = ownedReader is not null
                         && (dspBackend == DspBackend.Exact
                             || (dspBackend == DspBackend.IppFast && ownedReader.CompactCpuPostFmVideo
@@ -595,13 +600,15 @@ public sealed class DecodeRunner
     {
         if (command.Spec.Name is not ("vhs" or "ld")
             || command.GetSource("dsp_backend") != ParsedOptionSource.Default
-            || command.Get<bool>("preview_server")
-            || !IppRuntime.TryProbe(out _))
+            || command.Get<bool>("preview_server"))
         {
             return command;
         }
 
-        return WithDspBackend(command, DspBackendParser.IppFastValue);
+        DspBackend backend = DspBackendSupport.SelectAutomaticCpuBackend(command.Spec.Name);
+        return backend == DspBackend.Exact
+            ? command
+            : WithDspBackend(command, DspBackendParser.ToCommandLineValue(backend));
     }
 
     // Use the managed Exact signal semantics for the stages outside the required CUDA provider.

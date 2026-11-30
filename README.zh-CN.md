@@ -171,14 +171,16 @@ PAL 和 NTSC 的 VHS、S-VHS 文件解码可将 `cuda-fast` 与 `current` 一起
 Python 原版在不同 worker 数下的输出哈希并不稳定，因此 Python 多线程结果只用于
 速度比较，不作为逐字节 oracle。
 
-VHS 和 LaserDisc 文件解码，以及采用正交解调的 VHS/8mm HiFi，在运行库支持对应路径时
-优先使用 `ipp-fast`，否则回退到 `exact`。CVBS、Betamax HiFi 和 Hilbert HiFi 默认
-使用 `exact`。显式指定 `--dsp-backend ipp-fast` 要求 IPP
-可用。VHS 的 `current` 配置可使用 `--skip_vbi_dod`，从场的第一条有效行开始检测 dropout。
+原生 macOS ARM64 的 VHS 文件解码和 CPU 文件预览优先使用 `vdsp-fast`。x64 上的 VHS
+和 LaserDisc 文件解码，以及采用正交解调的 VHS/8mm HiFi，在 IPP 可用时优先使用
+`ipp-fast`。自动选择在相应运行库不可用时回退到 `exact`。CVBS、Betamax HiFi 和
+Hilbert HiFi 默认使用 `exact`。显式选择 `ipp-fast` 或 `vdsp-fast` 时需要对应的原生
+运行库。VHS 的 `current` 配置可使用 `--skip_vbi_dod`，从场的第一条有效行开始检测 dropout。
 
 | 值 | 含义 |
 | --- | --- |
 | `exact` | 适合兼容性敏感解码的托管路径。 |
+| `vdsp-fast` | 原生 macOS ARM64 的 VHS RF 后端，通过 Accelerate 执行双精度实数 FFT。 |
 | `ipp-fast` | 实验性的 Windows x64 和 Linux x64/glibc VHS 与 LaserDisc real-RF 路径，使用 Intel IPP；可能改变浮点位。 |
 | `cuda-fast` | 实验性的 Windows x64 NVIDIA CUDA 13 后端。PAL/NTSC VHS 在 `v0.4.0` 下使用全信号 GPU 路径，`--decode-at-20msps` 可在 GPU 上执行 40→20。新版 `current` 使用 CUDA FP64 RF 变换和托管场处理，40→20 由托管输入路径完成。 |
 | `approx-fast` | 仅支持 VHS 的实验 FP32 路径，可选择 TBC 重采样器和精度契约。默认 `balanced` 保持既有 v1/v2 行为；显式 `aggressive` 使用更快、但有意舍弃部分数值精度的 field-FP32/burst-IQ-prefix/chroma-FFT v6 契约。暂不支持非零 RF high boost。 |

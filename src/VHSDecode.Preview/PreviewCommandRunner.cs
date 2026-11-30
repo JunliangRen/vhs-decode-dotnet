@@ -75,6 +75,10 @@ public sealed class PreviewCommandRunner
                                 ? "IPP acceleration enabled"
                                 : "managed kernels active"));
                     }
+                    else if (provider.MediaInfo.DecodeBackend == DspBackendParser.VdspFastValue)
+                    {
+                        output.WriteLine("vDSP-fast: Accelerate FP64 VHS real FFT active.");
+                    }
                     else
                     {
                         output.WriteLine(provider.IppFastEnabled

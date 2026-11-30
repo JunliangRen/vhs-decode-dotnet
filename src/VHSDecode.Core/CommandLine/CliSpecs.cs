@@ -34,7 +34,7 @@ public static class CliSpecs
 
     public static readonly string[] VideoSystems = ["PAL", "PAL_M", "PALM", "NTSC", "MESECAM", "405", "819", "NLINHA"];
 
-    public static readonly string[] DspBackends = ["exact", "ipp-fast", "cuda-fast", "approx-fast"];
+    public static readonly string[] DspBackends = ["exact", "ipp-fast", "cuda-fast", "approx-fast", "vdsp-fast"];
 
     public static readonly string[] ApproxProviders = ["managed", "ipp"];
 

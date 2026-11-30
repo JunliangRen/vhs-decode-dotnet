@@ -83,6 +83,12 @@ jobs:
           python3 -B tools/verify-pal-rf.py decode
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
           fixture/pal-vhs.s16 rf-output --platform ${{ matrix.rid }}
+      - name: Verify automatic Exact fallback without a native accelerator
+        if: matrix.rid == 'linux-arm64'
+        run: >-
+          python3 -B tools/verify-pal-rf.py decode
+          src/VHSDecode.Cli/bin/Release/net11.0/linux-arm64/decode.dll
+          fixture/pal-vhs.s16 rf-output/default --platform linux-arm64 --default-backend
       - name: Run the FFT contract and RF block tests on ARM64
         if: endsWith(matrix.rid, '-arm64')
         run: |
@@ -98,10 +104,13 @@ jobs:
           if len(passed) != 2:
               raise SystemExit("Expected both managed FFT contract and RF block tests to pass on ARM64")
           if "${{ matrix.rid }}" == "osx-arm64":
-              vdsp = [test for test in results.findall(".//{*}UnitTestResult")
-                      if test.get("outcome") == "Passed" and "Vdsp" in test.get("testName", "")]
-              if len(vdsp) != 2:
-                  raise SystemExit("Expected both vDSP FFT contract and RF block tests to pass on macOS ARM64")
+              names = {test.get("testName", "").rsplit(".", 1)[-1]
+                       for test in results.findall(".//{*}UnitTestResult") if test.get("outcome") == "Passed"}
+              vdsp = {"VdspUsesTheUnscaledHalfSpectrumAndNormalizedInverse",
+                      "ChangingOnlyTheRealFftPlanToVdspPreservesVhsRfBlocks",
+                      "VdspIsTheNativeVhsPreviewDefault"}
+              if not vdsp <= names:
+                  raise SystemExit("Expected vDSP FFT, RF block and preview selection tests to pass on macOS ARM64")
           PY
       - name: Compare and benchmark vDSP against managed Exact on macOS
         if: matrix.rid == 'osx-arm64'

@@ -183,15 +183,18 @@ PAL と NTSC の VHS、S-VHS のファイルデコードでは、20 または 40
 `--threads 0` 出力です。Python upstream は worker 数によって output hash が
 安定しないため、Python の multithread run は速度測定にだけ使用します。
 
-VHS と LaserDisc のファイルデコード、および直交復調を使う VHS/8mm HiFi では、
-対応する IPP 機能が利用可能なら `ipp-fast`、利用できなければ `exact` を使用します。
+ネイティブ macOS ARM64 の VHS ファイルデコードと CPU ファイルプレビューでは、
+Accelerate が利用可能なら `vdsp-fast` を選択します。x64 では、VHS と LaserDisc の
+ファイルデコードおよび直交復調を使う VHS/8mm HiFi で、IPP が利用可能なら
+`ipp-fast` を選択します。自動選択のフォールバックは `exact` です。
 CVBS、Betamax HiFi、Hilbert 復調を使う HiFi の既定値は `exact` です。
-`--dsp-backend ipp-fast` を明示した場合は IPP が必要です。VHS の `current`
+`ipp-fast` または `vdsp-fast` を明示した場合は対応するネイティブランタイムが必要です。VHS の `current`
 プロファイルでは `--skip_vbi_dod` でドロップアウト検出をフィールドの最初の有効行から開始できます。
 
 | 値 | 意味 |
 | --- | --- |
 | `exact` | managed path。互換性を重視する decode に使用します。 |
+| `vdsp-fast` | ネイティブ macOS ARM64 の VHS RF 経路。Accelerate で倍精度実数 FFT を実行します。 |
 | `ipp-fast` | Intel IPP を使う experimental Windows x64 / Linux x64/glibc VHS / LaserDisc real-RF path。浮動小数点 bit が変化する可能性があります。 |
 | `cuda-fast` | NVIDIA CUDA 13 を使う実験的な Windows x64 バックエンド。PAL/NTSC VHS の `v0.4.0` は全信号 GPU 経路を使い、`--decode-at-20msps` の 40→20 変換も GPU で行います。`current` は CUDA FP64 RF 変換とマネージドのフィールド処理を使い、40→20 変換はマネージド入力経路で行います。 |
 | `approx-fast` | VHS-only の experimental FP32 path。TBC resampler と precision contract を選択できます。default の `balanced` は既存の v1/v2 behavior を維持し、明示的な `aggressive` は高速化のため一部の数値精度を意図的に省く field-FP32/burst-IQ-prefix/chroma-FFT v6 contract を選択します。nonzero RF high boost は未対応です。 |

@@ -310,6 +310,10 @@ public static class DecodeSessionFactory
         {
             _ = IppRuntime.RequireAvailable();
         }
+        else if (dspBackend == DspBackend.VdspFast)
+        {
+            VdspVhsRealFftPlan.RequireAvailable();
+        }
 
         return command.Spec.Name switch
         {
@@ -553,23 +557,6 @@ public static class DecodeSessionFactory
             approxProviderSelection,
             approxResampler,
             approxPrecision);
-        Func<int, IVhsRealFftPlan>? vhsFftFactory = null;
-        if (command.Spec.Name == "vhs"
-            && Environment.GetEnvironmentVariable(VdspVhsRealFftPlan.ExperimentVariable) == "1")
-        {
-            if (executionOptions.DspBackend != DspBackend.Exact || vhsCudaFft is not null)
-            {
-                throw new ArgumentException("The experimental vDSP FFT requires the CPU Exact backend.");
-            }
-
-            if (!VdspVhsRealFftPlan.IsSupported)
-            {
-                throw new PlatformNotSupportedException("The experimental vDSP FFT requires native macOS ARM64.");
-            }
-
-            vhsFftFactory = length => new VdspVhsRealFftPlan(length);
-        }
-
         CvbsDecodeOptions? cvbsOptions = BuildCvbsDecodeOptions(command, videoOutput);
         IRfInputProcessor? inputProcessor = BuildRfInputProcessor(command);
         bool parallelizeVhsInverseStaging = vhsCudaFft is null && command.Spec.Name == "vhs"
@@ -620,8 +607,7 @@ public static class DecodeSessionFactory
                 && executionOptions.DspBackend == DspBackend.ApproxFast
                 && executionOptions.ApproxPrecision == ApproxPrecision.Aggressive
                 && executionOptions.ApproxResampler == ApproxResampler.CatmullRom4,
-            vhsCudaFft: vhsCudaFft,
-            vhsRealFftPlanFactory: vhsFftFactory);
+            vhsCudaFft: vhsCudaFft);
         if (executionOptions.ApproxPrecision == ApproxPrecision.Aggressive
             && !pipeline.UsesApproxFrequencyDomainChroma)
         {
@@ -822,11 +808,12 @@ public static class DecodeSessionFactory
 
         if (!IsPreviewServer(command)
             && dspBackend is not (DspBackend.IppFast
+                or DspBackend.VdspFast
                 or DspBackend.CudaFast
                 or DspBackend.ApproxFast))
         {
             throw new NotSupportedException(
-                "--decode-at-20msps is available for complete ipp-fast, cuda-fast, and approx-fast VHS decode; Exact complete decode was not changed.");
+                "--decode-at-20msps is available for complete ipp-fast, vdsp-fast, cuda-fast, and approx-fast VHS decode; Exact complete decode was not changed.");
         }
 
         bool supportedInputRate = Math.Abs(

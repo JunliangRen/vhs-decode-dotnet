@@ -5,7 +5,8 @@ public enum DspBackend
     Exact = 0,
     IppFast = 1,
     CudaFast = 2,
-    ApproxFast = 3
+    ApproxFast = 3,
+    VdspFast = 4
 }
 
 public static class DspBackendParser
@@ -14,33 +15,19 @@ public static class DspBackendParser
     public const string IppFastValue = "ipp-fast";
     public const string CudaFastValue = "cuda-fast";
     public const string ApproxFastValue = "approx-fast";
+    public const string VdspFastValue = "vdsp-fast";
 
     public static DspBackend Parse(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
 
-        if (value.Equals(ExactValue, StringComparison.OrdinalIgnoreCase))
+        if (TryParse(value, out DspBackend backend))
         {
-            return DspBackend.Exact;
-        }
-
-        if (value.Equals(IppFastValue, StringComparison.OrdinalIgnoreCase))
-        {
-            return DspBackend.IppFast;
-        }
-
-        if (value.Equals(CudaFastValue, StringComparison.OrdinalIgnoreCase))
-        {
-            return DspBackend.CudaFast;
-        }
-
-        if (value.Equals(ApproxFastValue, StringComparison.OrdinalIgnoreCase))
-        {
-            return DspBackend.ApproxFast;
+            return backend;
         }
 
         throw new ArgumentException(
-            $"Unknown DSP backend '{value}'. Expected '{ExactValue}', '{IppFastValue}', '{CudaFastValue}', or '{ApproxFastValue}'.",
+            $"Unknown DSP backend '{value}'. Expected '{ExactValue}', '{IppFastValue}', '{CudaFastValue}', '{ApproxFastValue}', or '{VdspFastValue}'.",
             nameof(value));
     }
 
@@ -71,6 +58,12 @@ public static class DspBackendParser
                 backend = DspBackend.ApproxFast;
                 return true;
             }
+
+            if (value.Equals(VdspFastValue, StringComparison.OrdinalIgnoreCase))
+            {
+                backend = DspBackend.VdspFast;
+                return true;
+            }
         }
 
         backend = default;
@@ -84,18 +77,38 @@ public static class DspBackendParser
             DspBackend.IppFast => IppFastValue,
             DspBackend.CudaFast => CudaFastValue,
             DspBackend.ApproxFast => ApproxFastValue,
+            DspBackend.VdspFast => VdspFastValue,
             _ => throw new ArgumentOutOfRangeException(nameof(backend))
         };
 }
 
 public static class DspBackendSupport
 {
+    internal static DspBackend SelectAutomaticCpuBackend(
+        string commandName, Func<bool>? ippProbe = null, Func<bool>? vdspProbe = null)
+    {
+        if (commandName == "vhs" && (vdspProbe ?? VdspVhsRealFftPlan.IsAvailable)())
+        {
+            return DspBackend.VdspFast;
+        }
+
+        return (ippProbe ?? (() => IppRuntime.TryProbe(out _)))()
+            ? DspBackend.IppFast
+            : DspBackend.Exact;
+    }
+
     public static void EnsureCommandSupported(DspBackend backend, string commandName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandName);
         if (!Enum.IsDefined(backend))
         {
             throw new ArgumentOutOfRangeException(nameof(backend));
+        }
+
+        if (backend == DspBackend.VdspFast && commandName != "vhs")
+        {
+            throw new NotSupportedException(
+                "The 'vdsp-fast' DSP backend supports only the VHS RF decoder. Use '--dsp-backend exact' for this command.");
         }
 
         if (backend == DspBackend.IppFast
@@ -128,6 +141,10 @@ public static class DspBackendSupport
 
 public static class DspBackendKernelPolicy
 {
+    // The vDSP backend replaces only the VHS real transforms.
+    internal static bool UsesManagedExactSemantics(DspBackend backend)
+        => backend is DspBackend.Exact or DspBackend.VdspFast;
+
     public static bool UsesIpp(
         DspBackend backend,
         ApproxProvider? approxProvider = null)

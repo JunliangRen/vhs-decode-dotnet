@@ -119,17 +119,24 @@ def verify_chroma(prefix, video):
 
 
 def compare_tbc(reference, candidate, video=None):
-    left = array("H", Path(str(reference) + ".tbc").read_bytes())
-    right = array("H", Path(str(candidate) + ".tbc").read_bytes())
+    return compare_tbc_files(Path(str(reference) + ".tbc"), Path(str(candidate) + ".tbc"), video)
+
+
+def compare_tbc_files(reference, candidate, video=None, backend="IPP"):
+    left = array("H", reference.read_bytes())
+    right = array("H", candidate.read_bytes())
+    if sys.byteorder != "little":
+        left.byteswap()
+        right.byteswap()
     if len(left) != len(right) or not left:
-        raise ValueError("Exact/IPP TBC geometry differs or is empty")
+        raise ValueError(f"Exact/{backend} TBC geometry differs or is empty")
     deltas = [abs(a - b) for a, b in zip(left, right)]
     maximum = max(deltas)
     rms = (sum(value * value for value in deltas) / len(deltas)) ** 0.5
     metrics = {"samples": len(left), "maximum_delta": maximum, "rms_delta": rms}
     if video is None:
         if maximum > 8 or rms > 1:
-            raise ValueError(f"Exact/IPP TBC mismatch: maximum={maximum}, rms={rms}")
+            raise ValueError(f"Exact/{backend} TBC mismatch: maximum={maximum}, rms={rms}")
         return metrics
     width = video["fieldWidth"]
     expected_samples = width * video["fieldHeight"] * video["numberOfSequentialFields"]
@@ -147,7 +154,7 @@ def compare_tbc(reference, candidate, video=None):
     # Full decode can make discrete sync/interpolation decisions at RF block edges.
     # Gate picture quality in calibrated IRE, while bounding the whole sync-bearing raster.
     if maximum > 8192 or rms > ire_scale * 0.1 or metrics["active_maximum_ire"] > 2 or metrics["active_rms_ire"] > 0.05:
-        raise ValueError(f"Exact/IPP TBC compatibility gate failed: {metrics}")
+        raise ValueError(f"Exact/{backend} TBC compatibility gate failed: {metrics}")
     return metrics
 
 

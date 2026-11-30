@@ -16,7 +16,6 @@ spec = importlib.util.spec_from_file_location("linux_release", TOOLS / "verify-l
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
-VDSP_EXPERIMENT = "VHSDECODE_EXPERIMENTAL_VDSP_FFT"
 PAL_SHA256 = "6fbb241b23f632cfe5deea44b1d1d0069e1727dc169695fd229553160081e53d"
 NATIVE_PLATFORMS = {
     "linux-x64": ("Linux", "x86_64", "x64"),
@@ -39,18 +38,21 @@ def write_text(path, text):
 def clean_decode_environment():
     environment = release.clean_environment()
     for key in tuple(environment):
-        if key.startswith("DYLD_") or key == VDSP_EXPERIMENT:
+        if key.startswith("DYLD_"):
             environment.pop(key)
     environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
     return environment
 
 
 def vhs_command(cli, fixture, backend="exact"):
-    return ["dotnet", str(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
-            "--compat-version", "v0.4.0", "--dsp-backend", backend, str(fixture)]
+    command = ["dotnet", str(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
+               "--compat-version", "v0.4.0"]
+    if backend is not None:
+        command += ["--dsp-backend", backend]
+    return [*command, str(fixture)]
 
 
-def decode(cli, fixture, output, target, fft="managed"):
+def decode(cli, fixture, output, target, fft="managed", automatic=False):
     expected_system, expected_machine, arch = NATIVE_PLATFORMS[target]
     system, machine = platform.system(), platform.machine()
     if (system, machine) != (expected_system, expected_machine):
@@ -85,14 +87,22 @@ def decode(cli, fixture, output, target, fft="managed"):
     if negative.returncode != 1 or reason not in ipp_log:
         raise ValueError(f"IPP control returned {negative.returncode}:\n{ipp_log}")
 
-    if fft == "vdsp":
-        environment[VDSP_EXPERIMENT] = "1"
+    if automatic and target != "osx-arm64":
+        unavailable = subprocess.run(
+            [*vhs_command(cli, fixture, "vdsp-fast"), "vdsp-control"], cwd=output, env=environment,
+            capture_output=True, text=True, timeout=180)
+        vdsp_log = unavailable.stdout + unavailable.stderr
+        write_text(output / "vdsp-control.console.txt", vdsp_log)
+        if unavailable.returncode != 1 or "The explicit 'vdsp-fast' DSP backend is unavailable" not in vdsp_log:
+            raise ValueError(f"vDSP control returned {unavailable.returncode}:\n{vdsp_log}")
+
+    backend = "vdsp-fast" if fft == "vdsp" else "exact"
     plan = {"managed": "VhsRealFftPlans+ManagedPlan", "vdsp": "VdspVhsRealFftPlan"}[fft]
     trace = output / f"{fft}-fft.jit.txt"
     environment.update(DOTNET_JitDisasm="*ManagedPlan:Forward* *ManagedPlan:Inverse "
                                       "*VdspVhsRealFftPlan:Forward* *VdspVhsRealFftPlan:Inverse",
                        DOTNET_JitStdOutFile=str(trace))
-    console = release.run([*vhs_command(cli, fixture), "capture"], output, environment)
+    console = release.run([*vhs_command(cli, fixture, None if automatic else backend), "capture"], output, environment)
     write_text(output / "exact.console.txt", console)
     transforms = set(re.findall(r"^; Assembly listing for method VHSDecode\.Core\.Dsp\."
                                 r"([\w+]+):(Forward|ForwardOwned|Inverse)\(",
@@ -111,7 +121,7 @@ def decode(cli, fixture, output, target, fft="managed"):
         raise ValueError("Luma byte length differs from field geometry")
     report = {"platform": target, "architecture": arch, "kernel_system": system, "kernel_machine": machine,
               "dotnet_host_architecture": host.group(1),
-              "commit": commit, "input_sha256": digest, "backend": "exact", "profile": "v0.4.0",
+              "commit": commit, "input_sha256": digest, "backend": backend, "selection": "automatic" if automatic else "explicit", "profile": "v0.4.0",
               "rf_fft": fft, "fft_methods": sorted(method for _, method in transforms), "ipp_unavailable": reason}
     write_text(output / "run.json", json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
@@ -126,13 +136,16 @@ def main():
     run.add_argument("fixture", type=Path)
     run.add_argument("output", type=Path)
     run.add_argument("--platform", choices=NATIVE_PLATFORMS, required=True)
+    run.add_argument("--default-backend", action="store_true", help="Verify automatic selection with no IPP")
     args = parser.parse_args()
     if args.command == "generate":
         args.fixture.parent.mkdir(parents=True, exist_ok=True)
         release.generate_pal_rf(args.fixture, "vhs")
         print(check_fixture(args.fixture))
     else:
-        decode(args.cli.resolve(), args.fixture.resolve(), args.output.resolve(), args.platform)
+        fft = "vdsp" if args.default_backend and args.platform == "osx-arm64" else "managed"
+        decode(args.cli.resolve(), args.fixture.resolve(), args.output.resolve(), args.platform,
+               fft=fft, automatic=args.default_backend)
 
 
 if __name__ == "__main__":
