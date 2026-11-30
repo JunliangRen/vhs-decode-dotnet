@@ -42,6 +42,6 @@ public sealed class VhsUnclassifiedPulseCadenceCompatibilityTests
                 session.TbcFieldDecoder.Decode(span, syncThresholdHz: -20.0));
 
         Assert.Equal(TbcFieldDecodeRecoveryKind.NoFirstHSync, exception.Kind);
-        Assert.True(session.TbcFieldDecoder.CaptureState().PreviousDetectedFirstField);
+        Assert.True(session.TbcFieldDecoder.CaptureState().SyncHistory.PreviousDetectedFirstField);
     }
 }

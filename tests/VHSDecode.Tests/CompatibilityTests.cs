@@ -7765,7 +7765,7 @@ public void CvbsAutoSyncDetectsAndAppliesFieldLevels()
     AssertClose(100.0, measuredField.OutputConverter!.Ire0, 1e-12);
     AssertClose(1.0, measuredField.OutputConverter.HzIre, 1e-12);
     AssertEqual(90, measuredField.SyncConfidence);
-    AssertEqual<int?>(90, measuredPipeline.CaptureState().PreviousSyncConfidence);
+    AssertEqual<int?>(90, measuredPipeline.CaptureState().SyncHistory.PreviousSyncConfidence);
 }
 
 [Fact(DisplayName = "CVBS clamp AGC levels follow upstream speculative decode delay")]
@@ -7880,10 +7880,10 @@ public void CvbsClampAgcLevelsFollowSpeculativeDecodeDelay()
         pipeline,
         "_delayedCvbsSyncLevels",
         ((double SyncLevel, double BlankLevel)?)(20.0, 180.0));
-    SetPrivateFieldValue(pipeline, "_previousSyncConfidence", 12);
+    pipeline.SyncRecovery.History.PreviousSyncConfidence = 12;
     pipeline.RestoreStateForRetry(afterFirst);
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);
-    AssertEqual(afterFirst.PreviousSyncConfidence, pipeline.CaptureState().PreviousSyncConfidence);
+    AssertEqual(afterFirst.SyncHistory.PreviousSyncConfidence, pipeline.CaptureState().SyncHistory.PreviousSyncConfidence);
 }
 
 [Fact(DisplayName = "LD sync calibration matches upstream retry and pulse windows")]
@@ -8567,9 +8567,9 @@ public void VBlankSyncResolverMatchesUpstreamDistanceConsensus()
         isFirstField: false,
         currentFieldLines: 313,
         firstFieldLines: 312);
-    AssertTrue(TbcFieldDecodePipeline.UsesTransitionVBlankConsensus("vhs"));
-    AssertFalse(TbcFieldDecodePipeline.UsesTransitionVBlankConsensus("cvbs"));
-    AssertFalse(TbcFieldDecodePipeline.UsesTransitionVBlankConsensus("ld"));
+    AssertTrue(TbcLine0Consensus.UsesTransitionVBlankConsensus("vhs"));
+    AssertFalse(TbcLine0Consensus.UsesTransitionVBlankConsensus("cvbs"));
+    AssertFalse(TbcLine0Consensus.UsesTransitionVBlankConsensus("ld"));
     AssertEqual(3, partialFirstConsensus.First!.ValidDistanceCount);
     AssertEqual(6, partialFirstConsensus.Last!.ValidDistanceCount);
     AssertTrue(partialFirstConsensus.Combined is not null);
@@ -8600,9 +8600,9 @@ public void VBlankSyncResolverMatchesUpstreamDistanceConsensus()
         Equalizing2End: 150,
         FollowingHSync: 200);
     AssertFalse(VBlankSyncResolver.HasValidStateMachineTiming(compressed, 100.0, 6));
-    AssertTrue(TbcFieldDecodePipeline.ShouldRetainVBlankGroup("vhs", compressed, 100.0, 6));
-    AssertFalse(TbcFieldDecodePipeline.ShouldRetainVBlankGroup("cvbs", compressed, 100.0, 6));
-    AssertFalse(TbcFieldDecodePipeline.ShouldRetainVBlankGroup("ld", compressed, 100.0, 6));
+    AssertTrue(TbcFieldSyncRecovery.ShouldRetainVBlankGroup("vhs", compressed, 100.0, 6));
+    AssertFalse(TbcFieldSyncRecovery.ShouldRetainVBlankGroup("cvbs", compressed, 100.0, 6));
+    AssertFalse(TbcFieldSyncRecovery.ShouldRetainVBlankGroup("ld", compressed, 100.0, 6));
 }
 
 [Fact(DisplayName = "PAL CVBS initial second field uses Release 4.0 local vblank anchor")]
@@ -8616,7 +8616,7 @@ public void PalCvbsInitialSecondFieldUsesReleaseFourLocalVblankAnchor()
         Equalizing2End: 107_777,
         FollowingHSync: 110_337);
 
-    Line0Resolution resolution = TbcFieldDecodePipeline.TryResolveInitialPalCvbsSecondFieldLine0(
+    Line0Resolution resolution = TbcLine0Consensus.TryResolveInitialPalSecondFieldLine0(
         decodeType: "cvbs",
         system: "PAL",
         hasPreviousSync: false,
@@ -8628,7 +8628,7 @@ public void PalCvbsInitialSecondFieldUsesReleaseFourLocalVblankAnchor()
     AssertClose(110_337.0, resolution.FirstHSyncLocation, 0.0);
     AssertEqual(90, resolution.InitialSyncConfidence);
 
-    VBlankSyncEstimate firstField = TbcFieldDecodePipeline.TryResolvePalDirectLocalVBlankEstimate(
+    VBlankSyncEstimate firstField = TbcLine0Consensus.TryResolvePalDirectLocalVBlankEstimate(
         decodeType: "cvbs",
         system: "PAL",
         firstVBlank: group with { VSyncStart = 32_256 },
@@ -8639,7 +8639,7 @@ public void PalCvbsInitialSecondFieldUsesReleaseFourLocalVblankAnchor()
     AssertClose(45_056.0, firstField.FirstHSyncLocation, 0.0);
     AssertEqual<Line0Resolution?>(
         null,
-        TbcFieldDecodePipeline.TryResolveInitialPalCvbsSecondFieldLine0(
+        TbcLine0Consensus.TryResolveInitialPalSecondFieldLine0(
             decodeType: "cvbs",
             system: "PAL",
             hasPreviousSync: true,
@@ -8660,7 +8660,7 @@ public void PalLaserDiscInitialSecondFieldUsesReleaseFourFirstFieldHAnchor()
         Equalizing2End: 107_777,
         FollowingHSync: 110_337);
 
-    Line0Resolution resolution = TbcFieldDecodePipeline.TryResolveInitialPalLaserDiscSecondFieldLine0(
+    Line0Resolution resolution = TbcLine0Consensus.TryResolveInitialPalSecondFieldLine0(
         decodeType: "ld",
         system: "PAL",
         hasPreviousSync: false,
@@ -8673,7 +8673,7 @@ public void PalLaserDiscInitialSecondFieldUsesReleaseFourFirstFieldHAnchor()
     AssertClose(110_337.0, resolution.FirstHSyncLocation, 0.0);
     AssertEqual(90, resolution.InitialSyncConfidence);
 
-    VBlankSyncEstimate projected = TbcFieldDecodePipeline.TryResolvePalLaserDiscNextVBlankEstimate(
+    VBlankSyncEstimate projected = TbcLine0Consensus.TryResolvePalLaserDiscNextVBlankEstimate(
         decodeType: "ld",
         system: "PAL",
         nextVBlank: group with { VSyncStart = 879_662 },
@@ -8685,7 +8685,7 @@ public void PalLaserDiscInitialSecondFieldUsesReleaseFourFirstFieldHAnchor()
     AssertClose(71_982.0, projected.Line0Location, 0.0);
     AssertClose(92_462.0, projected.FirstHSyncLocation, 0.0);
 
-    double? previousProjection = TbcFieldDecodePipeline.TryProjectPalLaserDiscPreviousLine0(
+    double? previousProjection = TbcFieldSyncHistory.TryProjectPalLaserDiscPreviousLine0(
         decodeType: "ld",
         system: "PAL",
         previousEndLineAbsoluteSample: 1_553_888 + 870_718.2733659535,
@@ -8694,7 +8694,7 @@ public void PalLaserDiscInitialSecondFieldUsesReleaseFourFirstFieldHAnchor()
 
     AssertEqual<Line0Resolution?>(
         null,
-        TbcFieldDecodePipeline.TryResolveInitialPalLaserDiscSecondFieldLine0(
+        TbcLine0Consensus.TryResolveInitialPalSecondFieldLine0(
             decodeType: "ld",
             system: "PAL",
             hasPreviousSync: true,
@@ -8707,9 +8707,9 @@ public void PalLaserDiscInitialSecondFieldUsesReleaseFourFirstFieldHAnchor()
 [Fact(DisplayName = "LD line-zero consensus matches Release 4.0 three-way median")]
 public void LaserDiscLineZeroConsensusMatchesRelease40ThreeWayMedian()
 {
-    AssertTrue(TbcFieldDecodePipeline.UsesLegacyThreeWayLine0Consensus("ld"));
-    AssertTrue(TbcFieldDecodePipeline.UsesLegacyThreeWayLine0Consensus("cvbs"));
-    AssertFalse(TbcFieldDecodePipeline.UsesLegacyThreeWayLine0Consensus("vhs"));
+    AssertTrue(TbcLine0Consensus.UsesLegacyThreeWayLine0Consensus("ld"));
+    AssertTrue(TbcLine0Consensus.UsesLegacyThreeWayLine0Consensus("cvbs"));
+    AssertFalse(TbcLine0Consensus.UsesLegacyThreeWayLine0Consensus("vhs"));
 
     var first = new VBlankSyncEstimate(
         Line0Location: 100.0,
@@ -8733,7 +8733,7 @@ public void LaserDiscLineZeroConsensusMatchesRelease40ThreeWayMedian()
         UnalignedFirstHSyncLocation: 1_304.0,
         InitialSyncConfidence: 90);
 
-    Line0Resolution selected = TbcFieldDecodePipeline.SelectLegacyThreeWayLine0Consensus(
+    Line0Resolution selected = TbcLine0Consensus.SelectLegacyThreeWayLine0Consensus(
         first,
         next,
         previous);
@@ -8745,7 +8745,7 @@ public void LaserDiscLineZeroConsensusMatchesRelease40ThreeWayMedian()
     AssertFalse(selected.UsedPreviousEstimate);
     AssertEqual(100, selected.InitialSyncConfidence);
 
-    Line0Resolution tied = TbcFieldDecodePipeline.SelectLegacyThreeWayLine0Consensus(
+    Line0Resolution tied = TbcLine0Consensus.SelectLegacyThreeWayLine0Consensus(
         first,
         next with { Line0Location = first.Line0Location },
         previous);
@@ -8954,38 +8954,38 @@ public void SyncConfidenceCalculatorMatchesUpstreamRule()
 [Fact(DisplayName = "LD and CVBS line-zero sync confidence follows upstream anchor priority")]
 public void LegacyLineZeroSyncConfidenceFollowsUpstreamAnchorPriority()
 {
-    AssertEqual(100, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(100, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: true,
         hasNextEstimate: true,
         hasPreviousEstimate: true,
         previousConfidence: 45));
-    AssertEqual(90, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(90, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: true,
         hasNextEstimate: true,
         hasPreviousEstimate: false,
         previousConfidence: 100));
-    AssertEqual(90, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(90, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: true,
         hasNextEstimate: false,
         hasPreviousEstimate: true,
         previousConfidence: 45));
-    AssertEqual(35, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(35, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: false,
         hasPreviousEstimate: true,
         previousConfidence: 45));
-    AssertEqual(10, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(10, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: false,
         hasPreviousEstimate: true,
         previousConfidence: 5));
-    AssertEqual(50, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(50, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: true,
         hasPreviousEstimate: false,
         previousConfidence: 100,
         nextConfidence: 50));
-    AssertEqual(100, TbcFieldDecodePipeline.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(100, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: false,
         hasPreviousEstimate: false,
@@ -11117,7 +11117,7 @@ public void TbcFieldDecodePipelineAppliesFallbackVsyncLine0()
     AssertClose(112.0, driftObserved.LineLocations.Locations[0], 1e-12);
     AssertClose(
         0.02,
-        Convert.ToDouble(PrivateFieldValue(driftPipeline, "_previousHSyncDifference")),
+        driftPipeline.CaptureState().SyncHistory.PreviousHSyncDifference,
         1e-12);
 
     double[] driftEstimatedVideo = Enumerable.Repeat(0.0, 2_200).ToArray();
@@ -11323,10 +11323,13 @@ public void TbcHistoryLine0PredictionMatchesCRounding()
         "NTSC",
         TbcDropoutDetectionOptions.Disabled,
         decodeType: "vhs");
-    SetPrivateFieldValue(pipeline, "_previousFirstHSyncLocation", 1_800.5);
-    SetPrivateFieldValue(pipeline, "_previousFirstHSyncReadLocation", 0L);
-    SetPrivateFieldValue(pipeline, "_previousDetectedFirstField", true);
-    SetPrivateFieldValue(pipeline, "_previousHSyncDifference", -1.0);
+    pipeline.SyncRecovery.History.Restore(pipeline.SyncRecovery.History.Capture() with
+    {
+        PreviousFirstHSyncLocation = 1_800.5,
+        PreviousFirstHSyncReadLocation = 0L,
+        PreviousDetectedFirstField = true,
+        PreviousHSyncDifference = -1.0
+    });
 
     double[] equalizingOnly = new double[5_000];
     for (int pulse = 0; pulse < analyzer.NumPulses; pulse++)
@@ -11356,10 +11359,13 @@ public void TbcHistoryLine0PredictionMatchesCRounding()
         "PAL",
         TbcDropoutDetectionOptions.Disabled,
         decodeType: "vhs");
-    SetPrivateFieldValue(palPipeline, "_previousFirstHSyncLocation", 900.0);
-    SetPrivateFieldValue(palPipeline, "_previousFirstHSyncReadLocation", 1_000L);
-    SetPrivateFieldValue(palPipeline, "_previousDetectedFirstField", false);
-    SetPrivateFieldValue(palPipeline, "_previousHSyncDifference", -1.0);
+    palPipeline.SyncRecovery.History.Restore(palPipeline.SyncRecovery.History.Capture() with
+    {
+        PreviousFirstHSyncLocation = 900.0,
+        PreviousFirstHSyncReadLocation = 1_000L,
+        PreviousDetectedFirstField = false,
+        PreviousHSyncDifference = -1.0
+    });
 
     ClassifiedSyncPulse[] palPulses =
     [
@@ -11368,26 +11374,22 @@ public void TbcHistoryLine0PredictionMatchesCRounding()
         Sync(SyncPulseKind.HSync, 31_202),
         Sync(SyncPulseKind.HSync, 31_280, inOrder: false)
     ];
-    object palEstimate = InvokePrivateMethod(
-        palPipeline,
-        "TryEstimateLine0FromPrevious",
+    Line0Resolution palEstimate = palPipeline.SyncRecovery.History.TryEstimateLine0FromPrevious(
         palPulses,
         2_000L,
         100.0,
         312,
         true)!;
-    AssertClose(30_302.0, Convert.ToDouble(PrivatePropertyValue(palEstimate, "Location")), 1e-12);
-    AssertClose(31_102.0, Convert.ToDouble(PrivatePropertyValue(palEstimate, "FirstHSyncLocation")), 1e-12);
+    AssertClose(30_302.0, palEstimate.Location, 1e-12);
+    AssertClose(31_102.0, palEstimate.FirstHSyncLocation, 1e-12);
 
-    object sameReadLocationEstimate = InvokePrivateMethod(
-        palPipeline,
-        "TryEstimateLine0FromPrevious",
+    Line0Resolution sameReadLocationEstimate = palPipeline.SyncRecovery.History.TryEstimateLine0FromPrevious(
         Array.Empty<ClassifiedSyncPulse>(),
         1_000L,
         100.0,
         312,
         true)!;
-    AssertClose(31_300.0, Convert.ToDouble(PrivatePropertyValue(sameReadLocationEstimate, "Location")), 1e-12);
+    AssertClose(31_300.0, sameReadLocationEstimate.Location, 1e-12);
 }
 
 [Fact(DisplayName = "TBC field decode pipeline applies LD AGC")]
@@ -13863,13 +13865,21 @@ public void TbcFieldSequenceEngineRetriesDynamicLdMtf()
         readBegins.Add(begin);
         if (reads == 1)
         {
-            SetPrivateFieldValue(activeSession.TbcFieldDecoder, "_previousFirstHSyncReadLocation", 123L);
-            SetPrivateFieldValue(activeSession.TbcFieldDecoder, "_chromaRotationIndex", 3);
+            TbcFieldDecodeState saved = activeSession.TbcFieldDecoder.CaptureState();
+            activeSession.TbcFieldDecoder.RestoreStateForRetry(saved with
+            {
+                SyncHistory = saved.SyncHistory with
+                {
+                    PreviousFirstHSyncReadLocation = 123L
+                },
+                ChromaRotationIndex = 3
+            });
         }
         else
         {
-            AssertEqual<long?>(null, (long?)PrivateFieldValue(activeSession.TbcFieldDecoder, "_previousFirstHSyncReadLocation"));
-            AssertEqual<int?>(null, (int?)PrivateFieldValue(activeSession.TbcFieldDecoder, "_chromaRotationIndex"));
+            TbcFieldDecodeState retryState = activeSession.TbcFieldDecoder.CaptureState();
+            AssertEqual<long?>(null, retryState.SyncHistory.PreviousFirstHSyncReadLocation);
+            AssertEqual<int?>(null, retryState.ChromaRotationIndex);
         }
 
         return BuildSyntheticTbcField(
