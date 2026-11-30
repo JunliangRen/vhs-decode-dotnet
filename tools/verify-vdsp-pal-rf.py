@@ -118,6 +118,18 @@ def run(cli, fixture, baseline, output):
     }
     path = output / "comparison.json"
     verify.write_text(path, json.dumps(report, indent=2, allow_nan=False) + "\n")
+
+    half_rate = output / "half-rate"
+    half_rate.mkdir()
+    command = verify.vhs_command(cli, fixture, "vdsp-fast")
+    console = verify.release.run([*command[:-1], "--decode-at-20msps", command[-1], "capture"],
+                                 half_rate, verify.clean_decode_environment())
+    verify.write_text(half_rate / "console.txt", console)
+    half_rate_metadata = verify.release.read_frame_metadata(half_rate / "capture", "vhs")
+    log = (half_rate / "capture.log").read_text(encoding="utf-8")
+    if "anti-aliased 40-to-20 MSPS" not in log or "vDSP-fast: Accelerate FP64 VHS real FFT active." not in log:
+        raise ValueError("Expected vDSP-fast with the VHS 40-to-20 MSPS input path")
+    report["half_rate_fields"] = half_rate_metadata["videoParameters"]["numberOfSequentialFields"]
     report["benchmark"] = benchmark(cli, fixture, output, {plane: value["sha256"] for plane, value in planes.items()})
     verify.write_text(path, json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(json.dumps(report, indent=2, allow_nan=False))

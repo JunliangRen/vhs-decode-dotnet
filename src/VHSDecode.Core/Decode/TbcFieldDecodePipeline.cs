@@ -502,7 +502,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
     internal bool CanUseVhsWavefront
         => _upstreamBehaviorProfile != UpstreamBehaviorProfile.Current
-            || _dspBackend != DspBackend.Exact;
+            || !DspBackendKernelPolicy.UsesManagedExactSemantics(_dspBackend);
 
     internal bool CurrentVhsVSyncLevelRefinementEnabled
         => _vhsVSyncLevelRefiner is not null
