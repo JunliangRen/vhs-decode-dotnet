@@ -16,6 +16,7 @@ spec = importlib.util.spec_from_file_location("linux_release", TOOLS / "verify-l
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
+VDSP_EXPERIMENT = "VHSDECODE_EXPERIMENTAL_VDSP_FFT"
 PAL_SHA256 = "6fbb241b23f632cfe5deea44b1d1d0069e1727dc169695fd229553160081e53d"
 NATIVE_PLATFORMS = {
     "linux-x64": ("Linux", "x86_64", "x64"),
@@ -35,16 +36,28 @@ def write_text(path, text):
     path.write_text(text, encoding="utf-8", newline="\r\n")
 
 
-def decode(cli, fixture, output, target):
+def clean_decode_environment():
+    environment = release.clean_environment()
+    for key in tuple(environment):
+        if key.startswith("DYLD_") or key == VDSP_EXPERIMENT:
+            environment.pop(key)
+    environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
+    return environment
+
+
+def vhs_command(cli, fixture, backend="exact"):
+    return ["dotnet", str(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
+            "--compat-version", "v0.4.0", "--dsp-backend", backend, str(fixture)]
+
+
+def decode(cli, fixture, output, target, fft="managed"):
     expected_system, expected_machine, arch = NATIVE_PLATFORMS[target]
     system, machine = platform.system(), platform.machine()
     if (system, machine) != (expected_system, expected_machine):
         raise ValueError(f"Expected native {target}, found {system} {machine}")
-    environment = release.clean_environment()
-    for key in tuple(environment):
-        if key.startswith("DYLD_"):
-            environment.pop(key)
-    environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
+    if fft == "vdsp" and target != "osx-arm64":
+        raise ValueError("The vDSP experiment requires native macOS ARM64")
+    environment = clean_decode_environment()
     host_info = release.run(["dotnet", "--info"], TOOLS.parent, environment)
     host = re.search(r"^Host:\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+Architecture:[ \t]+(\S+)", host_info, re.M)
     if not host or host.group(1) != arch:
@@ -60,10 +73,8 @@ def decode(cli, fixture, output, target):
     if any(output.iterdir()):
         raise ValueError(f"Use an empty output directory: {output}")
 
-    common = ["dotnet", str(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
-              "--compat-version", "v0.4.0", "--dsp-backend"]
     # The same host must reject an explicitly requested IPP backend for the expected reason.
-    negative = subprocess.run([*common, "ipp-fast", str(fixture), "ipp-control"], cwd=output,
+    negative = subprocess.run([*vhs_command(cli, fixture, "ipp-fast"), "ipp-control"], cwd=output,
                               env=environment, capture_output=True, text=True, timeout=180)
     ipp_log = negative.stdout + negative.stderr
     write_text(output / "ipp-control.console.txt", ipp_log)
@@ -74,16 +85,21 @@ def decode(cli, fixture, output, target):
     if negative.returncode != 1 or reason not in ipp_log:
         raise ValueError(f"IPP control returned {negative.returncode}:\n{ipp_log}")
 
-    trace = output / "managed-fft.jit.txt"
-    environment.update(DOTNET_JitDisasm="*ManagedPlan:Forward* *ManagedPlan:Inverse",
+    if fft == "vdsp":
+        environment[VDSP_EXPERIMENT] = "1"
+    plan = {"managed": "VhsRealFftPlans+ManagedPlan", "vdsp": "VdspVhsRealFftPlan"}[fft]
+    trace = output / f"{fft}-fft.jit.txt"
+    environment.update(DOTNET_JitDisasm="*ManagedPlan:Forward* *ManagedPlan:Inverse "
+                                      "*VdspVhsRealFftPlan:Forward* *VdspVhsRealFftPlan:Inverse",
                        DOTNET_JitStdOutFile=str(trace))
-    console = release.run([*common, "exact", fixture, "capture"], output, environment)
+    console = release.run([*vhs_command(cli, fixture), "capture"], output, environment)
     write_text(output / "exact.console.txt", console)
-    methods = set(re.findall(r"^; Assembly listing for method VHSDecode\.Core\.Dsp\."
-                             r"VhsRealFftPlans\+ManagedPlan:(Forward|ForwardOwned|Inverse)\(",
-                             trace.read_text(encoding="utf-8"), re.M))
-    if methods != {"Forward", "ForwardOwned", "Inverse"}:
-        raise ValueError(f"Expected managed RF FFT transforms, observed {sorted(methods)}")
+    transforms = set(re.findall(r"^; Assembly listing for method VHSDecode\.Core\.Dsp\."
+                                r"([\w+]+):(Forward|ForwardOwned|Inverse)\(",
+                                trace.read_text(encoding="utf-8"), re.M))
+    required_methods = ("Forward", "Inverse") if fft == "vdsp" else ("Forward", "ForwardOwned", "Inverse")
+    if {name for name, _ in transforms} != {plan} or not set(required_methods) <= {method for _, method in transforms}:
+        raise ValueError(f"Expected only {fft} RF FFT transforms, observed {sorted(transforms)}")
 
     prefix = output / "capture"
     metadata = release.read_frame_metadata(prefix, "vhs")
@@ -96,7 +112,7 @@ def decode(cli, fixture, output, target):
     report = {"platform": target, "architecture": arch, "kernel_system": system, "kernel_machine": machine,
               "dotnet_host_architecture": host.group(1),
               "commit": commit, "input_sha256": digest, "backend": "exact", "profile": "v0.4.0",
-              "fft_methods": sorted(methods), "ipp_unavailable": reason}
+              "rf_fft": fft, "fft_methods": sorted(method for _, method in transforms), "ipp_unavailable": reason}
     write_text(output / "run.json", json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 

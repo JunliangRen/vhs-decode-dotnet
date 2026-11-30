@@ -16,8 +16,14 @@ public sealed class VhsRealFftPlanTests
     [InlineData(false)]
     [InlineData(true)]
     public void PlansUseTheUnscaledHalfSpectrumAndNormalizedInverse(bool useIpp)
+        => AssertRealFftContract(SelectFactory(useIpp));
+
+    [Fact]
+    public void VdspUsesTheUnscaledHalfSpectrumAndNormalizedInverse()
+        => AssertRealFftContract(SelectVdspFactory());
+
+    private static void AssertRealFftContract(Func<int, IVhsRealFftPlan> create)
     {
-        Func<int, IVhsRealFftPlan> create = SelectFactory(useIpp);
         using IVhsRealFftPlan plan = create(8);
         double[] input = [0, 1, 0, 0, 0, 0, 0, 0];
         Complex sentinel = new(7, 9);
@@ -41,8 +47,14 @@ public sealed class VhsRealFftPlanTests
     [InlineData(false)]
     [InlineData(true)]
     public void ChangingOnlyTheRealFftPlanPreservesVhsRfBlocks(bool useIpp)
+        => AssertRfBlockContract(SelectFactory(useIpp));
+
+    [Fact]
+    public void ChangingOnlyTheRealFftPlanToVdspPreservesVhsRfBlocks()
+        => AssertRfBlockContract(SelectVdspFactory());
+
+    private static void AssertRfBlockContract(Func<int, IVhsRealFftPlan> create)
     {
-        Func<int, IVhsRealFftPlan> create = SelectFactory(useIpp);
         const int length = 1024;
         using var stream = new MemoryStream(BuildRfBlock(length), writable: false);
         var options = new DecodeFilterOptions(FmDemodulatorMode: RfFmDemodulatorMode.VhsRustApproximation);
@@ -136,6 +148,12 @@ public sealed class VhsRealFftPlanTests
             return VhsRealFftPlans.CreateIpp;
         }
         return VhsRealFftPlans.CreateManaged;
+    }
+
+    private static Func<int, IVhsRealFftPlan> SelectVdspFactory()
+    {
+        Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
+        return length => new VdspVhsRealFftPlan(length);
     }
 
     private static byte[] BuildRfBlock(int length)
