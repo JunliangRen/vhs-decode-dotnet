@@ -314,6 +314,10 @@ public static class DecodeSessionFactory
         {
             VdspVhsRealFftPlan.RequireAvailable();
         }
+        else if (dspBackend == DspBackend.ArmPlFast)
+        {
+            ArmPlVhsRealFftPlan.RequireAvailable();
+        }
 
         return command.Spec.Name switch
         {
@@ -809,11 +813,12 @@ public static class DecodeSessionFactory
         if (!IsPreviewServer(command)
             && dspBackend is not (DspBackend.IppFast
                 or DspBackend.VdspFast
+                or DspBackend.ArmPlFast
                 or DspBackend.CudaFast
                 or DspBackend.ApproxFast))
         {
             throw new NotSupportedException(
-                "--decode-at-20msps is available for complete ipp-fast, vdsp-fast, cuda-fast, and approx-fast VHS decode; Exact complete decode was not changed.");
+                "--decode-at-20msps is available for complete ipp-fast, vdsp-fast, armpl-fast, cuda-fast, and approx-fast VHS decode; Exact complete decode was not changed.");
         }
 
         bool supportedInputRate = Math.Abs(

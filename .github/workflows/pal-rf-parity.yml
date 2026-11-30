@@ -33,6 +33,7 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
 
 jobs:
   fixture:
@@ -65,8 +66,11 @@ jobs:
           - name: macOS ARM64
             rid: osx-arm64
             runner: macos-15
+          - name: Windows ARM64
+            rid: win-arm64
+            runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
@@ -76,26 +80,57 @@ jobs:
         with:
           name: pal-vhs-input
           path: fixture
+      - uses: actions/setup-python@v6
+        if: matrix.rid == 'win-arm64'
+        with:
+          python-version: '3.13'
+          architecture: arm64
       - name: Build the file decoder for this runner
         run: dotnet build src/VHSDecode.Cli/VHSDecode.Cli.csproj -c Release -r ${{ matrix.rid }}
       - name: Verify the managed file decode and the unavailable IPP control
         run: >-
-          python3 -B tools/verify-pal-rf.py decode
+          python -B tools/verify-pal-rf.py decode
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
           fixture/pal-vhs.s16 rf-output --platform ${{ matrix.rid }}
       - name: Verify automatic Exact fallback without a native accelerator
-        if: matrix.rid == 'linux-arm64'
+        if: matrix.rid == 'linux-arm64' || matrix.rid == 'win-arm64'
         run: >-
-          python3 -B tools/verify-pal-rf.py decode
-          src/VHSDecode.Cli/bin/Release/net11.0/linux-arm64/decode.dll
-          fixture/pal-vhs.s16 rf-output/default --platform linux-arm64 --default-backend
+          python -B tools/verify-pal-rf.py decode
+          src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
+          fixture/pal-vhs.s16 rf-output/default --platform ${{ matrix.rid }} --default-backend
+      - name: Install ArmPL on Linux
+        if: matrix.rid == 'linux-arm64'
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/armpl.tar" \
+            https://developer.arm.com/-/cdn-downloads/permalink/Arm-Performance-Libraries/Version_26.07/arm-performance-libraries_26.07_deb_gcc.tar
+          tar -xf "$RUNNER_TEMP/armpl.tar" -C "$RUNNER_TEMP"
+          sudo "$RUNNER_TEMP/arm-performance-libraries_26.07_deb/arm-performance-libraries_26.07_deb.sh" --accept
+          library=/opt/arm/armpl_26.07_gcc/lib/libarmpl_lp64.so
+          test -f "$library"
+          echo "VHSDECODE_ARMPL_LIBRARY=$library" >> "$GITHUB_ENV"
+      - name: Install ArmPL on Windows
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'armpl.msi'
+          Invoke-WebRequest -OutFile $msi -Uri 'https://developer.arm.com/-/cdn-downloads/permalink/Arm-Performance-Libraries/Version_26.07/arm-performance-libraries_26.07_Windows.msi'
+          if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne 'a9612096feb7997d8cd731f2263206e78235120ea32bb908277b06f2383237bd') {
+            throw 'ArmPL MSI does not match the WinGet manifest SHA-256.'
+          }
+          $installer = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /quiet /norestart ACCEPT_EULA=1" -Wait -PassThru -WindowStyle Hidden
+          if ($installer.ExitCode -notin 0, 3010) { throw "ArmPL installer exited with $($installer.ExitCode)." }
+          $library = Join-Path $env:ProgramFiles 'Arm Performance Libraries/armpl_26.07/bin/armpl_lp64.dll'
+          if (!(Test-Path -LiteralPath $library -PathType Leaf)) { throw "ArmPL library missing at $library." }
+          "VHSDECODE_ARMPL_LIBRARY=$library" >> $env:GITHUB_ENV
       - name: Run the FFT contract and RF block tests on ARM64
         if: endsWith(matrix.rid, '-arm64')
+        shell: bash
         run: |
           dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r ${{ matrix.rid }} \
             --filter-class VHSDecode.Tests.VhsRealFftPlanTests --minimum-expected-tests 2 \
             --timeout 5m --results-directory "$PWD/rf-output/tests" --report-trx
-          python3 - <<'PY'
+          python - <<'PY'
           from pathlib import Path
           from xml.etree import ElementTree
           results = ElementTree.parse(next(Path("rf-output/tests").rglob("*.trx")))
@@ -103,27 +138,27 @@ jobs:
                     if test.get("outcome") == "Passed" and "useIpp: False" in test.get("testName", "")]
           if len(passed) != 2:
               raise SystemExit("Expected both managed FFT contract and RF block tests to pass on ARM64")
-          if "${{ matrix.rid }}" == "osx-arm64":
-              names = {test.get("testName", "").rsplit(".", 1)[-1]
-                       for test in results.findall(".//{*}UnitTestResult") if test.get("outcome") == "Passed"}
-              vdsp = {"VdspUsesTheUnscaledHalfSpectrumAndNormalizedInverse",
-                      "ChangingOnlyTheRealFftPlanToVdspPreservesVhsRfBlocks",
-                      "VdspIsTheNativeVhsPreviewDefault"}
-              if not vdsp <= names:
-                  raise SystemExit("Expected vDSP FFT, RF block and preview selection tests to pass on macOS ARM64")
+          names = {test.get("testName", "").rsplit(".", 1)[-1]
+                   for test in results.findall(".//{*}UnitTestResult") if test.get("outcome") == "Passed"}
+          accelerator = "Vdsp" if "${{ matrix.rid }}" == "osx-arm64" else "ArmPl"
+          required = {f"{accelerator}UsesTheUnscaledHalfSpectrumAndNormalizedInverse",
+                      f"ChangingOnlyTheRealFftPlanTo{accelerator}PreservesVhsRfBlocks",
+                      f"{accelerator}IsTheNativeVhsPreviewDefault"}
+          if not required <= names:
+              raise SystemExit(f"Expected {accelerator} FFT, RF block and preview selection tests to pass")
           PY
-      - name: Compare and benchmark vDSP against managed Exact on macOS
-        if: matrix.rid == 'osx-arm64'
+      - name: Compare and benchmark the native accelerator against managed Exact
+        if: endsWith(matrix.rid, '-arm64')
         run: >-
-          python3 -B tools/verify-vdsp-pal-rf.py
-          src/VHSDecode.Cli/bin/Release/net11.0/osx-arm64/decode.dll
-          fixture/pal-vhs.s16 rf-output vdsp-experiment
-      - name: Save vDSP comparison and performance evidence
-        if: always() && matrix.rid == 'osx-arm64'
+          python -B tools/verify-accelerated-pal-rf.py
+          src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
+          fixture/pal-vhs.s16 rf-output accelerated-rf --platform ${{ matrix.rid }}
+      - name: Save native acceleration comparison and performance evidence
+        if: always() && endsWith(matrix.rid, '-arm64')
         uses: actions/upload-artifact@v7
         with:
-          name: pal-vhs-vdsp-experiment
-          path: vdsp-experiment/
+          name: pal-vhs-accelerated-${{ matrix.rid }}-report
+          path: accelerated-rf/
           if-no-files-found: warn
           retention-days: 14
       - name: Save the native decode, metadata and execution evidence
@@ -148,7 +183,7 @@ jobs:
           path: runs
       - run: >-
           python3 -B tools/compare-pal-rf.py
-          runs/pal-vhs-linux-x64 runs/pal-vhs-linux-arm64 runs/pal-vhs-osx-arm64
+          runs/pal-vhs-linux-x64 runs/pal-vhs-linux-arm64 runs/pal-vhs-osx-arm64 runs/pal-vhs-win-arm64
           --report comparison.json
       - name: Save the comparison report
         if: always()

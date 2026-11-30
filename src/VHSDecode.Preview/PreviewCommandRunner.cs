@@ -79,6 +79,10 @@ public sealed class PreviewCommandRunner
                     {
                         output.WriteLine("vDSP-fast: Accelerate FP64 VHS real FFT active.");
                     }
+                    else if (provider.MediaInfo.DecodeBackend == DspBackendParser.ArmPlFastValue)
+                    {
+                        output.WriteLine("ArmPL-fast: Arm Performance Libraries FP64 VHS real FFT active.");
+                    }
                     else
                     {
                         output.WriteLine(provider.IppFastEnabled

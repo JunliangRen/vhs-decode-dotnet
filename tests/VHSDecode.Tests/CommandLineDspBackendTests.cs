@@ -33,6 +33,7 @@ public sealed class CommandLineDspBackendTests
         Assert.Equal("cuda-fast", Parse(spec, "--dsp-backend", "CUDA-FAST").Get<string>("dsp_backend"));
         Assert.Equal("approx-fast", Parse(spec, "--dsp-backend=APPROX-FAST").Get<string>("dsp_backend"));
         Assert.Equal("vdsp-fast", Parse(spec, "--dsp-backend=VDSP-FAST").Get<string>("dsp_backend"));
+        Assert.Equal("armpl-fast", Parse(spec, "--dsp-backend=ARMPL-FAST").Get<string>("dsp_backend"));
     }
 
     [Theory(DisplayName = "DSP backend rejects auto and unknown values")]
@@ -45,10 +46,10 @@ public sealed class CommandLineDspBackendTests
             () => Parse(spec, "--dsp-backend", "cuda"));
 
         Assert.Equal(
-            "argument --dsp-backend: invalid choice: 'auto' (choose from exact, ipp-fast, cuda-fast, approx-fast, vdsp-fast)",
+            "argument --dsp-backend: invalid choice: 'auto' (choose from exact, ipp-fast, cuda-fast, approx-fast, vdsp-fast, armpl-fast)",
             auto.Message);
         Assert.Equal(
-            "argument --dsp-backend: invalid choice: 'cuda' (choose from exact, ipp-fast, cuda-fast, approx-fast, vdsp-fast)",
+            "argument --dsp-backend: invalid choice: 'cuda' (choose from exact, ipp-fast, cuda-fast, approx-fast, vdsp-fast, armpl-fast)",
             unknown.Message);
     }
 
@@ -65,6 +66,7 @@ public sealed class CommandLineDspBackendTests
         Assert.Equal(exact, cudaFast);
         Assert.Equal(exact, approxFast);
         Assert.Equal(exact, PythonNamespaceFormatter.Format(Parse(spec, "--dsp-backend", "vdsp-fast")));
+        Assert.Equal(exact, PythonNamespaceFormatter.Format(Parse(spec, "--dsp-backend", "armpl-fast")));
         Assert.DoesNotContain("dsp_backend", exact, StringComparison.Ordinal);
     }
 

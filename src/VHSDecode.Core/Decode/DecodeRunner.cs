@@ -377,6 +377,10 @@ public sealed class DecodeRunner
                     {
                         DecodeSessionLogWriter.Append(session, "INFO", "vDSP-fast: Accelerate FP64 VHS real FFT active.");
                     }
+                    else if (dspBackend == DspBackend.ArmPlFast)
+                    {
+                        DecodeSessionLogWriter.Append(session, "INFO", "ArmPL-fast: Arm Performance Libraries FP64 VHS real FFT active.");
+                    }
 
                     bool overlapLaserDiscTail = ownedReader is not null
                         && (dspBackend == DspBackend.Exact

@@ -21,6 +21,8 @@ public sealed class IppBackendInteropTests
     [InlineData("APPROX-FAST", DspBackend.ApproxFast)]
     [InlineData("vdsp-fast", DspBackend.VdspFast)]
     [InlineData("VDSP-FAST", DspBackend.VdspFast)]
+    [InlineData("armpl-fast", DspBackend.ArmPlFast)]
+    [InlineData("ARMPL-FAST", DspBackend.ArmPlFast)]
     public void DspBackendParserRecognizesSupportedValues(
         string value,
         DspBackend expected)
@@ -35,6 +37,7 @@ public sealed class IppBackendInteropTests
             DspBackend.CudaFast => "cuda-fast",
             DspBackend.ApproxFast => "approx-fast",
             DspBackend.VdspFast => "vdsp-fast",
+            DspBackend.ArmPlFast => "armpl-fast",
             _ => throw new ArgumentOutOfRangeException(nameof(expected))
         };
         Assert.Equal(expectedValue, DspBackendParser.ToCommandLineValue(expected));

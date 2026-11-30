@@ -230,7 +230,7 @@ IPP-to-managed CPU order. Standard 40 MSPS VHS preview also applies a fixed anti
 decodes its internal RF stream at 20 MSPS. Native 20 MSPS VHS input stays at
 20 MSPS. In other words, supported VHS preview routes force the same behavior as
 the full-decode `--decode-at-20msps` switch. Full VHS decode can opt into that
-switch with `ipp-fast`, `vdsp-fast`, `cuda-fast`, or `approx-fast`; Exact, S-VHS, other tape formats, and
+switch with `ipp-fast`, `vdsp-fast`, `armpl-fast`, `cuda-fast`, or `approx-fast`; Exact, S-VHS, other tape formats, and
 LaserDisc retain their existing sample-rate behavior. Startup reports the selected video pipeline, IPP-FAST initialization,
 active decoder thread count, and separate in-place window-ID and real-time-FPS
 lines. A matching
@@ -313,17 +313,24 @@ The strict compatibility oracle is Python v0.4.0 commit `g4315520` with
 multithreaded Python runs are used for speed measurements only.
 
 On native macOS ARM64, VHS file decode and CPU file preview prefer `vdsp-fast`
-when Accelerate is available. On x64, VHS and LaserDisc file decode and
+when Accelerate is available. Native Linux and Windows ARM64 prefer `armpl-fast`
+when the Arm Performance Libraries runtime is available. On x64, VHS and LaserDisc file decode and
 quadrature VHS/8mm HiFi prefer `ipp-fast` when IPP is available. These automatic
 selections fall back to `exact`. CVBS, Betamax HiFi, and Hilbert HiFi default to
 `exact`.
-An explicit request for `ipp-fast` or `vdsp-fast` requires its native runtime. The `current` VHS profile
+An explicit request for `ipp-fast`, `vdsp-fast`, or `armpl-fast` requires its native runtime.
+Install the serial LP64 [Arm Performance Libraries](https://learn.arm.com/install-guides/armpl/)
+for ArmPL acceleration. Set `ARMPL_DIR` to its installation root, or
+`VHSDECODE_ARMPL_LIBRARY` to the absolute path of `libarmpl_lp64.so` on Linux or
+`armpl_lp64.dll` on Windows for a custom installation.
+The `current` VHS profile
 accepts `--skip_vbi_dod` to start dropout detection at the first active field line.
 
 | Value | Meaning |
 | --- | --- |
 | `exact` | Managed path for compatibility-sensitive decoding. |
 | `vdsp-fast` | Native macOS ARM64 VHS RF decode using Accelerate for double-precision real FFTs. |
+| `armpl-fast` | Native Linux and Windows ARM64 VHS RF decode using ArmPL for double-precision real FFTs. |
 | `ipp-fast` | Experimental Windows x64 and Linux x64/glibc VHS and LaserDisc real-RF paths using Intel IPP. It can change floating-point bits. |
 | `cuda-fast` | Experimental Windows x64 NVIDIA CUDA 13 backend. PAL/NTSC VHS uses a full-signal GPU path under `v0.4.0` and CUDA FP64 RF transforms with managed field processing under `current`. Standard NTSC LaserDisc uses CUDA for EFM digital audio and eligible post-FM video filtering. |
 | `approx-fast` | Experimental VHS-only FP32 path with selectable TBC resampler and precision contract. The default `balanced` precision keeps the existing v1/v2 behavior; explicit `aggressive` selects the faster, deliberately lossy field-FP32/burst-IQ-prefix/chroma-FFT v6 contract. Nonzero RF high boost is not supported. |
