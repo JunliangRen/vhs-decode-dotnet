@@ -41,7 +41,12 @@
     <None Include="..\..\artifacts\native\Release\win-x64\THIRD-PARTY-NOTICES-CUDA-FAST.md" Condition="Exists('..\..\artifacts\native\Release\win-x64\THIRD-PARTY-NOTICES-CUDA-FAST.md')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="THIRD-PARTY-NOTICES-CUDA-FAST.md" TargetPath="THIRD-PARTY-NOTICES-CUDA-FAST.md" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Linux')))">
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-arm64' Or ('$(RuntimeIdentifier)' == '' And '$(NETCoreSdkRuntimeIdentifier)' == 'linux-arm64')">
+    <None Include="..\..\artifacts\native\Release\linux-arm64\libsndfile.so" Condition="Exists('..\..\artifacts\native\Release\linux-arm64\libsndfile.so')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libsndfile.so" TargetPath="libsndfile.so" />
+    <None Include="..\..\artifacts\native\Release\linux-arm64\libsoxr.so" Condition="Exists('..\..\artifacts\native\Release\linux-arm64\libsoxr.so')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libsoxr.so" TargetPath="libsoxr.so" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or ('$(RuntimeIdentifier)' == '' And '$(NETCoreSdkRuntimeIdentifier)' == 'linux-x64')">
     <None Include="..\..\artifacts\native\Release\linux-x64\libsndfile.so" Condition="Exists('..\..\artifacts\native\Release\linux-x64\libsndfile.so')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libsndfile.so" TargetPath="libsndfile.so" />
     <None Include="..\..\artifacts\native\Release\linux-x64\libsoxr.so" Condition="Exists('..\..\artifacts\native\Release\linux-x64\libsoxr.so')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libsoxr.so" TargetPath="libsoxr.so" />
     <None Include="..\..\artifacts\native\Release\linux-x64\libvhsdecode_ipp.so" Condition="Exists('..\..\artifacts\native\Release\linux-x64\libvhsdecode_ipp.so')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libvhsdecode_ipp.so" TargetPath="libvhsdecode_ipp.so" />

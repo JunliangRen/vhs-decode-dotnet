@@ -79,20 +79,24 @@ def parse_dynamic_section(text):
     return sorted(set(needed)), paths
 
 
-def assert_elf_x64(header):
+ELF_MACHINES = {"linux-x64": (62, "x86-64"), "linux-arm64": (183, "AArch64")}
+
+
+def assert_elf(header, rid):
     if len(header) < 64 or header[:4] != b"\x7fELF":
         raise ValueError("Not a complete ELF header")
     if header[4:7] != b"\x02\x01\x01":
         raise ValueError("Expected ELF64 little-endian version 1")
-    if struct.unpack_from("<H", header, 18)[0] != 62:
-        raise ValueError("Expected x86-64 ELF machine")
+    machine, label = ELF_MACHINES[rid]
+    if struct.unpack_from("<H", header, 18)[0] != machine:
+        raise ValueError(f"Expected {label} ELF machine")
     if struct.unpack_from("<H", header, 16)[0] not in (2, 3):
         raise ValueError("Expected executable/shared ELF object")
 
 
-def audit_elf(path, limits):
+def audit_elf(path, limits, rid="linux-x64"):
     with path.open("rb") as stream:
-        assert_elf_x64(stream.read(64))
+        assert_elf(stream.read(64), rid)
     dynamic = run_tool("readelf", "--wide", "--dynamic", str(path))
     needed, paths = parse_dynamic_section(dynamic)
     requirements = parse_version_requirements(run_tool("readelf", "--wide", "--version-info", str(path)))
@@ -166,7 +170,7 @@ def probe_ipp(path, contract):
     }
 
 
-def audit_package(root, limits, contract):
+def audit_package(root, limits, contract, rid="linux-x64"):
     files = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -178,21 +182,30 @@ def audit_package(root, limits, contract):
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
                 raise ValueError(f"ELF file escapes or aliases the package: {relative}")
             try:
-                files[relative] = audit_elf(path, limits)
+                files[relative] = audit_elf(path, limits, rid)
             except ValueError as error:
                 raise ValueError(f"{relative}: {error}") from error
     if not files:
         raise ValueError("Package contains no ELF files")
-    for name in ("decode", "libcoreclr.so", "libe_sqlite3.so", "libsndfile.so", "libsoxr.so", "libvhsdecode_ipp.so"):
+    required = ["decode", "libcoreclr.so", "libe_sqlite3.so", "libsndfile.so", "libsoxr.so"]
+    if rid == "linux-x64":
+        required.append("libvhsdecode_ipp.so")
+    elif any(Path(name).name.startswith(("libvhsdecode_ipp", "libarmpl")) for name in files):
+        raise ValueError("ARM64 package contains an unexpected native DSP library")
+    for name in required:
         if name not in files:
             raise ValueError(f"Package is missing required ELF: {name}")
-    return {"limits": limits, "elf_files": files, "ipp": probe_ipp(root / "libvhsdecode_ipp.so", contract)}
+    report = {"limits": limits, "elf_files": files}
+    if rid == "linux-x64":
+        report["ipp"] = probe_ipp(root / "libvhsdecode_ipp.so", contract)
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("ipp", "package"))
     parser.add_argument("path", type=Path)
+    parser.add_argument("--rid", choices=ELF_MACHINES, default="linux-x64")
     parser.add_argument("--max-glibc", default=DEFAULT_LIMITS["GLIBC"])
     parser.add_argument("--contract", type=Path, default=Path(__file__).resolve().parents[1] / "src/VHSDecode.Ipp.Native/include/vhsdecode_ipp.h")
     parser.add_argument("--output", type=Path)
@@ -200,13 +213,17 @@ def main():
     limits = dict(DEFAULT_LIMITS, GLIBC=options.max_glibc)
     try:
         if options.mode == "ipp":
+            if options.rid != "linux-x64":
+                raise ValueError("IPP audit requires linux-x64")
             result = {"limits": limits, "elf": audit_elf(options.path, limits), "ipp": probe_ipp(options.path, options.contract)}
         else:
-            result = audit_package(options.path, limits, options.contract)
+            result = audit_package(options.path, limits, options.contract, options.rid)
         text = json.dumps(result, indent=2, sort_keys=True) + "\n"
         if options.output:
             options.output.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
-            print(f"Verified {options.path}: IPP {result['ipp']['version']}, ABI {result['ipp']['abi']}; audit: {options.output}")
+            ipp = result.get("ipp")
+            details = f"IPP {ipp['version']}, ABI {ipp['abi']}" if ipp else options.rid
+            print(f"Verified {options.path}: {details}; audit: {options.output}")
         else:
             print(text, end="")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

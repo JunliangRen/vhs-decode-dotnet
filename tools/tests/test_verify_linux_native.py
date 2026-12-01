@@ -51,7 +51,7 @@ class LinuxNativeAuditTests(unittest.TestCase):
             (root / "nested").mkdir()
             nested = root / "nested/newer.so"
             nested.write_bytes(b"\x7fELF")
-            def audit(path, limits):
+            def audit(path, limits, rid):
                 if path == nested:
                     raise ValueError("Requires GLIBC_2.35")
                 return {}
@@ -123,7 +123,15 @@ Version needs section '.gnu.version_r' contains 3 entries:
                 header = bytearray(64)
                 header[:7] = b"\x7fELF\x02\x01\x01"
                 struct.pack_into("<HH", header, 16, kind, 62)
-                native.assert_elf_x64(header)
+                native.assert_elf(header, "linux-x64")
+
+    def test_arm64_elf_architecture_is_distinct(self):
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HH", header, 16, 3, 183)
+        native.assert_elf(header, "linux-arm64")
+        with self.assertRaisesRegex(ValueError, "x86-64"):
+            native.assert_elf(header, "linux-x64")
 
     def test_truncated_wrong_architecture_and_wrong_kind_are_rejected(self):
         good = bytearray(64)
@@ -136,7 +144,7 @@ Version needs section '.gnu.version_r' contains 3 entries:
             cases.append(changed)
         for header in cases:
             with self.subTest(header=bytes(header[:20])), self.assertRaises(ValueError):
-                native.assert_elf_x64(header)
+                native.assert_elf(header, "linux-x64")
 
     def test_export_contract_is_complete(self):
         contract = Path(__file__).resolve().parents[2] / "src/VHSDecode.Ipp.Native/include/vhsdecode_ipp.h"

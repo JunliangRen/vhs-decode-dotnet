@@ -1,0 +1,124 @@
+name: Linux ARM64 release
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['src/**', 'tools/**', 'docs/LINUX_ARM64.md', 'global.json', 'Directory.*', '.github/workflows/linux-arm64-release.yml']
+  pull_request:
+    branches: [main]
+    paths: ['src/**', 'tools/**', 'docs/LINUX_ARM64.md', 'global.json', 'Directory.*', '.github/workflows/linux-arm64-release.yml']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  package:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ca-certificates cmake ninja-build pkg-config python3 xz-utils binutils ffmpeg
+      - name: Build and verify the Linux ARM64 archive
+        shell: pwsh
+        run: ./tools/build-linux-release.ps1 -RuntimeIdentifier linux-arm64
+      - name: Test Linux verification tooling
+        run: python3 -B -m unittest discover -s tools/tests -v
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-arm64-test-results
+          path: artifacts/test-results/linux-arm64/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vhs-decode-dotnet-linux-arm64
+          path: artifacts/release/vhs-decode-dotnet-linux-arm64.tar.gz*
+          if-no-files-found: error
+          retention-days: 30
+
+  clean-distribution:
+    name: Verify ARM64 archive on ${{ matrix.image }}
+    needs: package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04
+            icu: libicu70
+          - image: debian:12
+            icu: libicu72
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: vhs-decode-dotnet-linux-arm64
+          path: archive
+      - name: Check the archive and verify Exact in a clean distribution
+        env:
+          IMAGE: ${{ matrix.image }}
+          ICU: ${{ matrix.icu }}
+        run: |
+          (cd archive && sha256sum -c vhs-decode-dotnet-linux-arm64.tar.gz.sha256)
+          mkdir results
+          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/results:/results" -e ICU "$IMAGE" bash -euc '
+            apt-get update
+            apt-get install -y python3 binutils ffmpeg "$ICU" libssl3 libstdc++6 libgssapi-krb5-2 zlib1g
+            cd /tmp
+            tar -xzf /repo/archive/vhs-decode-dotnet-linux-arm64.tar.gz
+            package=/tmp/vhs-decode-dotnet-linux-arm64
+            python3 -B /repo/tools/verify-linux-native.py package "$package" --rid linux-arm64 --output /results/elf.json
+            python3 -B /repo/tools/verify-linux-arm64-release.py "$package" /tmp/rf
+            cp /tmp/rf/report.json /results/decode.json
+            python3 -B /repo/tools/verify-preview-pal-rf.py "$package/decode" /tmp/rf/pal-vhs.s16 /results/preview --expected-backend exact
+          '
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-arm64-clean-${{ matrix.icu }}
+          path: results/
+
+  armpl:
+    name: Verify the same archive with external ArmPL
+    needs: package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: vhs-decode-dotnet-linux-arm64
+          path: archive
+      - name: Install external ArmPL and preview dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          curl --fail --location --retry 3 --max-time 180 --output "$RUNNER_TEMP/armpl.tar" \
+            https://developer.arm.com/-/cdn-downloads/permalink/Arm-Performance-Libraries/Version_26.07/arm-performance-libraries_26.07_deb_gcc.tar
+          tar -xf "$RUNNER_TEMP/armpl.tar" -C "$RUNNER_TEMP"
+          sudo "$RUNNER_TEMP/arm-performance-libraries_26.07_deb/arm-performance-libraries_26.07_deb.sh" --accept
+      - name: Verify ArmPL file decode and seekable preview from the extracted release
+        run: |
+          (cd archive && sha256sum -c vhs-decode-dotnet-linux-arm64.tar.gz.sha256)
+          tar -xzf archive/vhs-decode-dotnet-linux-arm64.tar.gz
+          package="$PWD/vhs-decode-dotnet-linux-arm64"
+          python3 -B tools/verify-linux-arm64-release.py "$package" rf-results --expected-backend armpl-fast
+          python3 -B tools/verify-preview-pal-rf.py "$package/decode" rf-results/pal-vhs.s16 preview-results --expected-backend armpl-fast
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-arm64-armpl-evidence
+          path: |
+            rf-results/report.json
+            preview-results/
