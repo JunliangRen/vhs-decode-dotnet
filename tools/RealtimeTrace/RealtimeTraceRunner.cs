@@ -10,6 +10,9 @@ internal sealed class RealtimeTraceRunner
 
     internal TraceCaseResult Run(TraceCase item, string input)
     {
+        if (item.MinimumFields < 0 || item.MinimumAudioFrames < 0 || item.MinimumFinishAudioFrames < 0)
+            throw new InvalidDataException($"{item.Name}: case minimum output counts must be nonnegative.");
+
         RealtimePreviewOptions options = item.GetOptions();
         using FileStream file = File.OpenRead(input);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(item.FileSampleStride);
