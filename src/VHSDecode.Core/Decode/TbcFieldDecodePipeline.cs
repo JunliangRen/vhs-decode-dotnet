@@ -10,109 +10,6 @@ using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
 
-public sealed record TbcDecodedField(
-    long StartSample,
-    ushort[] Samples,
-    LineLocationResult LineLocations,
-    SyncTiming Timing,
-    double SyncThresholdHz,
-    double MeanLineLength,
-    int RawPulseCount,
-    int ClassifiedPulseCount,
-    bool? DetectedFirstField = null,
-    int DetectedFirstFieldConfidence = 0,
-    TbcDropoutMap? Dropouts = null,
-    TbcOutputPayload? OutputPayload = null,
-    short[]? Efm = null,
-    short[]? AudioPcm = null,
-    short[]? RfTbc = null,
-    int EfmTValueCount = 0,
-    int AudioSampleCount = 0,
-    double? DiskLocation = null,
-    double? MedianBurstIre = null,
-    int? FieldPhaseId = null,
-    IReadOnlyDictionary<string, double>? VitsMetrics = null,
-    int[]? VbiData = null,
-    double[]? ChromaBurstSamples = null,
-    ushort[]? ChromaSamples = null,
-    int? BurstStartLine = null,
-    double[]? RawInputSamples = null,
-    double[]? PreTbcVideoSamples = null,
-    double? NextFieldOffsetSamples = null,
-    double? NominalFieldLengthSamples = null,
-    int SyncConfidence = 100,
-    VideoOutputConverter? OutputConverter = null,
-    double? BlackToWhiteRfRatio = null,
-    bool LaserDiscAgcAdjusted = false)
-{
-    internal TbcDeferredRenderSource? DeferredRenderSource { get; init; }
-    internal float[]? CvbsBlanking { get; init; }
-
-    private TbcDecodedField(TbcDecodedField original)
-        : base()
-    {
-        if (TbcDecodedFieldOutputBufferRegistry.WasPooled(original))
-        {
-            throw new InvalidOperationException("A field with pooled output buffers cannot be copied.");
-        }
-
-        StartSample = original.StartSample;
-        Samples = original.Samples;
-        LineLocations = original.LineLocations;
-        Timing = original.Timing;
-        SyncThresholdHz = original.SyncThresholdHz;
-        MeanLineLength = original.MeanLineLength;
-        RawPulseCount = original.RawPulseCount;
-        ClassifiedPulseCount = original.ClassifiedPulseCount;
-        DetectedFirstField = original.DetectedFirstField;
-        DetectedFirstFieldConfidence = original.DetectedFirstFieldConfidence;
-        Dropouts = original.Dropouts;
-        OutputPayload = original.OutputPayload;
-        Efm = original.Efm;
-        AudioPcm = original.AudioPcm;
-        RfTbc = original.RfTbc;
-        EfmTValueCount = original.EfmTValueCount;
-        AudioSampleCount = original.AudioSampleCount;
-        DiskLocation = original.DiskLocation;
-        MedianBurstIre = original.MedianBurstIre;
-        FieldPhaseId = original.FieldPhaseId;
-        VitsMetrics = original.VitsMetrics;
-        VbiData = original.VbiData;
-        ChromaBurstSamples = original.ChromaBurstSamples;
-        ChromaSamples = original.ChromaSamples;
-        BurstStartLine = original.BurstStartLine;
-        RawInputSamples = original.RawInputSamples;
-        PreTbcVideoSamples = original.PreTbcVideoSamples;
-        NextFieldOffsetSamples = original.NextFieldOffsetSamples;
-        NominalFieldLengthSamples = original.NominalFieldLengthSamples;
-        SyncConfidence = original.SyncConfidence;
-        OutputConverter = original.OutputConverter;
-        BlackToWhiteRfRatio = original.BlackToWhiteRfRatio;
-        LaserDiscAgcAdjusted = original.LaserDiscAgcAdjusted;
-        DeferredRenderSource = original.DeferredRenderSource;
-        CvbsBlanking = original.CvbsBlanking;
-    }
-
-    internal TbcFieldOutputBufferPool.TbcFieldOutputBufferLease? OutputBufferLease
-        => TbcDecodedFieldOutputBufferRegistry.Get(this);
-
-    internal void AttachOutputBuffers(
-        TbcFieldOutputBufferPool.TbcFieldOutputBufferLease outputBufferLease)
-        => TbcDecodedFieldOutputBufferRegistry.Attach(this, outputBufferLease);
-
-    internal void RetainOutputBuffers()
-        => TbcDecodedFieldOutputBufferRegistry.Retain(this);
-
-    internal void ReleaseOutputBuffers()
-        => TbcDecodedFieldOutputBufferRegistry.Release(this);
-}
-
-internal sealed record TbcDeferredRenderSource(
-    double[] VideoHz,
-    double[] LineLocations,
-    int FirstLine,
-    int FieldNumber);
-
 public sealed record LaserDiscVitsLevelSlice(
     int Line,
     double StartUsec,
@@ -129,8 +26,6 @@ public sealed record LaserDiscRfMetricOptions(
     LaserDiscVitsLevelSlice BlackSlice,
     int VideoWhiteDelaySamples,
     int VideoSyncDelaySamples);
-
-public sealed record LaserDiscPilotRefineOptions(double PilotMHz);
 
 public sealed record LaserDiscNtscBurstRefineOptions(double FscMHz);
 
@@ -212,7 +107,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     private readonly LaserDiscRfTbcOptions? _rfTbcOptions;
     private readonly LaserDiscAgcOptions? _laserDiscAgcOptions;
     private readonly LaserDiscRfMetricOptions? _laserDiscRfMetricOptions;
-    private readonly LaserDiscPilotRefineOptions? _laserDiscPilotRefineOptions;
+    private readonly LaserDiscPalPilotRefiner? _laserDiscPalPilotRefiner;
+    internal double? LaserDiscPalPilotFrequencyMHz => _laserDiscPalPilotRefiner?.PilotMHz;
     private readonly LaserDiscNtscBurstRefineOptions? _laserDiscNtscBurstRefineOptions;
     private readonly HSyncRefineOptions _hSyncRefineOptions;
     private readonly SyncDetectionOptions _syncDetectionOptions;
@@ -384,7 +280,10 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         _rfTbcOptions = rfTbcOptions;
         _laserDiscAgcOptions = laserDiscAgcOptions;
         _laserDiscRfMetricOptions = laserDiscRfMetricOptions;
-        _laserDiscPilotRefineOptions = laserDiscPilotRefineOptions;
+        _laserDiscPalPilotRefiner = laserDiscPilotRefineOptions is null
+            ? null
+            : new LaserDiscPalPilotRefiner(syncAnalyzer.SampleRateMHz, syncAnalyzer.NominalLineLength,
+                laserDiscPilotRefineOptions.PilotMHz);
         _hSyncRefineOptions = hSyncRefineOptions ?? HSyncRefineOptions.Disabled;
         _syncDetectionOptions = syncDetectionOptions ?? SyncDetectionOptions.Disabled;
         SyncRecovery = new TbcFieldSyncRecovery(syncAnalyzer, decodeType, system, renderer.FrameSpec.OutputLineCount,
@@ -1448,10 +1347,13 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         }
 
         LineLocationResult laserDiscHSyncLineLocations = lineLocations;
-        lineLocations = RefineLaserDiscPalLineLocationsFromPilot(
-            span,
-            lineLocations,
-            parity.IsFirstField);
+        if (_laserDiscPalPilotRefiner is { } pilotRefiner
+            && FormatCatalog.ParentSystem(_system) == "PAL"
+            && span.VideoPilot is { Length: > 0 } pilot
+            && pilot.Length == span.Video.Length)
+        {
+            lineLocations = pilotRefiner.Refine(pilot, lineLocations);
+        }
         if (_decodeVbiData && FormatCatalog.ParentSystem(_system) == "PAL")
         {
             lineLocations = LaserDiscLineLocationRepair.FixBadLines(
@@ -3864,219 +3766,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         return FormatCatalog.ParentSystem(_system) == "PAL"
             ? isFirstField ? 2 : 3
             : 0;
-    }
-
-    private LineLocationResult RefineLaserDiscPalLineLocationsFromPilot(
-        RfDecodedSpan span,
-        LineLocationResult lineLocations,
-        bool? isFirstField)
-    {
-        if (_laserDiscPilotRefineOptions is null
-            || FormatCatalog.ParentSystem(_system) != "PAL"
-            || span.VideoPilot is not { Length: > 0 } pilot
-            || pilot.Length != span.Video.Length)
-        {
-            return lineLocations;
-        }
-
-        double[] firstPass = RefineLaserDiscPalLineLocationsFromPilotPass(
-            pilot,
-            lineLocations.Locations);
-        double[] secondPass = RefineLaserDiscPalLineLocationsFromPilotPass(
-            pilot,
-            firstPass);
-        return lineLocations with { Locations = secondPass };
-    }
-
-    private double[] RefineLaserDiscPalLineLocationsFromPilotPass(
-        ReadOnlySpan<double> pilot,
-        IReadOnlyList<double> lineLocations)
-    {
-        double[] output = lineLocations.ToArray();
-        int lineCount = Math.Min(323, lineLocations.Count);
-        if (lineCount <= 1 || _laserDiscPilotRefineOptions!.PilotMHz <= 0.0)
-        {
-            return output;
-        }
-
-        var zeroCrossingPhases = new double[lineCount];
-        var pilotHalfPeriods = new double[lineCount];
-        for (int line = 0; line < lineCount; line++)
-        {
-            pilotHalfPeriods[line] = LaserDiscPilotHalfPeriodSamples(lineLocations, line);
-            zeroCrossingPhases[line] = TryMeasureLaserDiscPilotPhase(
-                pilot,
-                lineLocations,
-                line,
-                pilotHalfPeriods[line],
-                out double phase)
-                ? phase
-                : line > 0 ? zeroCrossingPhases[line - 1] : 0.0;
-        }
-
-        double averagePhase = CircularAverageUnitPhase(zeroCrossingPhases);
-        for (int line = 0; line < lineCount; line++)
-        {
-            if (double.IsFinite(output[line]))
-            {
-                output[line] += PhaseDistance(zeroCrossingPhases[line], averagePhase) * pilotHalfPeriods[line];
-            }
-        }
-
-        return output;
-    }
-
-    private bool TryMeasureLaserDiscPilotPhase(
-        ReadOnlySpan<double> pilot,
-        IReadOnlyList<double> lineLocations,
-        int line,
-        double pilotHalfPeriodSamples,
-        out double phase)
-    {
-        phase = 0.0;
-        if (pilotHalfPeriodSamples <= 0.0
-            || !TryGetLaserDiscPilotSlice(
-                pilot,
-                lineLocations,
-                line,
-                out int start,
-                out int length,
-                out double lineOffset))
-        {
-            return false;
-        }
-
-        ReadOnlySpan<double> pilotSlice = pilot.Slice(start, length);
-        int peak = MaxAbsIndex(pilotSlice);
-        if (peak < 0 || peak >= pilotSlice.Length - 1)
-        {
-            return false;
-        }
-
-        double? zeroCrossing = PulseDetection.CalculateZeroCrossing(
-            pilotSlice,
-            peak,
-            target: 0.0,
-            count: Math.Min(16, pilotSlice.Length - peak - 1));
-        if (!zeroCrossing.HasValue)
-        {
-            return false;
-        }
-
-        phase = (zeroCrossing.Value - lineOffset) / pilotHalfPeriodSamples;
-        return double.IsFinite(phase);
-    }
-
-    private bool TryGetLaserDiscPilotSlice(
-        ReadOnlySpan<double> source,
-        IReadOnlyList<double> lineLocations,
-        int line,
-        out int start,
-        out int length,
-        out double lineOffset)
-    {
-        start = 0;
-        length = 0;
-        lineOffset = 0.0;
-        if (line < 0 || line >= lineLocations.Count)
-        {
-            return false;
-        }
-
-        double lineStart = lineLocations[line];
-        if (!double.IsFinite(lineStart))
-        {
-            return false;
-        }
-
-        (start, length, lineOffset) = LaserDiscPilotSliceBounds(
-            lineStart,
-            _syncAnalyzer.SampleRateMHz,
-            source.Length);
-        return length > 1;
-    }
-
-    internal static (int Start, int Length, double LineOffset) LaserDiscPilotSliceBounds(
-        double lineStart,
-        double sampleRateMHz,
-        int sourceLength)
-    {
-        int start = Math.Clamp((int)Math.Floor(lineStart), 0, sourceLength);
-        int end = Math.Clamp(
-            (int)Math.Floor(lineStart + (6.0 * sampleRateMHz) + 1.0),
-            start,
-            sourceLength);
-        return (start, end - start, lineStart - start);
-    }
-
-    private double LaserDiscPilotHalfPeriodSamples(IReadOnlyList<double> lineLocations, int line)
-    {
-        double lineSamplesPerUsec = line > 1
-            ? LaserDiscLineSamplesPerUsecFromPrevious(lineLocations, line)
-            : _syncAnalyzer.SampleRateMHz;
-        return (lineSamplesPerUsec / _laserDiscPilotRefineOptions!.PilotMHz) / 2.0;
-    }
-
-    private double LaserDiscLineSamplesPerUsecFromPrevious(IReadOnlyList<double> lineLocations, int line)
-    {
-        double lineLength = line < lineLocations.Count
-            ? lineLocations[line] - lineLocations[line - 1]
-            : _syncAnalyzer.NominalLineLength;
-        if (!double.IsFinite(lineLength) || lineLength <= 0.0 || _syncAnalyzer.NominalLineLength <= 0.0)
-        {
-            return _syncAnalyzer.SampleRateMHz;
-        }
-
-        return _syncAnalyzer.SampleRateMHz / (lineLength / _syncAnalyzer.NominalLineLength);
-    }
-
-    private static int MaxAbsIndex(ReadOnlySpan<double> values)
-    {
-        int index = -1;
-        double best = double.NegativeInfinity;
-        for (int i = 0; i < values.Length; i++)
-        {
-            double value = Math.Abs(values[i]);
-            if (value > best)
-            {
-                best = value;
-                index = i;
-            }
-        }
-
-        return index;
-    }
-
-    internal static double CircularAverageUnitPhase(ReadOnlySpan<double> phases)
-    {
-        Span<Complex> angles = phases.Length <= 512
-            ? stackalloc Complex[phases.Length]
-            : new Complex[phases.Length];
-        for (int i = 0; i < phases.Length; i++)
-        {
-            double fraction = phases[i] - Math.Truncate(phases[i]);
-            double angle = (fraction * Math.PI) * 2.0;
-            angles[i] = new Complex(Math.Cos(angle), Math.Sin(angle));
-        }
-
-        Complex mean = NumpyReduction.MeanComplex128(angles);
-        double average = Math.Atan2(mean.Imaginary, mean.Real) / Math.Tau;
-        return average < 0.0 ? average + 1.0 : average;
-    }
-
-    private static double PhaseDistance(double phase, double center)
-    {
-        double distance = (phase - Math.Floor(phase)) - center;
-        if (distance < -0.5)
-        {
-            distance += 1.0;
-        }
-        else if (distance > 0.5)
-        {
-            distance -= 1.0;
-        }
-
-        return distance;
     }
 
     private int? DetermineLaserDiscPalFieldPhase(
