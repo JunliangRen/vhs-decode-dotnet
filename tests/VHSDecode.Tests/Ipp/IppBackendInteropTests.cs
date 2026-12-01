@@ -131,9 +131,16 @@ public sealed class IppBackendInteropTests
         IppBackendUnavailableException exception = Assert.Throws<IppBackendUnavailableException>(
             () => IppRuntime.ProbeRequiredForLibraryName(MissingLibrary));
 
-        Assert.Equal(IppBackendFailureKind.NativeLibraryNotFound, exception.FailureKind);
         Assert.Contains("ipp-fast", exception.Message, StringComparison.Ordinal);
-        Assert.Contains(MissingLibrary, exception.Message, StringComparison.Ordinal);
+        if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+        {
+            Assert.Equal(IppBackendFailureKind.NativeLibraryNotFound, exception.FailureKind);
+            Assert.Contains(MissingLibrary, exception.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(IppBackendFailureKind.UnsupportedProcessArchitecture, exception.FailureKind);
+        }
     }
 
     [Theory(DisplayName = "IPP real FFT rejects invalid lengths before probing the optional runtime")]

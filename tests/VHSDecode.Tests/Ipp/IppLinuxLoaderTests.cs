@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.Ipp;
 using Xunit;
@@ -30,7 +31,7 @@ public sealed class IppLinuxLoaderTests
     [InlineData("init_rejected", IppBackendFailureKind.RuntimeRejected, "initialization failed")]
     public void LoaderReportsSpecificFailure(string fixture, IppBackendFailureKind kind, string diagnostic)
     {
-        RequireLinux();
+        RequireLinuxX64();
         IppBackendUnavailableException error = Assert.Throws<IppBackendUnavailableException>(
             () => IppRuntime.ProbeRequiredForLibraryName(FixturePath(fixture)));
         Assert.Equal(kind, error.FailureKind);
@@ -42,7 +43,7 @@ public sealed class IppLinuxLoaderTests
     [InlineData("warning")]
     public void LoaderAcceptsValidRuntimeAndWarnings(string fixture)
     {
-        RequireLinux();
+        RequireLinuxX64();
         IppRuntimeInfo info = IppRuntime.ProbeRequiredForLibraryName(FixturePath(fixture));
         Assert.Equal("loader-fixture", info.IppName);
         Assert.Equal(0x0001_0004U, info.AbiVersion);
@@ -55,7 +56,7 @@ public sealed class IppLinuxLoaderTests
     [Fact(DisplayName = "An invalid Linux ELF IPP library produces a controlled loader failure")]
     public void InvalidLibraryFailsWithoutNativeCrash()
     {
-        RequireLinux();
+        RequireLinuxX64();
         string path = Path.Combine(Path.GetTempPath(), $"vhsdecode-invalid-ipp-{Guid.NewGuid():N}.so");
         try
         {
@@ -70,12 +71,10 @@ public sealed class IppLinuxLoaderTests
         }
     }
 
-    private static void RequireLinux()
+    private static void RequireLinuxX64()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            Assert.Skip("ELF loader fixtures execute on Linux.");
-        }
+        Assert.SkipUnless(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64,
+            "The IPP ELF loader fixtures require Linux x64.");
     }
 
     private static string FixturePath(string name)

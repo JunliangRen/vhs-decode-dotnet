@@ -224,9 +224,14 @@ public sealed class PreviewServerTests
         Assert.Contains("no CPU preview fallback", exception.Message, StringComparison.Ordinal);
     }
 
+    private static void RequireAutomaticCudaProbe()
+        => Assert.SkipWhen(VdspVhsRealFftPlan.IsSupported || ArmPlVhsRealFftPlan.IsSupported,
+            "Native ARM64 preview uses the CPU backend selection path.");
+
     [Fact(DisplayName = "Default VHS preview preflights CUDA before full initialization")]
     public async Task DefaultPreviewPreflightsCudaBeforeInitialization()
     {
+        RequireAutomaticCudaProbe();
         ParsedCommand command = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--pal", "capture.ldf"]);
@@ -268,6 +273,7 @@ public sealed class PreviewServerTests
     [Fact(DisplayName = "Default VHS preview falls back to IPP after lightweight CUDA rejection")]
     public async Task DefaultPreviewFallsBackToIppAfterPreflightRejection()
     {
+        RequireAutomaticCudaProbe();
         ParsedCommand command = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--ntsc", "capture.ldf"]);
@@ -295,6 +301,7 @@ public sealed class PreviewServerTests
     [Fact(DisplayName = "Default VHS preview falls back after CUDA full initialization failure")]
     public async Task DefaultPreviewFallsBackAfterCudaInitializationFailure()
     {
+        RequireAutomaticCudaProbe();
         ParsedCommand command = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--pal", "capture.ldf"]);
@@ -325,6 +332,7 @@ public sealed class PreviewServerTests
     [Fact(DisplayName = "Default VHS preview falls back to Exact when IPP is unavailable")]
     public async Task DefaultPreviewFallsBackToExactWhenIppIsUnavailable()
     {
+        RequireAutomaticCudaProbe();
         ParsedCommand command = new CommandLineParser().Parse(
             CliSpecs.Vhs,
             ["--preview-server", "--pal", "capture.ldf"]);
