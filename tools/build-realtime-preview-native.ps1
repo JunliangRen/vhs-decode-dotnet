@@ -56,11 +56,20 @@ $output = Join-Path $root "artifacts/native/Release/$rid"
 $null = New-Item -ItemType Directory -Path $output -Force
 $library = Join-Path $output $libraryName
 $compileOptions = @('-std=c11', '-O3', '-ffast-math', '-funroll-loops') + $compilerOptions
+$coreSources = @(
+    (Join-Path $source 'gui_rf_preview.c'),
+    (Join-Path $source 'gui_rf_preview_profiles.c'),
+    (Join-Path $source 'gui_rf_preview_sync.c'),
+    (Join-Path $source 'gui_rf_preview_render.c'),
+    (Join-Path $source 'gui_rf_preview_render_secam.c'),
+    (Join-Path $source 'gui_rf_preview_render_svhs.c'),
+    (Join-Path $source 'gui_ld_rf_demod.c'),
+    (Join-Path $source 'cvbs_frontend.c')
+)
 $sources = @(
     (Join-Path $source 'preview_worker.c'),
-    (Join-Path $source 'realtime_preview_session.c'),
-    (Join-Path $source 'gui_rf_preview.c'), (Join-Path $source 'gui_ld_rf_demod.c'),
-    (Join-Path $source 'cvbs_frontend.c'),
+    (Join-Path $source 'realtime_preview_session.c')
+) + $coreSources + @(
     (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_vhs_hifi.c'),
     (Join-Path $source 'gui_beta_hifi.c'), (Join-Path $source 'gui_ld_rf_analog.c'),
     (Join-Path $source 'gui_ld_efm_frontend.c'), (Join-Path $source 'gui_ld_rf_digital.c'),
@@ -113,4 +122,11 @@ if ($RunTests) {
     & $test @testArguments
     if ($LASTEXITCODE -ne 0) { throw "Realtime floating-point state test failed for $rid with status $LASTEXITCODE." }
     Write-Host "Realtime floating-point state test passed on $rid."
+
+    $coreTest = Join-Path $output ('gui_rf_preview_core_test' + [IO.Path]::GetExtension($testName))
+    & $compilerPath @compileOptions "-I$source" '-o' $coreTest (Join-Path $source 'tests/gui_rf_preview_core_test.c') @coreSources '-lm'
+    if ($LASTEXITCODE -ne 0) { throw "Realtime RF core test build failed for $rid." }
+    & $coreTest
+    if ($LASTEXITCODE -ne 0) { throw "Realtime RF core test failed for $rid with status $LASTEXITCODE." }
+    Write-Host "Realtime RF core test passed on $rid."
 }

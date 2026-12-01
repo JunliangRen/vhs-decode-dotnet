@@ -10,12 +10,14 @@ on:
       - 'src/VHSDecode.Preview/VHSDecode.Preview.csproj'
       - '.github/actions/build-realtime/**'
       - 'tools/RealtimePackageSmoke/**'
+      - 'tools/RealtimeTrace/**'
       - 'tools/build-realtime-preview-native.ps1'
       - 'tools/generate-realtime-pal-rf.py'
       - 'tools/verify-linux-release.py'
       - 'tools/linux-ipp-packages.json'
       - 'tools/sqlite_compatibility.py'
       - 'tests/VHSDecode.Tests/PreviewFrameTests.cs'
+      - 'tests/VHSDecode.Tests/RealtimePreview*Tests.cs'
       - '.github/workflows/realtime-package.yml'
       - 'global.json'
       - 'Directory.Build.props'
@@ -126,7 +128,8 @@ jobs:
           REALTIME_RID: ${{ matrix.rid }}
         run: |
           dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r $env:REALTIME_RID `
-            --filter-class VHSDecode.Tests.PreviewFrameTests --minimum-expected-tests 35 --timeout 10m `
+            --filter 'FullyQualifiedName~VHSDecode.Tests.PreviewFrameTests|FullyQualifiedName~VHSDecode.Tests.RealtimePreview' `
+            --minimum-expected-tests 70 --timeout 10m `
             --report-trx --results-directory "$PWD/realtime-results"
       - uses: actions/upload-artifact@v7
         if: always()
