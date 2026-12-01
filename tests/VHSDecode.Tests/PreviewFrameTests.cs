@@ -8,7 +8,7 @@ namespace VHSDecode.Tests;
 
 public sealed class PreviewFrameTests
 {
-    private static void RequireNativeRealtime()
+    internal static void RequireNativeRealtime()
     {
         bool available = RealtimePreviewSession.NativeLibraryFileName is string library
             && File.Exists(Path.Combine(AppContext.BaseDirectory, library));

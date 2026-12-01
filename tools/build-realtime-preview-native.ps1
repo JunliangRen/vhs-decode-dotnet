@@ -58,6 +58,7 @@ $library = Join-Path $output $libraryName
 $compileOptions = @('-std=c11', '-O3', '-ffast-math', '-funroll-loops') + $compilerOptions
 $sources = @(
     (Join-Path $source 'preview_worker.c'),
+    (Join-Path $source 'realtime_preview_session.c'),
     (Join-Path $source 'gui_rf_preview.c'), (Join-Path $source 'gui_ld_rf_demod.c'),
     (Join-Path $source 'cvbs_frontend.c'),
     (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_vhs_hifi.c'),

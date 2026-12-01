@@ -1,0 +1,150 @@
+{
+  "cases": [
+    {
+      "name": "pal-vhs-20msps",
+      "input": "../../.artifacts/realtime-trace/pal-vhs-40msps.s16",
+      "sourceFormat": "Vhs",
+      "standard": "Pal",
+      "inputSampleRateHz": 20000000,
+      "fileSampleStride": 2,
+      "region": "FullRaster",
+      "includeSignalScopes": true,
+      "decodeThreads": 4,
+      "minimumFields": 25,
+      "requireVideoLock": true,
+      "operations": [
+        {
+          "kind": "Process",
+          "samples": 6666666,
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Process",
+          "inputStart": 6666666,
+          "firstSourceSample": 6666666,
+          "samples": 4000000,
+          "chunks": [
+            1,
+            65535,
+            65537,
+            19997
+          ],
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Process",
+          "firstSourceSample": 80000001,
+          "samples": 5000000,
+          "chunks": [
+            1,
+            65535,
+            65537,
+            19997
+          ],
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Reset"
+        },
+        {
+          "kind": "Process",
+          "samples": 5000000,
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Finish"
+        },
+        {
+          "kind": "Finish"
+        },
+        {
+          "kind": "Process",
+          "firstSourceSample": 80000001,
+          "samples": 5000000,
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Finish"
+        }
+      ]
+    },
+    {
+      "name": "pal-vhs-40msps",
+      "input": "../../.artifacts/realtime-trace/pal-vhs-40msps.s16",
+      "sourceFormat": "Vhs",
+      "standard": "Pal",
+      "inputSampleRateHz": 40000000,
+      "fileSampleStride": 1,
+      "region": "FullRaster",
+      "includeSignalScopes": true,
+      "decodeThreads": 4,
+      "minimumFields": 25,
+      "requireVideoLock": true,
+      "operations": [
+        {
+          "kind": "Process",
+          "samples": 13333333,
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Process",
+          "inputStart": 13333333,
+          "firstSourceSample": 13333333,
+          "samples": 8000000,
+          "chunks": [
+            1,
+            65535,
+            65537,
+            19997
+          ],
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Process",
+          "firstSourceSample": 80000001,
+          "samples": 10000000,
+          "chunks": [
+            1,
+            65535,
+            65537,
+            19997
+          ],
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Reset"
+        },
+        {
+          "kind": "Process",
+          "samples": 10000000,
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Finish"
+        },
+        {
+          "kind": "Finish"
+        },
+        {
+          "kind": "Process",
+          "firstSourceSample": 80000001,
+          "samples": 10000000,
+          "wrapInput": true,
+          "minimumFields": 5
+        },
+        {
+          "kind": "Finish"
+        }
+      ]
+    }
+  ]
+}
