@@ -19,6 +19,11 @@ The Linux archive also includes the original license and third-party notices
 from its exact Intel packages under `licenses/intel-ipp/`, together with the
 package hashes, binary hash, linkage description, and ELF ABI audit.
 
+Intel macOS x64 uses `libvhsdecode_ipp.dylib` linked to the sequential static
+IPP 2021.9.1 archives published by Intel for macOS. The build pins the Intel
+package hashes in `tools/macos-native-packages.json`. The archive includes
+the original license files from both packages under `licenses/intel-ipp/`.
+
 ## pocketfft / DUCC FFT
 
 `VHSDecode.Core.Dsp.PocketFftReal`, `PocketFftReal32`,

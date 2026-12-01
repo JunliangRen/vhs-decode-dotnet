@@ -1,8 +1,15 @@
 #include "vhsdecode_ipp.h"
 
-#include <ipp/ippcore.h>
-#include <ipp/ipps.h>
-#include <ipp/ippvm.h>
+#if defined(VHSDECODE_IPP_MAC_LEGACY)
+#  include <ippcore.h>
+#  include <ipps.h>
+#  include <ippversion.h>
+#  include <ippvm.h>
+#else
+#  include <ipp/ippcore.h>
+#  include <ipp/ipps.h>
+#  include <ipp/ippvm.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -485,7 +492,11 @@ vhsdecode_ipp_get_runtime_info(vhsdecode_ipp_runtime_info_v1* info)
         if (version != nullptr) {
             result.ipp_major = version->major;
             result.ipp_minor = version->minor;
+#if defined(VHSDECODE_IPP_MAC_LEGACY)
+            result.ipp_update = IPP_VERSION_UPDATE;
+#else
             result.ipp_update = version->patch;
+#endif
             result.ipp_build = version->build;
             copy_string(result.ipp_name, version->Name);
             copy_string(result.ipp_version, version->Version);

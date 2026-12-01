@@ -5,7 +5,7 @@ using Xunit;
 
 namespace VHSDecode.Tests.Ipp;
 
-public sealed class IppLinuxLoaderTests
+public sealed class IppUnixLoaderTests
 {
     [Fact(DisplayName = "Required IPP test runs load and initialize the real native runtime")]
     public void RequiredRunsInitializeRealRuntime()
@@ -18,11 +18,19 @@ public sealed class IppLinuxLoaderTests
         IppRuntimeInfo info = IppRuntime.ProbeRequired();
         Assert.Equal(0x0001_0004U, info.AbiVersion);
         Assert.NotEmpty(info.IppVersion);
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.StartsWith("2021.9.1", info.IppVersion, StringComparison.Ordinal);
+            Assert.Equal(2021, info.IppMajor);
+            Assert.Equal(9, info.IppMinor);
+            Assert.Equal(1, info.IppUpdate);
+            Assert.True(info.SupportsAtan2);
+        }
         using var fft = new IppRealFft(8);
         Assert.Equal(5, fft.SpectrumLength);
     }
 
-    [Theory(DisplayName = "Linux ELF IPP loader distinguishes export, ABI, layout, and initialization failures")]
+    [Theory(DisplayName = "Unix IPP loader distinguishes export, ABI, layout, and initialization failures")]
     [InlineData("missing_export", IppBackendFailureKind.MissingExport, "vhsdecode_ipp_fft32_create")]
     [InlineData("wrong_abi", IppBackendFailureKind.AbiVersionMismatch, "0x00010005")]
     [InlineData("wrong_info_abi", IppBackendFailureKind.AbiVersionMismatch, "runtime-info reports ABI")]
@@ -31,19 +39,19 @@ public sealed class IppLinuxLoaderTests
     [InlineData("init_rejected", IppBackendFailureKind.RuntimeRejected, "initialization failed")]
     public void LoaderReportsSpecificFailure(string fixture, IppBackendFailureKind kind, string diagnostic)
     {
-        RequireLinuxX64();
+        RequireUnixX64();
         IppBackendUnavailableException error = Assert.Throws<IppBackendUnavailableException>(
             () => IppRuntime.ProbeRequiredForLibraryName(FixturePath(fixture)));
         Assert.Equal(kind, error.FailureKind);
         Assert.Contains(diagnostic, error.Detail, StringComparison.Ordinal);
     }
 
-    [Theory(DisplayName = "Linux IPP probes accept success and nonfatal CPU warnings without poisoning the real probe")]
+    [Theory(DisplayName = "Unix IPP probes accept success and nonfatal CPU warnings without poisoning the real probe")]
     [InlineData("valid")]
     [InlineData("warning")]
     public void LoaderAcceptsValidRuntimeAndWarnings(string fixture)
     {
-        RequireLinuxX64();
+        RequireUnixX64();
         IppRuntimeInfo info = IppRuntime.ProbeRequiredForLibraryName(FixturePath(fixture));
         Assert.Equal("loader-fixture", info.IppName);
         Assert.Equal(0x0001_0004U, info.AbiVersion);
@@ -53,14 +61,14 @@ public sealed class IppLinuxLoaderTests
         }
     }
 
-    [Fact(DisplayName = "An invalid Linux ELF IPP library produces a controlled loader failure")]
+    [Fact(DisplayName = "An invalid native IPP library produces a controlled loader failure")]
     public void InvalidLibraryFailsWithoutNativeCrash()
     {
-        RequireLinuxX64();
-        string path = Path.Combine(Path.GetTempPath(), $"vhsdecode-invalid-ipp-{Guid.NewGuid():N}.so");
+        RequireUnixX64();
+        string path = Path.Combine(Path.GetTempPath(), $"vhsdecode-invalid-ipp-{Guid.NewGuid():N}{LibraryExtension}");
         try
         {
-            File.WriteAllText(path, "This is not an ELF library.\r\n");
+            File.WriteAllText(path, "Invalid native library.\r\n");
             IppBackendUnavailableException error = Assert.Throws<IppBackendUnavailableException>(
                 () => IppRuntime.ProbeRequiredForLibraryName(path));
             Assert.Equal(IppBackendFailureKind.NativeLibraryNotFound, error.FailureKind);
@@ -71,16 +79,21 @@ public sealed class IppLinuxLoaderTests
         }
     }
 
-    private static void RequireLinuxX64()
+    private static void RequireUnixX64()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64,
-            "The IPP ELF loader fixtures require Linux x64.");
+        Assert.SkipUnless((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            && RuntimeInformation.ProcessArchitecture == Architecture.X64,
+            "The IPP loader fixtures require Linux or macOS x64.");
+        Assert.SkipUnless(!OperatingSystem.IsMacOS() || IppTestRuntime.IsRequired,
+            "Build the Intel macOS IPP fixtures and set VHSDECODE_REQUIRE_IPP=1.");
     }
+
+    private static string LibraryExtension => OperatingSystem.IsMacOS() ? ".dylib" : ".so";
 
     private static string FixturePath(string name)
     {
-        string path = Path.Combine(AppContext.BaseDirectory, "ipp-probe-fixtures", $"libipp_probe_{name}.so");
-        Assert.True(File.Exists(path), $"Missing Linux loader fixture: {path}");
+        string path = Path.Combine(AppContext.BaseDirectory, "ipp-probe-fixtures", $"libipp_probe_{name}{LibraryExtension}");
+        Assert.True(File.Exists(path), $"Missing native loader fixture: {path}");
         return path;
     }
 }

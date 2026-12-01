@@ -92,6 +92,9 @@ cd vhs-decode-dotnet-linux-x64
 See [Linux x64 release](docs/LINUX_X64.md) for the GLIBC 2.34 baseline, system
 C++ runtime requirements, non-Ubuntu distribution gates, checksums and provenance.
 
+See [Intel macOS x64](docs/MACOS_X64.md) for the self-contained file decoder,
+IPP 2021.9.1 build, and macOS 15 and 26 validation workflow.
+
 ### Embedded RF file preview
 
 For live win-x64 input, reference the `VHSDecode.Preview.Realtime` NuGet package

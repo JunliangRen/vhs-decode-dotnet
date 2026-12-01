@@ -11,6 +11,12 @@ extraction and links the PIC sequential `libipps.a`, `libippvm.a` and
 requires all symbols to resolve at link time. The shipped bridge needs the
 system C++ runtime; it has no oneAPI, IPP, OpenMP or TBB shared dependency.
 
+Intel macOS x64 uses the official IPP 2021.9.1 macOS headers and static
+archives published by Intel on PyPI. The pinned build inputs and hashes
+are in `tools/macos-native-packages.json`. The macOS builder links the same
+three archives into `libvhsdecode_ipp.dylib` and includes the license files
+from both pinned wheel packages under `licenses/intel-ipp/`.
+
 The Linux package version is `2026.1.0-760`; its IPP runtime-info reports
 `2026.1.0`. These are separately recorded and checked. The original licensing
 package's `license.htm`, IPP package's `third-party-programs.txt`, this

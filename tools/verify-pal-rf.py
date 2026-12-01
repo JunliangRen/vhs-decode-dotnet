@@ -22,6 +22,7 @@ NATIVE_PLATFORMS = {
     "linux-x64": ("Linux", "x86_64", "x64"),
     "linux-arm64": ("Linux", "aarch64", "arm64"),
     "osx-arm64": ("Darwin", "arm64", "arm64"),
+    "osx-x64": ("Darwin", "x86_64", "x64"),
     "win-arm64": ("Windows", "arm64", "arm64"),
 }
 FFT_BACKENDS = {
@@ -52,8 +53,12 @@ def clean_decode_environment():
     return environment
 
 
+def cli_command(cli):
+    return ["dotnet", str(cli)] if cli.suffix == ".dll" else [str(cli)]
+
+
 def vhs_command(cli, fixture, backend="exact"):
-    command = ["dotnet", str(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
+    command = [*cli_command(cli), "vhs", "--pal", "--length", "1", "--threads", "2",
                "--compat-version", "v0.4.0"]
     if backend is not None:
         command += ["--dsp-backend", backend]
@@ -67,6 +72,9 @@ def decode(cli, fixture, output, target, fft="managed", automatic=False):
         machine = os.environ.get("PROCESSOR_ARCHITEW6432", machine).lower()
     if (system, machine) != (expected_system, expected_machine):
         raise ValueError(f"Expected native {target}, found {system} {machine}")
+    if target == "osx-x64" and subprocess.check_output(
+            ["sysctl", "-in", "sysctl.proc_translated"], text=True).strip() == "1":
+        raise ValueError("Expected Intel macOS; the process is running under Rosetta")
     if fft == "vdsp" and target != "osx-arm64":
         raise ValueError("vDSP requires native macOS ARM64")
     if fft == "armpl" and target not in ARMPL_PLATFORMS:
