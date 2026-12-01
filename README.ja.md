@@ -189,6 +189,7 @@ Arm Performance Libraries が利用可能なら `armpl-fast` を選択します�
 ファイルデコードおよび直交復調を使う VHS/8mm HiFi で、IPP が利用可能なら
 `ipp-fast` を選択します。自動選択のフォールバックは `exact` です。
 CVBS、Betamax HiFi、Hilbert 復調を使う HiFi の既定値は `exact` です。
+x64 の CVBS ファイルデコードでは、実数 FFT に `ipp-fast` を明示的に選択できます。
 `ipp-fast`、`vdsp-fast`、`armpl-fast` を明示した場合は対応するネイティブランタイムが必要です。VHS の `current`
 プロファイルでは `--skip_vbi_dod` でドロップアウト検出をフィールドの最初の有効行から開始できます。
 

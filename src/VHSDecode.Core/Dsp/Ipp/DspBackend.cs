@@ -128,6 +128,7 @@ public static class DspBackendSupport
         if (backend == DspBackend.IppFast
             && !commandName.Equals("vhs", StringComparison.Ordinal)
             && !commandName.Equals("ld", StringComparison.Ordinal)
+            && !commandName.Equals("cvbs", StringComparison.Ordinal)
             && !commandName.Equals("hifi", StringComparison.Ordinal))
         {
             throw new NotSupportedException(

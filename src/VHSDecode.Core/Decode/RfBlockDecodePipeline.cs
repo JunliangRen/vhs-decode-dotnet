@@ -25,6 +25,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
     private readonly ApproxRfFilterBank? _approxFilterBank;
     private readonly RfVideoReferenceFilterSet? _referenceFilters;
     private readonly CvbsDecodeOptions? _cvbsOptions;
+    private readonly ThreadLocal<IppRealFft>? _cvbsIpp;
     private readonly IRfInputProcessor? _inputProcessor;
     private readonly IReusableRfSampleLoader? _reusableStreamInputLoader;
     private readonly Action<string, string>? _diagnosticLogger;
@@ -117,6 +118,11 @@ public sealed class RfBlockDecodePipeline : IDisposable
                 filters.LdVideoPilot,
                 _filterOptions.LdClipDemodForVideo);
         _cvbsOptions = cvbsOptions;
+        if (cvbsOptions is not null && dspBackend == DspBackend.IppFast)
+        {
+            _cvbsIpp = new ThreadLocal<IppRealFft>(
+                () => new IppRealFft(filters.VideoLowPass05.Length), trackAllValues: true);
+        }
         _inputProcessor = inputProcessor;
         _reusableStreamInputLoader = !retainRfDiagnosticChannels
             && cvbsOptions is null
@@ -786,6 +792,14 @@ public sealed class RfBlockDecodePipeline : IDisposable
         }
         finally
         {
+            if (_cvbsIpp is not null)
+            {
+                foreach (IppRealFft fft in _cvbsIpp.Values)
+                {
+                    fft.Dispose();
+                }
+                _cvbsIpp.Dispose();
+            }
             _inputProcessor?.Dispose();
         }
     }
@@ -971,8 +985,20 @@ public sealed class RfBlockDecodePipeline : IDisposable
 
     private RfDemodulatedBlock DecodeCvbsBlock(ReadOnlySpan<double> input)
     {
-        Complex[] inputHalfSpectrum = PocketFftComplex.ForwardDuccReal(input);
-        double[] reconstructedInput = PocketFftComplex.InverseDuccReal(inputHalfSpectrum, input.Length);
+        IppRealFft? ipp = _cvbsIpp?.Value;
+        Complex[] inputHalfSpectrum = Forward(input);
+        double[] reconstructedInput = InverseCvbs(inputHalfSpectrum, input.Length, ipp);
+        Complex[] Forward(ReadOnlySpan<double> data)
+        {
+            if (ipp is null)
+            {
+                return PocketFftComplex.ForwardDuccReal(data);
+            }
+
+            var output = new Complex[ipp.SpectrumLength];
+            ipp.Forward(data, output);
+            return output;
+        }
         double[] luma = _cvbsOptions!.AutoSync
             ? reconstructedInput
             : ConvertCvbsRawToHz(reconstructedInput, _cvbsOptions.VideoOutput);
@@ -990,12 +1016,13 @@ public sealed class RfBlockDecodePipeline : IDisposable
                 luma);
         }
 
-        Complex[] lumaSpectrum = PocketFftComplex.ForwardDuccReal(luma);
+        Complex[] lumaSpectrum = Forward(luma);
         double[] video = luma.ToArray();
-        double[] videoLowPass = FilterRealSignalPocket(
+        double[] videoLowPass = FilterCvbsRealSignal(
             lumaSpectrum,
             _filters.VideoLowPass05,
-            luma.Length);
+            luma.Length,
+            ipp);
         if (_filters.VideoLowPass05Offset != 0)
         {
             videoLowPass = FrequencyDomainFilter.Roll(videoLowPass, -_filters.VideoLowPass05Offset);
@@ -1003,7 +1030,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
 
         double[]? videoBurst = _filters.CvbsVideoBurst is null
             ? null
-            : FilterRealSignalPocket(lumaSpectrum, _filters.CvbsVideoBurst, luma.Length);
+            : FilterCvbsRealSignal(lumaSpectrum, _filters.CvbsVideoBurst, luma.Length, ipp);
         if (videoBurst is not null)
         {
             for (int i = 0; i < videoBurst.Length; i++)
@@ -1068,10 +1095,10 @@ public sealed class RfBlockDecodePipeline : IDisposable
         return real;
     }
 
-    private static double[] FilterRealSignalPocket(
+    private static double[] FilterCvbsRealSignal(
         ReadOnlySpan<Complex> halfSpectrum,
         ReadOnlySpan<Complex> fullFilter,
-        int realLength)
+        int realLength, IppRealFft? ipp)
     {
         int expectedHalfLength = (realLength / 2) + 1;
         if (halfSpectrum.Length != expectedHalfLength)
@@ -1087,7 +1114,19 @@ public sealed class RfBlockDecodePipeline : IDisposable
         var filtered = new Complex[expectedHalfLength];
         NumpyComplexMultiply.Apply(halfSpectrum, fullFilter[..expectedHalfLength], filtered);
 
-        return PocketFftComplex.InverseDuccReal(filtered, realLength);
+        return InverseCvbs(filtered, realLength, ipp);
+    }
+
+    private static double[] InverseCvbs(ReadOnlySpan<Complex> input, int length, IppRealFft? ipp)
+    {
+        if (ipp is null)
+        {
+            return PocketFftComplex.InverseDuccReal(input, length);
+        }
+
+        var output = new double[length];
+        ipp.Inverse(input, output);
+        return output;
     }
 
     private short[] DecodeEfmBlock(ReadOnlySpan<Complex> spectrum, ReadOnlySpan<Complex> efmFilter)

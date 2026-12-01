@@ -175,7 +175,8 @@ Python 原版在不同 worker 数下的输出哈希并不稳定，因此 Python 
 Arm Performance Libraries 可用时优先使用 `armpl-fast`。x64 上的 VHS
 和 LaserDisc 文件解码，以及采用正交解调的 VHS/8mm HiFi，在 IPP 可用时优先使用
 `ipp-fast`。自动选择在相应运行库不可用时回退到 `exact`。CVBS、Betamax HiFi 和
-Hilbert HiFi 默认使用 `exact`。显式选择 `ipp-fast`、`vdsp-fast` 或 `armpl-fast` 时需要对应的原生
+Hilbert HiFi 默认使用 `exact`。x64 的 CVBS 文件解码可显式选择 `ipp-fast` 执行实数 FFT。
+显式选择 `ipp-fast`、`vdsp-fast` 或 `armpl-fast` 时需要对应的原生
 运行库。VHS 的 `current` 配置可使用 `--skip_vbi_dod`，从场的第一条有效行开始检测 dropout。
 
 | 值 | 含义 |
