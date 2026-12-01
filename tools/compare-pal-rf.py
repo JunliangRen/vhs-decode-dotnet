@@ -12,7 +12,7 @@ import re
 import sys
 
 
-PLATFORMS = ("linux-x64", "linux-arm64", "osx-arm64")
+PLATFORMS = ("linux-x64", "linux-arm64", "osx-arm64", "win-arm64")
 VIDEO_KEYS = (
     "system", "tapeFormat", "numberOfSequentialFields", "fieldWidth", "fieldHeight",
     "activeVideoStart", "activeVideoEnd", "colourBurstStart", "colourBurstEnd",

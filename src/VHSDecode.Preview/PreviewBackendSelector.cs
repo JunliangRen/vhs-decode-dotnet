@@ -54,7 +54,8 @@ internal static class PreviewBackendSelector
             return await createBackend(explicitBackend, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!allowAutomaticCuda || VdspVhsRealFftPlan.IsSupported || !IsAutomaticCudaCandidate(command))
+        if (!allowAutomaticCuda || VdspVhsRealFftPlan.IsSupported
+            || ArmPlVhsRealFftPlan.IsSupported || !IsAutomaticCudaCandidate(command))
         {
             DspBackend cpuBackend = DspBackendSupport.SelectAutomaticCpuBackend(command.Spec.Name, ippProbe);
             return await createBackend(cpuBackend, cancellationToken).ConfigureAwait(false);
@@ -139,6 +140,7 @@ internal static class PreviewBackendSelector
         {
             DspBackend.IppFast => "IPP-fast",
             DspBackend.VdspFast => "vDSP-fast",
+            DspBackend.ArmPlFast => "ArmPL-fast",
             _ => "Exact"
         };
 }

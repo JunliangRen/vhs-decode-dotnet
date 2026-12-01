@@ -151,6 +151,7 @@ public sealed class RfDemodulator : IDisposable
         {
             DspBackend.IppFast => VhsRealFftPlans.CreateIpp,
             DspBackend.VdspFast => length => new VdspVhsRealFftPlan(length),
+            DspBackend.ArmPlFast => length => new ArmPlVhsRealFftPlan(length),
             _ => VhsRealFftPlans.CreateManaged
         });
         _vhsRealFftWorkspacePool = new VhsRealFftWorkspacePool(

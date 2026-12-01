@@ -162,7 +162,7 @@ public static class PreviewFileDecoder
         if (!double.IsFinite(options.InputSampleRateHz) || options.InputSampleRateHz <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.InputSampleRateHz));
 
-        if (options.Backend is not (DspBackend.Exact or DspBackend.IppFast or DspBackend.VdspFast))
+        if (options.Backend is not (DspBackend.Exact or DspBackend.IppFast or DspBackend.VdspFast or DspBackend.ArmPlFast))
             throw new ArgumentOutOfRangeException(nameof(options.Backend));
         DecodeCommandSpec spec = options.SourceFormat switch
         {

@@ -24,6 +24,10 @@ public sealed class VhsRealFftPlanTests
     public void VdspUsesTheUnscaledHalfSpectrumAndNormalizedInverse()
         => AssertRealFftContract(SelectVdspFactory());
 
+    [Fact]
+    public void ArmPlUsesTheUnscaledHalfSpectrumAndNormalizedInverse()
+        => AssertRealFftContract(SelectArmPlFactory());
+
     private static void AssertRealFftContract(Func<int, IVhsRealFftPlan> create)
     {
         using IVhsRealFftPlan plan = create(8);
@@ -54,6 +58,10 @@ public sealed class VhsRealFftPlanTests
     [Fact]
     public void ChangingOnlyTheRealFftPlanToVdspPreservesVhsRfBlocks()
         => AssertRfBlockContract(SelectVdspFactory());
+
+    [Fact]
+    public void ChangingOnlyTheRealFftPlanToArmPlPreservesVhsRfBlocks()
+        => AssertRfBlockContract(SelectArmPlFactory());
 
     private static void AssertRfBlockContract(Func<int, IVhsRealFftPlan> create)
     {
@@ -143,27 +151,40 @@ public sealed class VhsRealFftPlanTests
     }
 
     [Theory]
-    [InlineData("vhs", true, false, DspBackend.VdspFast)]
-    [InlineData("vhs", false, true, DspBackend.IppFast)]
-    [InlineData("vhs", false, false, DspBackend.Exact)]
-    [InlineData("ld", true, false, DspBackend.Exact)]
-    [InlineData("ld", false, true, DspBackend.IppFast)]
+    [InlineData("vhs", true, false, false, DspBackend.VdspFast)]
+    [InlineData("vhs", false, false, true, DspBackend.ArmPlFast)]
+    [InlineData("vhs", false, true, false, DspBackend.IppFast)]
+    [InlineData("vhs", false, false, false, DspBackend.Exact)]
+    [InlineData("ld", true, false, true, DspBackend.Exact)]
+    [InlineData("ld", false, true, false, DspBackend.IppFast)]
     public void AutomaticCpuBackendUsesAvailableNativePlan(
-        string command, bool vdspAvailable, bool ippAvailable, DspBackend expected)
+        string command, bool vdspAvailable, bool ippAvailable, bool armPlAvailable, DspBackend expected)
     {
         Assert.Equal(expected, DspBackendSupport.SelectAutomaticCpuBackend(
-            command, ippProbe: () => ippAvailable, vdspProbe: () => vdspAvailable));
+            command, ippProbe: () => ippAvailable, vdspProbe: () => vdspAvailable, armPlProbe: () => armPlAvailable));
     }
 
     [Fact]
     public async Task VdspIsTheNativeVhsPreviewDefault()
     {
         Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
+        await AssertPreviewSelection(DspBackend.VdspFast);
+    }
+
+    [Fact]
+    public async Task ArmPlIsTheNativeVhsPreviewDefault()
+    {
+        Assert.SkipUnless(ArmPlVhsRealFftPlan.IsAvailable(), "ArmPL is unavailable.");
+        await AssertPreviewSelection(DspBackend.ArmPlFast);
+    }
+
+    private static async Task AssertPreviewSelection(DspBackend automaticBackend)
+    {
         var parser = new CommandLineParser();
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         foreach ((string[] flags, DspBackend expected) in new (string[], DspBackend)[]
         {
-            ([], DspBackend.VdspFast),
+            ([], automaticBackend),
             (["--dsp-backend", "exact"], DspBackend.Exact)
         })
         {
@@ -188,6 +209,12 @@ public sealed class VhsRealFftPlanTests
     {
         Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
         return length => new VdspVhsRealFftPlan(length);
+    }
+
+    private static Func<int, IVhsRealFftPlan> SelectArmPlFactory()
+    {
+        Assert.SkipUnless(ArmPlVhsRealFftPlan.IsAvailable(), "ArmPL is unavailable.");
+        return length => new ArmPlVhsRealFftPlan(length);
     }
 
     private static byte[] BuildRfBlock(int length)
