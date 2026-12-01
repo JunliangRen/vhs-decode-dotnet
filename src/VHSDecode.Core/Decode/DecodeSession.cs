@@ -703,7 +703,7 @@ public static class DecodeSessionFactory
             fieldOrderOptions.Confidence,
             LaserDiscAnalogAudioOutputOptions.Create(command.Spec.Name, parameters, filters, tbcFrameSpec, laserDiscAudioOptions),
             LaserDiscRfTbcOptions.Create(command.Spec.Name, filters, laserDiscAudioOptions),
-            TbcFieldDecodePipeline.BuildLaserDiscAgcOptions(command.Spec.Name, parameters, laserDiscAudioOptions),
+            LaserDiscFieldLevels.BuildAgcOptions(command.Spec.Name, parameters, laserDiscAudioOptions),
             hSyncRefineOptions,
             syncDetectionOptions,
             command.Spec.Name == "ld",
@@ -727,7 +727,7 @@ public static class DecodeSessionFactory
             TbcFieldDecodePipeline.BuildLaserDiscNtscBurstRefineOptions(command.Spec.Name, system, parameters),
             command.Spec.Name,
             decodeVbiData: command.Spec.Name == "cvbs",
-            laserDiscRfMetricOptions: TbcFieldDecodePipeline.BuildLaserDiscRfMetricOptions(
+            laserDiscRfMetricOptions: LaserDiscFieldLevels.BuildRfMetricOptions(
                 command.Spec.Name,
                 parameters,
                 filters),

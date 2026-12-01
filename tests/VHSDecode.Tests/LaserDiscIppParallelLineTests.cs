@@ -45,15 +45,14 @@ public sealed class LaserDiscIppParallelLineTests
             long[] inputBurst = Bits(span.VideoBurst!);
             double previous = serial.CaptureState().LaserDiscNtscPhaseAdjustMedian;
             int fieldBoundary = first ? 263 : 262;
-            var results = ((bool Found, bool Rising, double PhaseAdjustment)[])Invoke(
-                parallel, "SearchLaserDiscBurstLinesInParallel",
+            var results = parallel.NtscBurstRefiner.SearchLinesInParallel(
                 span.Video, span.VideoBurst!, locations.Locations, BurstLines, previous, fieldBoundary,
-                FscMHz, converter.HzIre)!;
+                FscMHz, converter.HzIre);
             Assert.Contains(results, item => item.Found);
             Assert.Contains(results, item => !item.Found);
             for (int line = 0; line < BurstLines; line++)
             {
-                bool found = serial.TryComputeLaserDiscLineBurst(
+                bool found = serial.BurstAnalyzer.TryComputeLine(
                     span.Video, span.VideoBurst!, locations.Locations, line, previous,
                     fieldBoundary, FscMHz, converter.HzIre, out bool rising, out double adjustment);
                 Assert.Equal(found, results[line].Found);
@@ -88,8 +87,11 @@ public sealed class LaserDiscIppParallelLineTests
         Assert.Equal(oldBurst.FieldPhaseId, newBurst.FieldPhaseId);
 
         var withoutReference = span with { VideoLowPass = null, VideoBurst = null };
+        double previousPhaseAdjustment = parallel.CaptureState().LaserDiscNtscPhaseAdjustMedian;
         Assert.Same(locations, HSync(parallel, withoutReference, locations, converter, parallel: true));
         Assert.Same(locations, Burst(parallel, withoutReference, locations, true, converter, useParallel: true).LineLocations);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(previousPhaseAdjustment),
+            BitConverter.DoubleToInt64Bits(parallel.CaptureState().LaserDiscNtscPhaseAdjustMedian));
     }
 
     [Fact]
@@ -112,8 +114,8 @@ public sealed class LaserDiscIppParallelLineTests
                 throw later;
             }
         };
-        var error = Assert.Throws<TargetInvocationException>(() => { RunRanges(process); });
-        Assert.Same(first, error.InnerException);
+        var error = Assert.Throws<InvalidOperationException>(() => RunRanges(process));
+        Assert.Same(first, error);
         Assert.Equal(new[] { 1, 1, 1, 1 }, visits);
     }
 
@@ -140,9 +142,9 @@ public sealed class LaserDiscIppParallelLineTests
                     }
                 });
             }
-            catch (TargetInvocationException error)
+            catch (Exception error)
             {
-                failure = error.InnerException;
+                failure = error;
             }
             finally
             {
@@ -219,8 +221,8 @@ public sealed class LaserDiscIppParallelLineTests
 
     private static (LineLocationResult LineLocations, int? FieldPhaseId) Burst(TbcFieldDecodePipeline pipeline,
         RfDecodedSpan span, LineLocationResult locations, bool first, VideoOutputConverter converter, bool useParallel)
-        => ((LineLocationResult, int?))Invoke(pipeline, "RefineLaserDiscNtscLineLocationsFromBurst",
-            span, locations, first, converter, useParallel)!;
+        => pipeline.RefineLaserDiscNtscLineLocationsFromBurst(
+            span, locations, first, converter, useParallel);
 
     private static void EqualLines(LineLocationResult expected, LineLocationResult actual)
     {
@@ -235,7 +237,5 @@ public sealed class LaserDiscIppParallelLineTests
             .Invoke(pipeline, arguments);
 
     private static void RunRanges(Action<int, int> process)
-        => typeof(TbcFieldDecodePipeline)
-            .GetMethod("RunFourLaserDiscLineRanges", BindingFlags.NonPublic | BindingFlags.Static)!
-            .Invoke(null, [40, process]);
+        => LaserDiscLineRanges.Run(40, process);
 }

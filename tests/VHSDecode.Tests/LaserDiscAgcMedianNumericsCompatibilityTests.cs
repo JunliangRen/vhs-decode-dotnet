@@ -63,22 +63,15 @@ public sealed class LaserDiscAgcMedianNumericsCompatibilityTests
             outputZero: 1_024,
             vsyncIre: -40.0,
             outputScale: 358.4);
-        var analyzer = new SyncAnalyzer(
-            sampleRateHz: 1_250_000.0,
-            linePeriodUs: 100.0,
-            hsyncPulseUs: 10.0,
-            equalizingPulseUs: 5.0,
-            vsyncPulseUs: 20.0);
-        var pipeline = new TbcFieldDecodePipeline(
-            analyzer,
-            new TbcFieldRenderer(spec, converter),
-            converter,
+        var levels = new LaserDiscFieldLevels(
+            new LaserDiscLineTiming(SampleRateMHz: 1.25, NominalLineLength: lineLength),
+            spec,
             "NTSC",
-            TbcDropoutDetectionOptions.Disabled,
-            laserDiscAgcOptions: new LaserDiscAgcOptions(
+            new LaserDiscAgcOptions(
                 ColorBurstEndUsec: 10.0,
                 ActiveVideoStartUsec: 14.5,
-                WhiteSlices: []));
+                WhiteSlices: []),
+            rfMetricOptions: null);
 
         var lowPass = new double[(lineCount + 1) * lineLength];
         for (int line = 12; line < lineCount; line++)
@@ -90,7 +83,7 @@ public sealed class LaserDiscAgcMedianNumericsCompatibilityTests
         double[] lineLocations = Enumerable.Range(0, lineCount + 1)
             .Select(line => line * (double)lineLength)
             .ToArray();
-        (double syncHz, double ire0Hz, double ire100Hz) = pipeline.DetectLaserDiscAgcLevels(
+        (double syncHz, double ire0Hz, double ire100Hz) = levels.DetectAgcLevels(
             new RfDecodedSpan(0, [], lowPass, lowPass, VideoLowPass: lowPass),
             lineLocations,
             meanLineLength: lineLength,
