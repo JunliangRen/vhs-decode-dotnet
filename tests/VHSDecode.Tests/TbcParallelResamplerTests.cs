@@ -268,7 +268,7 @@ public sealed class TbcParallelResamplerTests
                 sourcePositionShift: 3.5));
         Assert.Equal(
             64,
-            TbcFieldDecodePipeline.RequiredVhsPayloadSampleCount(
+            TbcFieldSynchronizer.RequiredVhsPayloadSampleCount(
                 availableSampleCount: 64,
                 line0Location: -1.0,
                 lineLocations: [20.0, 28.0],

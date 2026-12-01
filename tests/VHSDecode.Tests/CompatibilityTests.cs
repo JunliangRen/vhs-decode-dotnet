@@ -693,7 +693,7 @@ public void DecodeSessionFactoryCreatesVhsRawSessions()
     var vhsSyncAnalyzer = (SyncAnalyzer)PrivateFieldValue(session.TbcFieldDecoder, "_syncAnalyzer")!;
     AssertClose(0.7, vhsSyncAnalyzer.HSyncToleranceUs, 1e-12);
     AssertClose(0.9, vhsSyncAnalyzer.EqualizingToleranceUs, 1e-12);
-    AssertType<VsyncSerrationDetector>(PrivateFieldValue(session.TbcFieldDecoder, "_vsyncSerrationDetector")!);
+    AssertType<VsyncSerrationDetector>(session.TbcFieldDecoder.FieldSynchronizer.SerrationDetector!);
 
     DecodeSession savedLevels = DecodeSessionFactory.Create(Parse(CliSpecs.Vhs, ["--use_saved_levels", "input.u8", "outbase"]));
     AssertTrue(savedLevels.SyncDetectionOptions.UseSavedLevels);
@@ -763,7 +763,7 @@ public void DecodeSessionFactoryCreatesVhsRawSessions()
     AssertFalse(cvbsDefault.SyncDetectionOptions.DetectLevels);
     AssertTrue(cvbsDefault.SyncDetectionOptions.CvbsAutoSync);
     AssertEqual(TbcDropoutDetectionMode.Disabled, cvbsDefault.DropoutOptions.Mode);
-    AssertTrue(PrivateFieldValue(cvbsDefault.TbcFieldDecoder, "_vsyncSerrationDetector") is null);
+    AssertTrue(cvbsDefault.TbcFieldDecoder.FieldSynchronizer.SerrationDetector is null);
 
     DecodeSession cvbsNoAutoSync = DecodeSessionFactory.Create(Parse(CliSpecs.Cvbs, ["--no_auto_sync", "input.u8", "outbase"]));
     AssertFalse(cvbsNoAutoSync.SyncDetectionOptions.CvbsAutoSync);
@@ -792,7 +792,7 @@ public void DecodeSessionFactoryCreatesVhsRawSessions()
         "outbase"
     ]));
     AssertEqual(TbcDropoutDetectionMode.LaserDiscDemod, laserDisc.DropoutOptions.Mode);
-    AssertTrue(PrivateFieldValue(laserDisc.TbcFieldDecoder, "_vsyncSerrationDetector") is null);
+    AssertTrue(laserDisc.TbcFieldDecoder.FieldSynchronizer.SerrationDetector is null);
 }
 
 [Fact(DisplayName = "decode session factory applies common notch options")]
@@ -1350,7 +1350,7 @@ public void DecodeSessionFactoryAppliesTrackPhaseOptions()
     AssertClose(7812.5, tracked.TbcRenderer.TrackPhaseIre0Offset.Offset0Hz, 1e-12);
     AssertClose(0.0, tracked.TbcRenderer.TrackPhaseIre0Offset.Offset1Hz, 1e-12);
     AssertEqual<int?>(1, tracked.TbcFieldDecoder.ChromaFieldOptions!.InitialChromaRotationIndex);
-    AssertEqual<int?>(1, (int?)PrivateFieldValue(tracked.TbcFieldDecoder, "_chromaRotationIndex"));
+    AssertEqual<int?>(1, tracked.TbcFieldDecoder.CaptureState().Chroma.ChromaRotationIndex);
     AssertEqual<int?>(null, plain.TbcFieldDecoder.ChromaFieldOptions!.InitialChromaRotationIndex);
     AssertEqual(null, secamIgnored.TbcRenderer.TrackPhaseIre0Offset);
     AssertThrows<ArgumentException>(() => DecodeSessionFactory.Create(Parse(CliSpecs.Vhs, [
@@ -2051,7 +2051,7 @@ public void LaserDiscReadWindowsMatchUpstreamBlockAlignment()
         "out"
     ]));
     AssertEqual(1_015_808, DecodeReadWindowPlanner.EstimateReadSampleCount(system819, extraReadLines: 99));
-    AssertTrue(PrivateFieldValue(system819.TbcFieldDecoder, "_vsyncSerrationDetector") is null);
+    AssertTrue(system819.TbcFieldDecoder.FieldSynchronizer.SerrationDetector is null);
 
     AssertThrows<ArgumentOutOfRangeException>(() => DecodeReadWindowPlanner.EstimateReadSampleCount(ntsc, -1));
     AssertThrows<ArgumentOutOfRangeException>(() => DecodeReadWindowPlanner.Resolve(ntsc, -1, ntscRequest));
@@ -7439,14 +7439,9 @@ public void VsyncSerrationDetectorMatchesV04Rules()
             25.0,
             625.0,
             2.35));
-    object prepared = InvokePrivateMethod(
-        syncPipeline,
-        "PrepareSyncSpan",
-        new RfDecodedSpan(0, field, field, field, VideoLowPass: field),
-        null,
-        true,
-        true)!;
-    AssertClose(80.0, Convert.ToDouble(PrivatePropertyValue(prepared, "Threshold")), 1e-12);
+    SyncPreparedSpan prepared = syncPipeline.PrepareSyncSpan(
+        new RfDecodedSpan(0, field, field, field, VideoLowPass: field), explicitThreshold: null);
+    AssertClose(80.0, prepared.Threshold, 1e-12);
 }
 
 [Theory(DisplayName = "VHS serration fallback diagnostics follow v0.4.0 detector cadence")]
@@ -7464,7 +7459,7 @@ public void VhsSerrationFallbackDiagnosticMatchesDetectorCadence(
 {
     AssertEqual(
         expected,
-        TbcFieldDecodePipeline.ShouldLogVhsSerrationFallback(detectorFieldCount));
+        TbcFieldSynchronizer.ShouldLogVhsSerrationFallback(detectorFieldCount));
 }
 
 [Fact(DisplayName = "VBI serration span minimum preserves float64 bit semantics")]
@@ -7523,26 +7518,20 @@ public void VhsSyncDcOffsetReusesExactLowPassWorkspace()
         decodeType: "vhs");
 
     double[] firstLowPass = [90.0, 130.0, 150.0];
-    object firstPrepared = InvokePrivateMethod(
-        pipeline,
-        "PrepareSyncSpanFromLevels",
+    RfDecodedSpan firstSpan = pipeline.FieldSynchronizer.PrepareSyncSpanFromLevels(
         new RfDecodedSpan(0, [], firstLowPass, firstLowPass, VideoLowPass: firstLowPass),
         (90.0, 130.0),
-        false)!;
-    var firstSpan = (RfDecodedSpan)PrivatePropertyValue(firstPrepared, "Span")!;
+        usedSavedLevels: false).Span;
     AssertSequence([60.0, 100.0, 120.0], firstSpan.VideoLowPass!);
     AssertSequence([90.0, 130.0, 150.0], firstLowPass);
     AssertTrue(ReferenceEquals(firstLowPass, firstSpan.Video));
     double[] workspace = firstSpan.VideoLowPass!;
 
     double[] secondLowPass = [80.0, 120.0, 160.0];
-    object secondPrepared = InvokePrivateMethod(
-        pipeline,
-        "PrepareSyncSpanFromLevels",
+    RfDecodedSpan secondSpan = pipeline.FieldSynchronizer.PrepareSyncSpanFromLevels(
         new RfDecodedSpan(0, [], secondLowPass, secondLowPass, VideoLowPass: secondLowPass),
         (80.0, 120.0),
-        false)!;
-    var secondSpan = (RfDecodedSpan)PrivatePropertyValue(secondPrepared, "Span")!;
+        usedSavedLevels: false).Span;
     AssertTrue(ReferenceEquals(workspace, secondSpan.VideoLowPass));
     AssertSequence([60.0, 100.0, 140.0], secondSpan.VideoLowPass!);
     AssertSequence([80.0, 120.0, 160.0], secondLowPass);
@@ -7852,29 +7841,22 @@ public void CvbsClampAgcLevelsFollowSpeculativeDecodeDelay()
     AssertClose(100.0, afterFirst.DelayedCvbsSyncLevels.Value.BlankLevel, 1e-12);
 
     renderer.RenderField(BuildClampField(syncLevel: 20.0, blankLevel: 180.0), lineLocations);
-    object preparedSecond = InvokePrivateMethod(
-        pipeline,
-        "PrepareSyncSpan",
+    SyncPreparedSpan preparedSecond = pipeline.PrepareSyncSpan(
         new RfDecodedSpan(
             0,
             decodeVideo,
             decodeVideo,
             decodeVideo,
             VideoLowPass: decodeVideo),
-        null,
-        true,
-        true)!;
-    var delayedConverter = (VideoOutputConverter?)PrivatePropertyValue(preparedSecond, "ConverterOverride");
+        explicitThreshold: null);
+    VideoOutputConverter? delayedConverter = preparedSecond.ConverterOverride;
     AssertTrue(delayedConverter is not null);
     AssertClose(100.0, delayedConverter!.Ire0, 1e-12);
     AssertClose(1.0, delayedConverter.HzIre, 1e-12);
     AssertClose(20.0, renderer.LastCvbsSyncLevels!.Value.SyncLevel, 1e-12);
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);
 
-    SetPrivateFieldValue(
-        pipeline,
-        "_delayedCvbsSyncLevels",
-        ((double SyncLevel, double BlankLevel)?)(20.0, 180.0));
+    pipeline.FieldSynchronizer.DelayedCvbsSyncLevels = (20.0, 180.0);
     pipeline.SyncRecovery.History.PreviousSyncConfidence = 12;
     pipeline.RestoreStateForRetry(afterFirst);
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);
@@ -8040,13 +8022,7 @@ public void LaserDiscHSyncRefinementMatchesLegacyFieldPath()
         Enumerable.Range(0, 8).Select(line => 20.0 + (line * 100.0)).ToArray(),
         new bool[8]);
     var span = new RfDecodedSpan(0, [], lowPass, lowPass, VideoLowPass: lowPass);
-    var refined = (LineLocationResult)InvokePrivateMethod(
-        pipeline,
-        "RefineLineLocationsFromHSync",
-        span,
-        locations,
-        converter,
-        -20.0)!;
+    LineLocationResult refined = pipeline.HSyncRefiner.Refine(span, locations, converter, -20.0);
 
     AssertClose(19.5, refined.Locations[0], 1e-12);
     AssertClose(119.5, refined.Locations[1], 1e-12);
@@ -8104,13 +8080,7 @@ public void VhsRightHSyncRefinementPreservesInitialCrossing()
         Enumerable.Range(0, 8).Select(line => 101.0 + (line * 100.0)).ToArray(),
         new bool[8]);
     var span = new RfDecodedSpan(0, [], lowPass, lowPass, VideoLowPass: lowPass);
-    var refined = (LineLocationResult)InvokePrivateMethod(
-        pipeline,
-        "RefineLineLocationsFromHSync",
-        span,
-        locations,
-        converter,
-        -20.0)!;
+    LineLocationResult refined = pipeline.HSyncRefiner.Refine(span, locations, converter, -20.0);
 
     // Release 4.0 validates against the measured -10 midpoint crossing at 150.5,
     // but computes the recovered line from the initial -20 crossing at 150 1/3.
@@ -8164,13 +8134,7 @@ public void VhsRightHSyncUsesFailedProvisionalLeftCrossingAsReference()
         Enumerable.Range(0, 8).Select(line => 101.0 + (line * 100.0)).ToArray(),
         new bool[8]);
     var span = new RfDecodedSpan(0, [], lowPass, lowPass, VideoLowPass: lowPass);
-    var refined = (LineLocationResult)InvokePrivateMethod(
-        pipeline,
-        "RefineLineLocationsFromHSync",
-        span,
-        locations,
-        converter,
-        -20.0)!;
+    LineLocationResult refined = pipeline.HSyncRefiner.Refine(span, locations, converter, -20.0);
 
     AssertClose(locations.Locations[0], refined.Locations[0], 1e-12);
     AssertTrue(refined.Filled[0]);
@@ -8440,7 +8404,7 @@ public void VBlankSyncResolverMatchesUpstreamDistanceConsensus()
             firstHSyncLocation: 900.0),
         1e-12);
 
-    double criticalOffset = TbcFieldDecodePipeline.ComputeVhsNextFieldOffsetSamples(
+    double criticalOffset = TbcFieldSynchronizer.ComputeVhsNextFieldOffsetSamples(
         system: "PAL",
         numEqualizingPulses: 5,
         isFirstField: true,
@@ -9045,9 +9009,9 @@ public void CvbsLineLocationRepairPreservesOverriddenDerivativeMask()
 [Fact(DisplayName = "PAL CVBS retains Release 4.0 cubic interpolation lookahead")]
 public void PalCvbsRetainsRelease40CubicInterpolationLookahead()
 {
-    AssertEqual(326, TbcFieldDecodePipeline.NonLaserDiscProcessedLineCount("cvbs", "PAL", 313));
-    AssertEqual(323, TbcFieldDecodePipeline.NonLaserDiscProcessedLineCount("vhs", "PAL", 313));
-    AssertEqual(273, TbcFieldDecodePipeline.NonLaserDiscProcessedLineCount("cvbs", "NTSC", 263));
+    AssertEqual(326, TbcFieldSynchronizer.NonLaserDiscProcessedLineCount("cvbs", "PAL", 313));
+    AssertEqual(323, TbcFieldSynchronizer.NonLaserDiscProcessedLineCount("vhs", "PAL", 313));
+    AssertEqual(273, TbcFieldSynchronizer.NonLaserDiscProcessedLineCount("cvbs", "NTSC", 263));
 }
 
 [Fact(DisplayName = "LD line location builder repairs player skips from field end")]
@@ -9629,15 +9593,10 @@ public void LaserDiscSyncPulseSearchUsesMinusTwentyIreThreshold()
         syncDetectionOptions: SyncDetectionOptions.Disabled,
         decodeType: "ld");
     double[] samples = [7_100_000.0];
-    object prepared = InvokePrivateMethod(
-        pipeline,
-        "PrepareSyncSpan",
-        new RfDecodedSpan(0, samples, samples, samples, VideoLowPass: samples),
-        null,
-        true,
-        true)!;
+    SyncPreparedSpan prepared = pipeline.PrepareSyncSpan(
+        new RfDecodedSpan(0, samples, samples, samples, VideoLowPass: samples), explicitThreshold: null);
 
-    AssertClose(6_940_000.0, Convert.ToDouble(PrivatePropertyValue(prepared, "Threshold")), 0.0);
+    AssertClose(6_940_000.0, prepared.Threshold, 0.0);
 }
 
 [Fact(DisplayName = "TBC field renderer emits upstream-shaped little-endian fields")]
@@ -11162,31 +11121,24 @@ public void TbcFieldDecodeDelaysCafcBurstPhaseCarrier()
         ActiveVideoStart: null,
         ActiveVideoEnd: null);
     var converter = new VideoOutputConverter(0.0, 1.0, 256, -40.0, 10.0);
-    var pipeline = new TbcFieldDecodePipeline(
-        new SyncAnalyzer(1_000_000.0, 100.0, 10.0, 5.0, 20.0),
-        new TbcFieldRenderer(spec, converter),
-        converter,
-        "NTSC");
+    var chroma = new VhsFieldChroma(
+        new TbcFieldRenderer(spec, converter), null, UpstreamBehaviorProfile.V040, TbcSampleResamplingKernel.KaiserSinc16);
     var phase = new ChromaPhaseSequenceResult(0, [], 0, 0.0, 0.0, 0.0, 0.0);
-    var commit = typeof(TbcFieldDecodePipeline).GetMethod(
-        "CommitChromaState",
-        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-        ?? throw new MissingMethodException("CommitChromaState");
 
-    commit.Invoke(pipeline, [new VhsChromaFieldResult([], 0, null, 0, phase)
+    chroma.Commit(new VhsChromaFieldResult([], 0, null, 0, phase)
     {
         CarrierEstimate = new ChromaCarrierEstimate(629_370.0, 629_355.0, 629_355.0, -15.0, 0.125)
-    }]);
-    TbcFieldDecodeState afterFirstField = pipeline.CaptureState();
+    });
+    VhsFieldChromaState afterFirstField = chroma.Capture();
     AssertClose(629_355.0, afterFirstField.ChromaAfcCarrierHz!.Value, 0.0);
     AssertEqual<double?>(null, afterFirstField.ChromaAfcPhaseCarrierHz);
     AssertClose(0.0, afterFirstField.ChromaAfcPhaseCarrierRadians, 0.0);
 
-    commit.Invoke(pipeline, [new VhsChromaFieldResult([], 0, null, 0, phase)
+    chroma.Commit(new VhsChromaFieldResult([], 0, null, 0, phase)
     {
         CarrierEstimate = new ChromaCarrierEstimate(629_370.0, 629_386.0, 629_386.0, 16.0, 0.25)
-    }]);
-    TbcFieldDecodeState afterSecondField = pipeline.CaptureState();
+    });
+    VhsFieldChromaState afterSecondField = chroma.Capture();
     AssertClose(629_386.0, afterSecondField.ChromaAfcCarrierHz!.Value, 0.0);
     AssertClose(629_355.0, afterSecondField.ChromaAfcPhaseCarrierHz!.Value, 0.0);
     AssertClose(0.125, afterSecondField.ChromaAfcPhaseCarrierRadians, 0.0);
@@ -12128,9 +12080,9 @@ public void NtscSequenceCompactChromaMatchesRetainedStorageBitExactly(
         fieldNumber: 1,
         retainChromaBurstSamples: false,
         usePooledOutputBuffers: true);
-    using TbcFieldDecodePipeline.PendingVhsField pendingWavefrontFirst =
+    using PendingVhsField pendingWavefrontFirst =
         wavefrontPipeline.BeginDecodeVhsForSequence(firstSpan, fieldNumber: 0);
-    using TbcFieldDecodePipeline.PendingVhsField pendingWavefrontSecond =
+    using PendingVhsField pendingWavefrontSecond =
         wavefrontPipeline.BeginDecodeVhsForSequence(secondSpan, fieldNumber: 1);
     TbcDecodedField wavefrontFirst = pendingWavefrontFirst.Complete();
     TbcDecodedField wavefrontSecond = pendingWavefrontSecond.Complete();
@@ -12307,11 +12259,11 @@ public void TbcFieldDecodePipelineAppliesAnalyzedVhsTrackPhaseToLuma(
             fieldNumber: 1,
             retainChromaBurstSamples: true);
     TbcDecodedField first = pipeline.Decode(firstSpan, fieldNumber: 0);
-    AssertEqual<int?>(firstNextTrackPhase, pipeline.CaptureState().ChromaRotationIndex);
+    AssertEqual<int?>(firstNextTrackPhase, pipeline.CaptureState().Chroma.ChromaRotationIndex);
     AssertEqual(firstExpectedSample, first.Samples[stableLumaSample]);
 
     TbcDecodedField second = pipeline.Decode(secondSpan, fieldNumber: 1);
-    AssertEqual<int?>(secondNextTrackPhase, pipeline.CaptureState().ChromaRotationIndex);
+    AssertEqual<int?>(secondNextTrackPhase, pipeline.CaptureState().Chroma.ChromaRotationIndex);
     AssertEqual(secondExpectedSample, second.Samples[stableLumaSample]);
     Assert.Equal<ushort>(serialFirst.Samples, first.Samples);
     Assert.Equal<ushort>(serialFirst.ChromaSamples!, first.ChromaSamples!);
@@ -13807,14 +13759,14 @@ public void TbcFieldSequenceEngineRetriesDynamicLdMtf()
                 {
                     PreviousFirstHSyncReadLocation = 123L
                 },
-                ChromaRotationIndex = 3
+                Chroma = saved.Chroma with { ChromaRotationIndex = 3 }
             });
         }
         else
         {
             TbcFieldDecodeState retryState = activeSession.TbcFieldDecoder.CaptureState();
             AssertEqual<long?>(null, retryState.SyncHistory.PreviousFirstHSyncReadLocation);
-            AssertEqual<int?>(null, retryState.ChromaRotationIndex);
+            AssertEqual<int?>(null, retryState.Chroma.ChromaRotationIndex);
         }
 
         return BuildSyntheticTbcField(
@@ -14500,10 +14452,7 @@ public void TbcFieldSequenceEngineRecoversWithUpstreamFieldAdvances()
     DecodeSession fallbackVsyncSession = DecodeSessionFactory.Create(Parse(
         CliSpecs.Vhs,
         ["--fallback_vsync", "input.u8", "out"]));
-    SetPrivateFieldValue(
-        fallbackVsyncSession.TbcFieldDecoder,
-        "_vhsPulseSearchInitialized",
-        true);
+    fallbackVsyncSession.TbcFieldDecoder.FieldSynchronizer.VhsPulseSearchInitialized = true;
     TbcFieldDecodeRecoveryException fallbackNoPulses = CaptureException<TbcFieldDecodeRecoveryException>(() =>
         fallbackVsyncSession.TbcFieldDecoder.Decode(new RfDecodedSpan(0, [], [0.0, 0.0, 0.0], [])));
     AssertEqual(TbcFieldDecodeRecoveryKind.NoSyncPulses, fallbackNoPulses.Kind);

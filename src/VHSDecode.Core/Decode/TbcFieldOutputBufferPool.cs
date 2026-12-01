@@ -220,3 +220,21 @@ internal sealed class TbcFieldOutputBufferPool
         }
     }
 }
+
+internal sealed class TbcPooledFieldOutputOwner : IDisposable
+{
+    private TbcDecodedField? _field;
+
+    internal TbcDecodedField? Replace(TbcDecodedField? field)
+    {
+        _field?.ReleaseOutputBuffers();
+        _field = field;
+        return field;
+    }
+
+    public void Dispose()
+    {
+        _field?.ReleaseOutputBuffers();
+        _field = null;
+    }
+}

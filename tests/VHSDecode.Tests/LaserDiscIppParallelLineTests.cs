@@ -1,4 +1,3 @@
-using System.Reflection;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Tbc;
@@ -215,9 +214,7 @@ public sealed class LaserDiscIppParallelLineTests
 
     private static LineLocationResult HSync(TbcFieldDecodePipeline pipeline, RfDecodedSpan span,
         LineLocationResult locations, VideoOutputConverter converter, bool parallel)
-        => (LineLocationResult)Invoke(pipeline, parallel
-            ? "RefineLaserDiscLineLocationsFromHSyncParallel" : "RefineLaserDiscLineLocationsFromHSync",
-            span, locations, converter)!;
+        => pipeline.HSyncRefiner.Refine(span, locations, converter, 0.0, parallel);
 
     private static (LineLocationResult LineLocations, int? FieldPhaseId) Burst(TbcFieldDecodePipeline pipeline,
         RfDecodedSpan span, LineLocationResult locations, bool first, VideoOutputConverter converter, bool useParallel)
@@ -231,10 +228,6 @@ public sealed class LaserDiscIppParallelLineTests
     }
 
     private static long[] Bits(double[] values) => values.Select(BitConverter.DoubleToInt64Bits).ToArray();
-
-    private static object? Invoke(TbcFieldDecodePipeline pipeline, string name, params object?[] arguments)
-        => typeof(TbcFieldDecodePipeline).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!
-            .Invoke(pipeline, arguments);
 
     private static void RunRanges(Action<int, int> process)
         => LaserDiscLineRanges.Run(40, process);

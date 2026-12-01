@@ -27,6 +27,16 @@ public delegate TbcDecodedField? TbcFieldSequenceReadField(
     int readLength,
     int fieldNumber);
 
+internal delegate TbcDecodedField? TbcSequenceFieldReader(
+    DecodeSession session,
+    Stream input,
+    long begin,
+    int readLength,
+    int fieldNumber,
+    int? writtenFieldCount = null,
+    bool retainVhsChromaBurstSamples = true,
+    bool overlapLaserDiscRenderDropout = false);
+
 public sealed class TbcFieldSequenceDecodeEngine
 {
     private delegate TbcDecodedField? SequenceReadField(
@@ -49,220 +59,6 @@ public sealed class TbcFieldSequenceDecodeEngine
     private readonly bool _overlapOwnedLaserDiscTail;
     private readonly bool _completeCudaMappedReadAhead;
     private readonly bool _overlapExactBufferedCpuTail;
-
-    private sealed class CvbsPrefetchSlot : IDisposable
-    {
-        public Task<TbcDecodedField?>? Current { get; private set; }
-
-        public void Set(Task<TbcDecodedField?> task)
-        {
-            if (Current is not null)
-            {
-                throw new InvalidOperationException("A CVBS field prefetch is already in progress.");
-            }
-
-            Current = task;
-        }
-
-        public Task<TbcDecodedField?>? Take()
-        {
-            Task<TbcDecodedField?>? task = Current;
-            Current = null;
-            return task;
-        }
-
-        public void Dispose()
-        {
-            Task<TbcDecodedField?>? task = Take();
-            if (task is null)
-            {
-                return;
-            }
-
-            try
-            {
-                _ = task.GetAwaiter().GetResult();
-            }
-            catch (Exception)
-            {
-                // Producer lookahead is discarded once output is complete.
-            }
-        }
-    }
-
-    private sealed class PooledFieldOutputOwner : IDisposable
-    {
-        private TbcDecodedField? _field;
-
-        internal TbcDecodedField? Replace(TbcDecodedField? field)
-        {
-            _field?.ReleaseOutputBuffers();
-            _field = field;
-            return field;
-        }
-
-        public void Dispose()
-        {
-            _field?.ReleaseOutputBuffers();
-            _field = null;
-        }
-    }
-
-    private sealed class VhsWavefrontReadSlot : IDisposable
-    {
-        private TbcFieldDecodePipeline.PendingVhsField? _pendingField;
-        private RfBlockStreamDecoder.RfDecodedSpanLease? _spanLease;
-        private readonly ExceptionDispatchInfo? _failure;
-
-        private VhsWavefrontReadSlot(
-            long requestedBegin,
-            TbcFieldDecodePipeline.PendingVhsField? pendingField,
-            RfBlockStreamDecoder.RfDecodedSpanLease? spanLease,
-            DeferredDiagnosticBatch? diagnostics,
-            ExceptionDispatchInfo? failure,
-            bool endOfInput)
-        {
-            RequestedBegin = requestedBegin;
-            _pendingField = pendingField;
-            _spanLease = spanLease;
-            Diagnostics = diagnostics;
-            _failure = failure;
-            EndOfInput = endOfInput;
-        }
-
-        internal long RequestedBegin { get; }
-
-        internal DeferredDiagnosticBatch? Diagnostics { get; }
-
-        internal bool EndOfInput { get; }
-
-        internal static VhsWavefrontReadSlot Pending(
-            long requestedBegin,
-            TbcFieldDecodePipeline.PendingVhsField pendingField,
-            RfBlockStreamDecoder.RfDecodedSpanLease? spanLease,
-            DeferredDiagnosticBatch? diagnostics)
-            => new(requestedBegin, pendingField, spanLease, diagnostics, null, endOfInput: false);
-
-        internal static VhsWavefrontReadSlot Failure(
-            long requestedBegin,
-            DeferredDiagnosticBatch? diagnostics,
-            Exception exception)
-            => new(
-                requestedBegin,
-                null,
-                null,
-                diagnostics,
-                ExceptionDispatchInfo.Capture(exception),
-                endOfInput: false);
-
-        internal static VhsWavefrontReadSlot Eof(
-            long requestedBegin,
-            DeferredDiagnosticBatch? diagnostics)
-            => new(requestedBegin, null, null, diagnostics, null, endOfInput: true);
-
-        internal bool TryEstimateNextBegin(out long nextBegin)
-        {
-            TbcFieldDecodePipeline.PendingVhsField? pending = Volatile.Read(ref _pendingField);
-            double? offset = pending?.NextFieldOffsetSamples;
-            if (pending is null || !offset.HasValue || !ValidPositive(offset.Value))
-            {
-                nextBegin = 0;
-                return false;
-            }
-
-            long advance = Math.Max(
-                1L,
-                (long)Math.Round(offset.Value, MidpointRounding.AwayFromZero));
-            nextBegin = checked(pending.StartSample + advance);
-            return true;
-        }
-
-        internal TbcDecodedField? Complete()
-        {
-            _failure?.Throw();
-            if (EndOfInput)
-            {
-                return null;
-            }
-
-            TbcFieldDecodePipeline.PendingVhsField? pending =
-                Interlocked.Exchange(ref _pendingField, null);
-            if (pending is null)
-            {
-                throw new InvalidOperationException("VHS wavefront slot has already been completed or discarded.");
-            }
-
-            try
-            {
-                return pending.Complete();
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _spanLease, null)?.Dispose();
-                pending.Dispose();
-            }
-        }
-
-        public void Dispose()
-        {
-            Interlocked.Exchange(ref _pendingField, null)?.Dispose();
-            Interlocked.Exchange(ref _spanLease, null)?.Dispose();
-        }
-    }
-
-    private sealed class VhsWavefrontSlotHolder : IDisposable
-    {
-        internal VhsWavefrontReadSlot? Current { get; private set; }
-
-        internal void Set(VhsWavefrontReadSlot slot)
-        {
-            ArgumentNullException.ThrowIfNull(slot);
-            if (Current is not null)
-            {
-                throw new InvalidOperationException("A VHS wavefront lookahead field is already active.");
-            }
-
-            Current = slot;
-        }
-
-        internal VhsWavefrontReadSlot? Take()
-        {
-            VhsWavefrontReadSlot? slot = Current;
-            Current = null;
-            return slot;
-        }
-
-        public void Dispose()
-        {
-            Take()?.Dispose();
-        }
-    }
-
-    private sealed class DeferredDiagnosticBatch(
-        Action<string, string> sink,
-        List<(string Level, string Message)> fieldMessages,
-        List<(string Level, string Message)> renderMessages)
-    {
-        public void FlushFieldDiagnostics()
-        {
-            Flush(fieldMessages);
-        }
-
-        public void FlushRenderDiagnostics()
-        {
-            Flush(renderMessages);
-        }
-
-        private void Flush(List<(string Level, string Message)> messages)
-        {
-            foreach ((string level, string message) in messages)
-            {
-                sink(level, message);
-            }
-
-            messages.Clear();
-        }
-    }
 
     private sealed record SequenceDecodeSummary(
         IReadOnlyList<TbcDecodedField> Fields,
@@ -617,18 +413,19 @@ public sealed class TbcFieldSequenceDecodeEngine
         string? pendingTapeFrameStatus = null;
         IReadOnlyList<(string Level, string Message)>? pendingTapeFieldOrderDiagnostics = null;
         int? pendingTapeCheckpointFieldCount = null;
-        DeferredDiagnosticBatch? pendingVhsRenderDiagnostics = null;
+        DeferredFieldDiagnostics? pendingVhsRenderDiagnostics = null;
         (TbcDecodedField Field, int DecodedIndex)? pendingCvbsField = null;
         bool pendingCvbsEndOfInputCheckpoint = false;
         bool useCvbsWorkerPrefetch = ShouldUseCvbsWorkerPrefetch(session);
-        using var cvbsPrefetch = new CvbsPrefetchSlot();
+        TbcSequenceFieldReader readWithContext = ReadFieldWithContext;
+        using var cvbsPrefetch = new TbcCvbsFieldPrefetch();
         bool useVhsWavefront = _usesSessionReader
             && !retainFields
             && input.CanSeek
             && session.Spec.Name == "vhs"
             && session.TbcFieldDecoder.CanUseVhsWavefront
             && session.StreamDecoder.WorkerThreads > 1;
-        using var vhsWavefront = new VhsWavefrontSlotHolder();
+        using var vhsWavefront = new TbcVhsFieldLookahead();
         LaserDiscAutoMtfController? autoMtf = session.Spec.Name == "ld"
             ? new LaserDiscAutoMtfController()
             : null;
@@ -834,12 +631,12 @@ public sealed class TbcFieldSequenceDecodeEngine
                 _cancellationToken.ThrowIfCancellationRequested();
             }
 
-            using var fieldOutputOwner = new PooledFieldOutputOwner();
+            using var fieldOutputOwner = new TbcPooledFieldOutputOwner();
             TbcDecodedField? field;
-            DeferredDiagnosticBatch? deferredVhsFieldDiagnostics = null;
+            DeferredFieldDiagnostics? deferredVhsFieldDiagnostics = null;
             long? vhsSpeculativeNextBegin = null;
             TbcFieldDecodeState? fieldState;
-            LaserDiscTailRead? overlappedRead = null;
+            TbcLaserDiscTailRead? overlappedRead = null;
             ExactBufferedCpuTail.Scope? exactFifo = null;
             // A completed writer fault must escape before the finally can publish status.
             bool readBeforeFrameStatus =
@@ -854,7 +651,8 @@ public sealed class TbcFieldSequenceDecodeEngine
                         ? ExactBufferedCpuTail.Open(orderedTailOutput!.ShouldReadWhileLaserDiscTailPending,
                             FlushPendingLaserDiscFrameStatus, _cancellationToken)
                         : null;
-                    overlappedRead = ReadFieldWhileLaserDiscTailPending(
+                    overlappedRead = TbcLaserDiscTailRead.Capture(
+                        readWithContext,
                         session, input, begin, readLength, decodedFieldCount,
                         laserDiscSpeculativeWrittenFieldCount, overlapLaserDiscRenderDropout);
                     fieldOutputOwner.Replace(overlappedRead.Field);
@@ -893,13 +691,13 @@ public sealed class TbcFieldSequenceDecodeEngine
                 }
                 else if (useVhsWavefront)
                 {
-                    using VhsWavefrontReadSlot currentVhsSlot = vhsWavefront.Take()
-                        ?? BeginVhsWavefrontRead(
+                    using TbcVhsFieldLookahead.ReadSlot currentVhsSlot = vhsWavefront.Take()
+                        ?? TbcVhsFieldLookahead.BeginRead(
                             session,
                             input,
                             begin,
                             readLength,
-                            decodedFieldCount);
+                            decodedFieldCount, _cancellationToken);
                     if (currentVhsSlot.RequestedBegin != begin)
                     {
                         throw new InvalidOperationException(
@@ -913,12 +711,12 @@ public sealed class TbcFieldSequenceDecodeEngine
                         && currentVhsSlot.TryEstimateNextBegin(out long estimatedNextBegin)
                         && estimatedNextBegin > begin)
                     {
-                        vhsWavefront.Set(BeginVhsWavefrontRead(
+                        vhsWavefront.Set(TbcVhsFieldLookahead.BeginRead(
                             session,
                             input,
                             estimatedNextBegin,
                             readLength,
-                            fieldNumber: decodedFieldCount + 1));
+                            fieldNumber: decodedFieldCount + 1, _cancellationToken));
                         vhsSpeculativeNextBegin = estimatedNextBegin;
                     }
 
@@ -940,7 +738,7 @@ public sealed class TbcFieldSequenceDecodeEngine
                 }
                 else
                 {
-                    field = fieldOutputOwner.Replace(prefetchedField.GetAwaiter().GetResult());
+                    field = fieldOutputOwner.Replace(TbcFieldWorkerCompletion.Await(prefetchedField));
                 }
 
                 if (session.Spec.Name == "ld")
@@ -1006,7 +804,7 @@ public sealed class TbcFieldSequenceDecodeEngine
                 {
                     if (pendingCvbsField is not null)
                     {
-                        CompleteField(FinalizeDeferredCvbsRender(
+                        CompleteField(TbcCvbsFieldPrefetch.FinalizeRender(
                             session,
                             pendingCvbsField.Value.Field,
                             session.TbcFieldDecoder.CurrentCvbsOutputConverter),
@@ -1102,18 +900,20 @@ public sealed class TbcFieldSequenceDecodeEngine
             bool mayPrefetchNextField = !maxFields.HasValue || decodedFieldCount < requestedFields;
             if (useCvbsWorkerPrefetch && mayPrefetchNextField)
             {
-                cvbsPrefetch.Set(StartCvbsPrefetch(
+                cvbsPrefetch.Start(
+                    readWithContext,
+                    _cancellationToken,
                     session,
                     input,
                     nextBegin,
                     readLength,
                     fieldNumber: decodedFieldCount,
-                    writtenFieldCount: writePlanner.WrittenFieldCount));
+                    writtenFieldCount: writePlanner.WrittenFieldCount);
             }
 
             if (pendingCvbsField is not null)
             {
-                CompleteField(FinalizeDeferredCvbsRender(
+                CompleteField(TbcCvbsFieldPrefetch.FinalizeRender(
                     session,
                     pendingCvbsField.Value.Field,
                     field.OutputConverter),
@@ -1129,10 +929,9 @@ public sealed class TbcFieldSequenceDecodeEngine
                 if (useCvbsWorkerPrefetch)
                 {
                     currentFieldOrderDecision = CompleteField(
-                        FinalizeDeferredCvbsWorkerRender(
+                        cvbsPrefetch.FinalizeWorkerRender(
                             session,
                             field,
-                            cvbsPrefetch.Current,
                             waitForInitialProducer: decodedFieldCount == 1),
                         decodedFieldCount - 1);
                     completedCurrentField = true;
@@ -1211,7 +1010,7 @@ public sealed class TbcFieldSequenceDecodeEngine
                 || writePlanner.WrittenFieldCount < requestedFields;
             if (belongsToRequestedOutput)
             {
-                CompleteField(FinalizeDeferredCvbsRender(
+                CompleteField(TbcCvbsFieldPrefetch.FinalizeRender(
                     session,
                     pendingCvbsField.Value.Field,
                     pendingCvbsField.Value.Field.OutputConverter),
@@ -1222,7 +1021,7 @@ public sealed class TbcFieldSequenceDecodeEngine
             {
                 // DecodeFields retains decoded producer lookahead, but normal
                 // streaming output must not write beyond --length.
-                fields.Add(FinalizeDeferredCvbsRender(
+                fields.Add(TbcCvbsFieldPrefetch.FinalizeRender(
                     session,
                     pendingCvbsField.Value.Field,
                     pendingCvbsField.Value.Field.OutputConverter));
@@ -1239,20 +1038,20 @@ public sealed class TbcFieldSequenceDecodeEngine
             && writePlanner.WrittenFieldCount >= requestedFields;
         if (reachedRequestedTapeOutput)
         {
-            DeferredDiagnosticBatch? terminalLookaheadDiagnostics = null;
-            using var terminalFieldOutputOwner = new PooledFieldOutputOwner();
+            DeferredFieldDiagnostics? terminalLookaheadDiagnostics = null;
+            using var terminalFieldOutputOwner = new TbcPooledFieldOutputOwner();
             try
             {
                 _cancellationToken.ThrowIfCancellationRequested();
                 if (useVhsWavefront)
                 {
-                    using VhsWavefrontReadSlot terminalSlot = vhsWavefront.Take()
-                        ?? BeginVhsWavefrontRead(
+                    using TbcVhsFieldLookahead.ReadSlot terminalSlot = vhsWavefront.Take()
+                        ?? TbcVhsFieldLookahead.BeginRead(
                             session,
                             input,
                             begin,
                             readLength,
-                            decodedFieldCount);
+                            decodedFieldCount, _cancellationToken);
                     if (terminalSlot.RequestedBegin != begin)
                     {
                         throw new InvalidOperationException(
@@ -1343,115 +1142,6 @@ public sealed class TbcFieldSequenceDecodeEngine
         }
 
         return prefix + "Pulldown/Telecine Frame";
-    }
-
-    private static TbcDecodedField FinalizeDeferredCvbsRender(
-        DecodeSession session,
-        TbcDecodedField field,
-        VideoOutputConverter? converter)
-    {
-        TbcDeferredRenderSource? source = field.DeferredRenderSource;
-        if (source is null)
-        {
-            return field;
-        }
-
-        VideoOutputConverter? activeConverter = converter ?? field.OutputConverter;
-        TbcRenderedField rendered = session.TbcRenderer.RenderFieldPayload(
-            source.VideoHz,
-            source.LineLocations,
-            firstLine: source.FirstLine,
-            fieldNumber: source.FieldNumber,
-            converterOverride: activeConverter);
-        return field with
-        {
-            Samples = rendered.Samples,
-            OutputPayload = rendered.OutputPayload,
-            OutputConverter = activeConverter,
-            DeferredRenderSource = null
-        };
-    }
-
-    private static TbcDecodedField FinalizeDeferredCvbsWorkerRender(
-        DecodeSession session,
-        TbcDecodedField field,
-        Task<TbcDecodedField?>? prefetchedField,
-        bool waitForInitialProducer)
-    {
-        TbcDeferredRenderSource? source = field.DeferredRenderSource;
-        if (source is null)
-        {
-            return field;
-        }
-
-        TbcRenderedField rendered = session.TbcRenderer.RenderFieldPayloadWithConverterProvider(
-            source.VideoHz,
-            source.LineLocations,
-            firstLine: source.FirstLine,
-            lineCount: null,
-            fieldNumber: source.FieldNumber,
-            converterFallback: field.OutputConverter,
-            converterProvider: () => ResolveCvbsWorkerOutputConverter(
-                session,
-                field.OutputConverter,
-                prefetchedField,
-                waitForInitialProducer));
-        return field with
-        {
-            Samples = rendered.Samples,
-            OutputPayload = rendered.OutputPayload,
-            OutputConverter = rendered.OutputConverter ?? field.OutputConverter,
-            DeferredRenderSource = null
-        };
-    }
-
-    private static VideoOutputConverter ResolveCvbsWorkerOutputConverter(
-        DecodeSession session,
-        VideoOutputConverter? fieldConverter,
-        Task<TbcDecodedField?>? prefetchedField,
-        bool waitForInitialProducer)
-    {
-        if (waitForInitialProducer && prefetchedField is not null)
-        {
-            // The first v0.4.0 Numba downscale leaves enough warm-up time for
-            // the speculative producer to publish its auto-sync levels.
-            VideoOutputConverter initialConverter = fieldConverter
-                ?? session.TbcFieldDecoder.CurrentCvbsOutputConverter;
-            SpinWait.SpinUntil(() =>
-                prefetchedField.IsCompleted
-                || !ReferenceEquals(
-                    initialConverter,
-                    session.TbcFieldDecoder.CurrentCvbsOutputConverter));
-        }
-
-        return session.TbcFieldDecoder.CurrentCvbsOutputConverter;
-    }
-
-    private Task<TbcDecodedField?> StartCvbsPrefetch(
-        DecodeSession session,
-        Stream input,
-        long begin,
-        int readLength,
-        int fieldNumber,
-        int writtenFieldCount)
-    {
-        return Task.Factory.StartNew(
-            () =>
-            {
-                _cancellationToken.ThrowIfCancellationRequested();
-                TbcDecodedField? field = ReadFieldWithContext(
-                    session,
-                    input,
-                    begin,
-                    readLength,
-                    fieldNumber,
-                    writtenFieldCount);
-                _cancellationToken.ThrowIfCancellationRequested();
-                return field;
-            },
-            _cancellationToken,
-            TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
-            TaskScheduler.Default);
     }
 
     internal static bool ShouldWarnDirectVideoPlayerSkip(
@@ -1578,7 +1268,7 @@ public sealed class TbcFieldSequenceDecodeEngine
                 return null;
             }
 
-            ConfigureInitialVhsPayload(session, lease.Span, begin);
+            TbcVhsFieldLookahead.ConfigureInitialPayload(session, lease.Span, begin);
             return session.TbcFieldDecoder.DecodeVhsForSequence(
                 lease.Span,
                 fieldNumber,
@@ -1615,121 +1305,6 @@ public sealed class TbcFieldSequenceDecodeEngine
         return ShouldDeferCvbsOutputConversion(session)
             ? session.TbcFieldDecoder.DecodeForSequence(span, fieldNumber)
             : session.TbcFieldDecoder.Decode(span, fieldNumber: fieldNumber);
-    }
-
-    private VhsWavefrontReadSlot BeginVhsWavefrontRead(
-        DecodeSession session,
-        Stream input,
-        long begin,
-        int readLength,
-        int fieldNumber)
-    {
-        Action<string, string>? diagnosticSink = session.TbcFieldDecoder.DiagnosticLogger;
-        Action<string, string>? renderDiagnosticSink = session.TbcRenderer.DiagnosticLogger;
-        DeferredDiagnosticBatch? diagnostics = null;
-        IDisposable? rfDiagnosticScope = null;
-        if (diagnosticSink is not null)
-        {
-            var fieldMessages = new List<(string Level, string Message)>();
-            var renderMessages = new List<(string Level, string Message)>();
-            diagnostics = new DeferredDiagnosticBatch(diagnosticSink, fieldMessages, renderMessages);
-            Action<string, string> fieldDiagnosticLogger = (level, message) =>
-            {
-                lock (fieldMessages)
-                {
-                    fieldMessages.Add((level, message));
-                }
-            };
-            session.TbcFieldDecoder.DiagnosticLogger = fieldDiagnosticLogger;
-            session.TbcRenderer.DiagnosticLogger = (level, message) =>
-            {
-                lock (renderMessages)
-                {
-                    renderMessages.Add((level, message));
-                }
-            };
-            rfDiagnosticScope = session.StreamDecoder.PushDiagnosticLogger(fieldDiagnosticLogger);
-        }
-
-        RfBlockStreamDecoder.RfDecodedSpanLease? lease = null;
-        TbcFieldDecodePipeline.PendingVhsField? pending = null;
-        try
-        {
-            _cancellationToken.ThrowIfCancellationRequested();
-            DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(session, begin, readLength);
-            lease = session.StreamDecoder.ReadVhsStagedLeased(
-                input,
-                window.StartSample,
-                window.SampleCount);
-            if (lease is null)
-            {
-                return VhsWavefrontReadSlot.Eof(begin, diagnostics);
-            }
-
-            ConfigureInitialVhsPayload(session, lease.Span, begin);
-            pending =
-                session.TbcFieldDecoder.BeginDecodeVhsForSequence(
-                    lease.Span,
-                    fieldNumber,
-                    usePooledOutputBuffers: true);
-            pending.PrepareNextRead();
-            lease.ReleaseReadReservation();
-            lease.Dispose();
-            lease = null;
-            VhsWavefrontReadSlot slot = VhsWavefrontReadSlot.Pending(
-                begin,
-                pending,
-                spanLease: null,
-                diagnostics);
-            pending = null;
-            return slot;
-        }
-        catch (Exception ex)
-        {
-            pending?.Dispose();
-            lease?.Dispose();
-            Exception failure = ex switch
-            {
-                TbcFieldDecodeRecoveryException => ex,
-                OperationCanceledException when _cancellationToken.IsCancellationRequested => ex,
-                DecodeFieldReadException => ex,
-                _ => new DecodeFieldReadException(begin, ex)
-            };
-            return VhsWavefrontReadSlot.Failure(begin, diagnostics, failure);
-        }
-        finally
-        {
-            rfDiagnosticScope?.Dispose();
-            if (diagnosticSink is not null)
-            {
-                session.TbcFieldDecoder.DiagnosticLogger = diagnosticSink;
-                session.TbcRenderer.DiagnosticLogger = renderDiagnosticSink;
-            }
-        }
-    }
-
-    private static void ConfigureInitialVhsPayload(
-        DecodeSession session,
-        RfDecodedSpan span,
-        long intendedStartSample)
-    {
-        RfBlockStreamDecoder.VhsPayloadMaterializer? materializer = span.DeferredVhsPayload;
-        if (materializer is null)
-        {
-            return;
-        }
-
-        long intendedOffset = intendedStartSample - span.StartSample;
-        if (intendedOffset < 0 || intendedOffset > int.MaxValue)
-        {
-            return;
-        }
-
-        long estimatedEnd = intendedOffset + session.TbcFieldDecoder.EstimateVhsPayloadSampleCount();
-        materializer.ConfigureInitialPayloadSampleCount(
-            estimatedEnd >= span.SampleCount
-                ? span.SampleCount
-                : checked((int)estimatedEnd));
     }
 
     private TbcDecodedField? ReadFieldWithContext(
@@ -1776,73 +1351,6 @@ public sealed class TbcFieldSequenceDecodeEngine
         }
     }
 
-    private sealed record LaserDiscTailRead(
-        TbcDecodedField? Field,
-        ExceptionDispatchInfo? Failure,
-        List<(Action<string, string> Sink, string Level, string Message)> Diagnostics)
-    {
-        internal TbcDecodedField? Complete()
-        {
-            foreach ((Action<string, string> sink, string level, string message) in Diagnostics)
-            {
-                sink(level, message);
-            }
-
-            Failure?.Throw();
-            return Field;
-        }
-    }
-
-    private LaserDiscTailRead ReadFieldWhileLaserDiscTailPending(
-        DecodeSession session,
-        Stream input,
-        long begin,
-        int readLength,
-        int fieldNumber,
-        int writtenFieldCount,
-        bool overlapLaserDiscRenderDropout)
-    {
-        var diagnostics = new List<(Action<string, string> Sink, string Level, string Message)>();
-        void Capture(Action<string, string> sink, string level, string message)
-        {
-            lock (diagnostics)
-            {
-                diagnostics.Add((sink, level, message));
-            }
-        }
-
-        Action<string, string>? fieldSink = session.TbcFieldDecoder.DiagnosticLogger;
-        Action<string, string>? renderSink = session.TbcRenderer.DiagnosticLogger;
-        Action<string, string> rfSink =
-            (level, message) => DecodeSessionLogWriter.Append(session, level, message);
-        using IDisposable rfDiagnosticScope =
-            session.StreamDecoder.PushDiagnosticLogger((level, message) => Capture(rfSink, level, message));
-        try
-        {
-            session.TbcFieldDecoder.DiagnosticLogger =
-                fieldSink is null ? null : (level, message) => Capture(fieldSink, level, message);
-            session.TbcRenderer.DiagnosticLogger =
-                renderSink is null ? null : (level, message) => Capture(renderSink, level, message);
-            try
-            {
-                TbcDecodedField? field = ReadFieldWithContext(
-                    session, input, begin, readLength, fieldNumber, writtenFieldCount,
-                    retainVhsChromaBurstSamples: false,
-                    overlapLaserDiscRenderDropout: overlapLaserDiscRenderDropout);
-                return new LaserDiscTailRead(field, null, diagnostics);
-            }
-            catch (Exception exception)
-            {
-                return new LaserDiscTailRead(null, ExceptionDispatchInfo.Capture(exception), diagnostics);
-            }
-        }
-        finally
-        {
-            session.TbcFieldDecoder.DiagnosticLogger = fieldSink;
-            session.TbcRenderer.DiagnosticLogger = renderSink;
-        }
-    }
-
     private TbcDecodedField? ReadFieldWithDeferredVhsFieldDiagnostics(
         DecodeSession session,
         Stream input,
@@ -1851,7 +1359,7 @@ public sealed class TbcFieldSequenceDecodeEngine
         int fieldNumber,
         int? writtenFieldCount,
         bool retainVhsChromaBurstSamples,
-        out DeferredDiagnosticBatch? diagnostics,
+        out DeferredFieldDiagnostics? diagnostics,
         bool overlapLaserDiscRenderDropout)
     {
         diagnostics = null;
@@ -1871,7 +1379,7 @@ public sealed class TbcFieldSequenceDecodeEngine
 
         var fieldMessages = new List<(string Level, string Message)>();
         var renderMessages = new List<(string Level, string Message)>();
-        diagnostics = new DeferredDiagnosticBatch(diagnosticSink, fieldMessages, renderMessages);
+        diagnostics = new DeferredFieldDiagnostics(diagnosticSink, fieldMessages, renderMessages);
         Action<string, string> fieldDiagnosticLogger = (level, message) =>
         {
             lock (fieldMessages)

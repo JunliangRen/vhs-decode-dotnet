@@ -35,6 +35,20 @@ public sealed record RfDecodedSpan(
     internal float[]? VideoFloat32 { get; init; }
 
     internal float[]? VideoLowPassFloat32 { get; init; }
+
+    internal float[] RequireFloat32Video()
+    {
+        float[] video = VideoFloat32
+            ?? throw new InvalidOperationException(
+                "The aggressive Approx field payload contract did not provide a float32 video field buffer.");
+        if (video.Length != SampleCount)
+        {
+            throw new InvalidOperationException(
+                "The aggressive Approx float32 video buffer length did not match the decoded field span.");
+        }
+
+        return video;
+    }
 }
 
 public sealed class RfBlockStreamDecoder : IDisposable
