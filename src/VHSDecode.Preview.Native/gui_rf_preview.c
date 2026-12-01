@@ -3472,6 +3472,7 @@ void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t co
 }
 
 #include <windows.h>
+#include "preview_fp_state.h"
 #include "gui_rf_resampler.h"
 #include "gui_vhs_hifi.h"
 #include "gui_ld_rf_analog.h"
@@ -3481,7 +3482,7 @@ void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t co
 
 typedef struct {
     bool busy;
-    unsigned mxcsr;
+    preview_fp_state fp_state;
     HANDLE job_ready;
     HANDLE job_done;
     HANDLE thread;
@@ -3526,7 +3527,7 @@ static DWORD WINAPI preview_run_lane(LPVOID context) {
     preview_lane *lane = context;
     while (WaitForSingleObject(lane->job_ready, INFINITE) == WAIT_OBJECT_0) {
         if (!lane->job) break;
-        _mm_setcsr(lane->mxcsr);
+        preview_fp_set(lane->fp_state);
         lane->job(lane->argument);
         SetEvent(lane->job_done);
     }
@@ -3536,7 +3537,7 @@ static DWORD WINAPI preview_run_lane(LPVOID context) {
 static void preview_start_lane(void *context, void (*job)(void *), void *argument) {
     preview_lane *lane = context;
     lane->busy=true;
-    lane->mxcsr=_mm_getcsr();
+    lane->fp_state=preview_fp_get();
     lane->job = job;
     lane->argument = argument;
     SetEvent(lane->job_ready);
@@ -3776,15 +3777,15 @@ typedef struct {
     preview_pcm_fn sink;
     void *context;
     gui_ld_rf_analog_t *ld_audio;
-    unsigned host_mode;
+    preview_fp_state host_mode;
 } preview_pcm_context;
 
 static void preview_send_ld_pcm(void *context, const float *pcm, size_t frames, uint64_t end_sample) {
     preview_pcm_context *output = context;
-    unsigned dsp_mode = _mm_getcsr();
-    _mm_setcsr(output->host_mode);
+    preview_fp_state dsp_mode = preview_fp_get();
+    preview_fp_set(output->host_mode);
     output->sink(output->context, pcm, frames, end_sample, gui_ld_rf_analog_locked(output->ld_audio));
-    _mm_setcsr(dsp_mode);
+    preview_fp_set(dsp_mode);
 }
 
 // Digital PCM is delivered only for validated audio. Gaps are represented
@@ -3855,10 +3856,10 @@ static void preview_decode_audio(void *context_job) {
         gui_beta_hifi_process(handle->beta_audio, video, count, first_sample, preview_send_pcm, &output);
     }
     if (handle->ld_audio) {
-        preview_pcm_context output = { audio_sink, context, handle->ld_audio, _mm_getcsr() };
-        _mm_setcsr(output.host_mode | _MM_FLUSH_ZERO_ON | 0x0040u);
+        preview_pcm_context output = { audio_sink, context, handle->ld_audio, preview_fp_get() };
+        preview_fp_set(preview_fp_flush_subnormals(output.host_mode));
         gui_ld_rf_analog_process(handle->ld_audio, video, count, first_sample, preview_send_ld_pcm, &output);
-        _mm_setcsr(output.host_mode);
+        preview_fp_set(output.host_mode);
     }
     if (handle->ld_ac3) {
         preview_pcm_context output = { audio_sink, context };
@@ -3890,17 +3891,17 @@ typedef struct {
     preview_field_fn sink;
     preview_audio_job *audio;
     void *context;
-    unsigned host_mode;
+    preview_fp_state host_mode;
 } preview_field_output;
 
 static void preview_field_in_host_mode(void *context, const uint8_t *rgba, int width,
     int rows, int parity, uint64_t start, int x, int y, int active_width, int active_height) {
     preview_field_output *output = context;
-    unsigned dsp_mode = _mm_getcsr();
-    _mm_setcsr(output->host_mode);
+    preview_fp_state dsp_mode = preview_fp_get();
+    preview_fp_set(output->host_mode);
     preview_deliver_audio(output->audio);
     output->sink(output->context, rgba, width, rows, parity, start, x, y, active_width, active_height);
-    _mm_setcsr(dsp_mode);
+    preview_fp_set(dsp_mode);
 }
 
 __declspec(dllexport) int realtime_process(preview_handle *handle, const int16_t *input,
@@ -3952,17 +3953,17 @@ __declspec(dllexport) int realtime_process(preview_handle *handle, const int16_t
     void *saved_context = preview_field_context;
     preview_field_sink = sink;
     preview_field_context = context;
-    preview_field_output output = { sink, &audio, context, _mm_getcsr() };
+    preview_field_output output = { sink, &audio, context, preview_fp_get() };
     bool flush_video = handle->beta_audio || rf_laserdisc(handle->core)
         || handle->core->profile==GUI_RF_PROFILE_PAL_BETAMAX;
     if (flush_video || parallel_audio) {
         // Silent RF produces subnormal IIR tails in the video front end.
         preview_field_sink = preview_field_in_host_mode;
         preview_field_context = &output;
-        if (flush_video) _mm_setcsr(output.host_mode | _MM_FLUSH_ZERO_ON | 0x0040u);
+        if (flush_video) preview_fp_set(preview_fp_flush_subnormals(output.host_mode));
     }
     gui_rf_decoder_process(handle->core, video, count, first_sample, NULL, NULL);
-    if (flush_video) _mm_setcsr(output.host_mode);
+    if (flush_video) preview_fp_set(output.host_mode);
     preview_field_sink = saved_sink;
     preview_field_context = saved_context;
     preview_deliver_audio(&audio);

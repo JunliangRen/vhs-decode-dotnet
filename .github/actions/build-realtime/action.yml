@@ -1,5 +1,12 @@
 name: Build Realtime native
-description: Build the Windows x64 RF preview decoder with static DCA support
+description: Build the Windows RF preview decoder with static DCA support
+inputs:
+  architecture:
+    description: Native Windows architecture of the runner
+    default: x64
+  run-tests:
+    description: Run the native floating-point state test
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -15,14 +22,22 @@ runs:
     - uses: msys2/setup-msys2@v2
       id: msys
       with:
-        msystem: MINGW64
-        install: mingw-w64-x86_64-gcc make diffutils
+        msystem: ${{ inputs.architecture == 'arm64' && 'CLANGARM64' || 'MINGW64' }}
+        install: ${{ inputs.architecture == 'arm64' && 'mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-llvm make diffutils' || 'mingw-w64-x86_64-gcc make diffutils' }}
     - name: Build static FFmpeg DCA decoder (7.1.3)
       shell: msys2 {0}
       working-directory: build-deps/ffmpeg
+      env:
+        PREVIEW_ARCHITECTURE: ${{ inputs.architecture }}
       run: |
         set -eu
-        ./configure --prefix="$PWD/../prefix" --target-os=mingw32 --arch=x86_64 \
+        if [ "$PREVIEW_ARCHITECTURE" = arm64 ]; then
+          set -- --arch=aarch64 --cc=clang --ar=llvm-ar --nm=llvm-nm \
+            --ranlib=llvm-ranlib --strip=llvm-strip --disable-pthreads
+        else
+          set -- --arch=x86_64
+        fi
+        ./configure --prefix="$PWD/../prefix" --target-os=mingw32 "$@" \
           --disable-shared --enable-static --disable-autodetect --disable-programs \
           --disable-doc --disable-network --disable-x86asm --disable-everything \
           --disable-avdevice --disable-avfilter --disable-avformat --disable-swresample \
@@ -33,4 +48,12 @@ runs:
       shell: pwsh
       env:
         MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
-      run: ./tools/build-realtime-preview-native.ps1 -Compiler "$env:MSYS_ROOT/mingw64/bin/gcc.exe" -FfmpegPrefix build-deps/prefix
+        PREVIEW_ARCHITECTURE: ${{ inputs.architecture }}
+        RUN_NATIVE_TESTS: ${{ inputs.run-tests }}
+      run: |
+        $compiler = switch ($env:PREVIEW_ARCHITECTURE) {
+          'x64' { "$env:MSYS_ROOT/mingw64/bin/gcc.exe" }
+          'arm64' { "$env:MSYS_ROOT/clangarm64/bin/clang.exe" }
+          default { throw "Unsupported Realtime architecture $env:PREVIEW_ARCHITECTURE." }
+        }
+        ./tools/build-realtime-preview-native.ps1 -Compiler $compiler -FfmpegPrefix build-deps/prefix -RunTests:($env:RUN_NATIVE_TESTS -eq 'true')

@@ -80,8 +80,13 @@ static bool halfband_push(rf_halfband_t *stage, float sample, float *output) {
 
 /* Process the interior directly from the capture block. Each FIR window is
  * contiguous here; only the boundary samples require the history ring. */
+#if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("no-associative-math")))
+#endif
 static void halfband_interior(const int16_t *center, size_t count, float *restrict output) {
+#if defined(__clang__)
+#pragma clang fp reassociate(off) contract(off)
+#endif
     for (size_t i = 0; i < count; ++i, center += 2) {
         float terms[8];
         terms[0] = rf_halfband_coefficients[0] * center[0];

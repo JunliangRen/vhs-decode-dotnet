@@ -1,4 +1,15 @@
+using System.Runtime.InteropServices;
 using VHSDecode.Preview;
+
+if (args is [string architecture, _, _])
+{
+    if (!Enum.TryParse(architecture, ignoreCase: true, out Architecture expected)
+        || !OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != expected
+        || RuntimeInformation.ProcessArchitecture != expected)
+        throw new InvalidOperationException($"Expected native Windows {architecture}, found {RuntimeInformation.OSArchitecture}/{RuntimeInformation.ProcessArchitecture}.");
+}
+else if (args.Length != 0)
+    throw new ArgumentException("Expected architecture, PAL VHS RF path and report path.");
 
 foreach (int threads in new[] { 4, 8 })
 {
@@ -98,3 +109,6 @@ foreach (bool pal in new[] { false, true })
     if (fields < 4) throw new InvalidDataException($"Only {fields} CVBS fields on {options.Standard}.");
     Console.WriteLine($"{options.Standard} CVBS package preview produced {fields} fields.");
 }
+
+if (args.Length != 0)
+    RealtimeSustainedPalSmoke.Verify(args[1], args[2]);

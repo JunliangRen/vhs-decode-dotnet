@@ -7,12 +7,16 @@
     <PackageId>VHSDecode.Preview.Realtime</PackageId>
     <PackageVersion Condition="'$(PackageVersion)' == ''">$(Version)-preview.1</PackageVersion>
     <Authors>JunliangRen and contributors</Authors>
-    <Description>Streaming RF video and stereo audio preview for Windows x64.</Description>
+    <Description>Streaming RF video and stereo audio preview for Windows x64 and ARM64.</Description>
     <RepositoryUrl>https://github.com/JunliangRen/vhs-decode-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PreviewNative>$(MSBuildThisFileDirectory)../../artifacts/native/Release/win-x64/vhsdecode_realtime_preview.dll</PreviewNative>
+    <PreviewNativeRoot>$(MSBuildThisFileDirectory)../../artifacts/native/Release</PreviewNativeRoot>
+    <PreviewNativeX64>$(PreviewNativeRoot)/win-x64/vhsdecode_realtime_preview.dll</PreviewNativeX64>
+    <PreviewNativeArm64>$(PreviewNativeRoot)/win-arm64/vhsdecode_realtime_preview.dll</PreviewNativeArm64>
+    <PreviewRuntimeIdentifier Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</PreviewRuntimeIdentifier>
+    <PreviewRuntimeIdentifier Condition="'$(PreviewRuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</PreviewRuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="VHSDecode.Preview.Frames" />
@@ -21,12 +25,17 @@
     <None Update="README.md" Pack="true" PackagePath="" />
     <None Include="../VHSDecode.Preview.Native/liba52/COPYING" Pack="true" PackagePath="licenses/liba52/" />
     <None Update="licenses/COPYING.LGPLv2.1" Pack="true" PackagePath="licenses/FFmpeg/" />
-    <None Include="$(PreviewNative)" Condition="Exists('$(PreviewNative)')" Pack="true"
+    <None Include="$(PreviewNativeX64)" Condition="Exists('$(PreviewNativeX64)')" Pack="true"
           PackagePath="runtimes/win-x64/native/" Link="vhsdecode_realtime_preview.dll">
-      <CopyToOutputDirectory Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">PreserveNewest</CopyToOutputDirectory>
+      <CopyToOutputDirectory Condition="'$(PreviewRuntimeIdentifier)' == 'win-x64'">PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="$(PreviewNativeArm64)" Condition="Exists('$(PreviewNativeArm64)')" Pack="true"
+          PackagePath="runtimes/win-arm64/native/" Link="vhsdecode_realtime_preview.dll">
+      <CopyToOutputDirectory Condition="'$(PreviewRuntimeIdentifier)' == 'win-arm64'">PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
   <Target Name="RequireNativePreviewForPack" BeforeTargets="GenerateNuspec">
-    <Error Condition="!Exists('$(PreviewNative)')" Text="Build the win-x64 Realtime native DLL before packing." />
+    <Error Condition="!Exists('$(PreviewNativeX64)')" Text="Build the win-x64 Realtime native DLL before packing." />
+    <Error Condition="!Exists('$(PreviewNativeArm64)')" Text="Build the win-arm64 Realtime native DLL before packing." />
   </Target>
 </Project>

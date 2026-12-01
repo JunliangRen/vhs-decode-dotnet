@@ -97,7 +97,7 @@ IPP 2021.9.1 build, and macOS 15 and 26 validation workflow.
 
 ### Embedded RF file preview
 
-For live win-x64 input, reference the `VHSDecode.Preview.Realtime` NuGet package
+For live Windows x64 or ARM64 input, reference the `VHSDecode.Preview.Realtime` NuGet package
 from a .NET 11 host. See the [streaming API example](src/VHSDecode.Preview.Realtime/README.md).
 The Realtime preview NuGet workflow packs and tests an isolated published consumer.
 Publishing a GitHub release uploads the tested prerelease package to the repository

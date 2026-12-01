@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Tbc;
@@ -8,6 +9,18 @@ namespace VHSDecode.Tests;
 
 public sealed class PreviewFrameTests
 {
+    private static void RequireNativeRealtime()
+    {
+        bool available = OperatingSystem.IsWindows()
+            && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
+            && File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll"));
+        const string message = "The native Windows Realtime preview library was not staged.";
+        if (Environment.GetEnvironmentVariable("VHSDECODE_REQUIRE_REALTIME") == "1")
+            Assert.True(available, message);
+        else
+            Assert.SkipUnless(available, message);
+    }
+
     [Fact]
     public void BgraConversionUsesChromaFromTheSameField()
     {
@@ -205,10 +218,7 @@ public sealed class PreviewFrameTests
     [InlineData(true)]
     public void RealtimeCvbsLocksDirectCompositeAfterDiscontinuity(bool pal)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows()
-            && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64
-            && File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll")),
-            "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         const int rate = 20_000_000;
         var samples = CvbsTestSignal.Create(pal);
         var options = new RealtimePreviewOptions(PreviewSourceFormat.Cvbs,
@@ -255,10 +265,7 @@ public sealed class PreviewFrameTests
     [InlineData(true, true, true)]
     public void NtscCompositeRecoversPictureAndRequiresMeasuredBurst(bool restore, bool burst, bool transitions = false)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows() &&
-            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64 &&
-            File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll")),
-            "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         const int rate = 20_000_000;
         const double halfLine = rate * 1001.0 / (30_000 * 1050);
         const double omega = 2 * Math.PI * (315_000_000.0 / 88 + 200) / rate;
@@ -358,10 +365,7 @@ public sealed class PreviewFrameTests
     [InlineData(1, false, false, false)]
     public void NtscCompositeChecksVerticalsAgainstMeasuredPulses(int broadCount, bool drift, bool wideEq, bool recover)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows() &&
-            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64 &&
-            File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll")),
-            "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         const int rate = 20_000_000;
         const double halfLine = rate * 1001.0 / (30_000 * 1050);
         var samples = CvbsTestSignal.Create(false);
@@ -407,9 +411,7 @@ public sealed class PreviewFrameTests
     [InlineData(7)]
     public void NtscVhsKeepsParityAcrossDamagedLeadingEqualizers(int equalizers)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-            == System.Runtime.InteropServices.Architecture.X64 && File.Exists(Path.Combine(AppContext.BaseDirectory,
-            "vhsdecode_realtime_preview.dll")), "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         const int rate = 20_000_000;
         const double halfLine = rate * 1001.0 / (30_000 * 1050);
         var rf = CvbsTestSignal.Create(false);
@@ -450,9 +452,7 @@ public sealed class PreviewFrameTests
     public void NtscVhsRequiresPulseEvidenceInBothMissingFieldIntervals(
         int secondBroadCount, bool keepEqualizers, bool recover)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-            == System.Runtime.InteropServices.Architecture.X64 && File.Exists(Path.Combine(AppContext.BaseDirectory,
-            "vhsdecode_realtime_preview.dll")), "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         const int rate = 20_000_000;
         const double halfLine = rate * 1001.0 / (30_000 * 1050);
         var rf = CvbsTestSignal.Create(false);
@@ -493,9 +493,7 @@ public sealed class PreviewFrameTests
     [InlineData(5, 5)]
     public void PalVhsBufferedRecoveryRequiresMeasuredVerticalSync(int missingEqualizers, int missingBroads)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-            == System.Runtime.InteropServices.Architecture.X64 && File.Exists(Path.Combine(AppContext.BaseDirectory,
-            "vhsdecode_realtime_preview.dll")), "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
 
         const int rate = 20_000_000;
         const int line = 1280;
@@ -572,9 +570,7 @@ public sealed class PreviewFrameTests
     [Fact]
     public void HorizontalOnlyInputExpiresFieldLock()
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-            == System.Runtime.InteropServices.Architecture.X64 && File.Exists(Path.Combine(AppContext.BaseDirectory,
-            "vhsdecode_realtime_preview.dll")), "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         var options = new RealtimePreviewOptions(PreviewSourceFormat.Cvbs, PreviewVideoStandard.Pal, 20_000_000);
         using var session = new RealtimePreviewSession(options, _ => { });
         var samples = CvbsTestSignal.Create(true);
@@ -621,11 +617,7 @@ public sealed class PreviewFrameTests
     [InlineData(PreviewVideoStandard.Pal, 1, 40_000_000)]
     public void RealtimeVhsHiFiKeepsPcmAndSourceClockAcrossCalls(PreviewVideoStandard standard, int threads, int rate)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows()
-            && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-                == System.Runtime.InteropServices.Architecture.X64
-            && File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll")),
-            "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
 
         var options = new RealtimePreviewOptions(PreviewSourceFormat.Vhs, standard, rate)
         {
@@ -677,11 +669,7 @@ public sealed class PreviewFrameTests
     [InlineData(40_000_000, PreviewSourceFormat.Betamax, PreviewAudioTrack.BetamaxHiFi, 8)]
     public void RealtimeAvKeepsAudioClockWithNoVideoLock(int rate, PreviewSourceFormat source, PreviewAudioTrack track, int threads)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows()
-            && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-                == System.Runtime.InteropServices.Architecture.X64
-            && File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll")),
-            "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         var options = new RealtimePreviewOptions(source, PreviewVideoStandard.Ntsc, rate)
         {
             AudioTrack = track,
@@ -737,11 +725,7 @@ public sealed class PreviewFrameTests
     public void LaserDiscDigitalSilenceDoesNotFabricatePcmOnFinish(int rate, PreviewAudioTrack track,
         PreviewVideoStandard standard = PreviewVideoStandard.Ntsc)
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows()
-            && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-                == System.Runtime.InteropServices.Architecture.X64
-            && File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll")),
-            "The Windows x64 Realtime preview library was not staged.");
+        RequireNativeRealtime();
         var options = new RealtimePreviewOptions(PreviewSourceFormat.LaserDisc, standard, rate)
         {
             AudioTrack = track
