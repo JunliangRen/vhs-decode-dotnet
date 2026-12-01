@@ -12,12 +12,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Unable to determine the native compiler target
 if ($target -match '^x86_64-.*mingw') {
     $rid = 'win-x64'
     $compilerOptions = @('-flto=auto', '-static-libgcc')
-    $ffmpegSystemLibraries = @('-Wl,-Bstatic', '-latomic', '-lwinpthread', '-Wl,-Bdynamic')
+    $ffmpegLinkOptions = @('-Wl,--exclude-libs,ALL', '-Wl,-Bstatic', '-latomic', '-lwinpthread', '-Wl,-Bdynamic')
 }
 elseif ($target -match '^aarch64-.*(mingw|windows-gnu)') {
     $rid = 'win-arm64'
     $compilerOptions = @('-flto=thin')
-    $ffmpegSystemLibraries = @()
+    $ffmpegLinkOptions = @()
 }
 else {
     throw "Unsupported compiler target '$target'. Use MinGW-w64 GCC for Windows x64 or Clang for Windows ARM64."
@@ -46,8 +46,8 @@ foreach ($name in 'bit_allocate.c', 'bitstream.c', 'imdct.c', 'parse.c', 'downmi
 if ($FfmpegPrefix) {
     $prefix = (Resolve-Path -LiteralPath $FfmpegPrefix).Path
     $arguments += @('-DMISRC_HAVE_LD_DTS=1', "-I$prefix/include",
-        "$prefix/lib/libavcodec.a", "$prefix/lib/libavutil.a",
-        '-Wl,--exclude-libs,ALL', '-lm') + $ffmpegSystemLibraries + @('-lole32', '-luser32', '-lbcrypt')
+        "$prefix/lib/libavcodec.a", "$prefix/lib/libavutil.a", '-lm') +
+        $ffmpegLinkOptions + @('-lole32', '-luser32', '-lbcrypt')
 }
 & $compilerPath @arguments
 if ($LASTEXITCODE -ne 0) { throw "Native Realtime preview build failed for $rid." }
