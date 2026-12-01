@@ -46,13 +46,19 @@ runs:
           --disable-swscale --disable-postproc --enable-decoder=dca
         make -j4
         make install
-    - name: Build static FFmpeg DCA decoder (7.1.3) on Linux
-      if: runner.os == 'Linux'
+    - name: Build static FFmpeg DCA decoder (7.1.3) on Unix
+      if: runner.os == 'Linux' || runner.os == 'macOS'
       shell: bash
       working-directory: build-deps/ffmpeg
       run: |
         set -eu
-        ./configure --prefix="$PWD/../prefix" --enable-pic \
+        if [ "$RUNNER_OS" = macOS ]; then
+          export MACOSX_DEPLOYMENT_TARGET=15.0
+          set -- --cc=clang
+        else
+          set --
+        fi
+        ./configure --prefix="$PWD/../prefix" --enable-pic "$@" \
           --disable-shared --enable-static --disable-autodetect --disable-programs \
           --disable-doc --disable-network --disable-x86asm --disable-everything \
           --disable-avdevice --disable-avfilter --disable-avformat --disable-swresample \
@@ -68,6 +74,8 @@ runs:
       run: |
         $compiler = if ($IsLinux) {
           'gcc'
+        } elseif ($IsMacOS) {
+          'clang'
         } else {
           switch ($env:PREVIEW_ARCHITECTURE) {
             'x64' { "$env:MSYS_ROOT/mingw64/bin/gcc.exe" }

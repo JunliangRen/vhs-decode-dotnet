@@ -67,6 +67,14 @@ jobs:
             rid: linux-x64
             runner: ubuntu-22.04
             library: libvhsdecode_realtime_preview.so
+          - arch: arm64
+            rid: osx-arm64
+            runner: macos-15
+            library: libvhsdecode_realtime_preview.dylib
+          - arch: x64
+            rid: osx-x64
+            runner: macos-15-intel
+            library: libvhsdecode_realtime_preview.dylib
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
@@ -87,6 +95,20 @@ jobs:
         with:
           architecture: ${{ matrix.arch }}
           run-tests: 'true'
+      - name: Verify the macOS library architecture and dependencies
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          REALTIME_RID: ${{ matrix.rid }}
+          REALTIME_LIBRARY: ${{ matrix.library }}
+        run: |
+          library="artifacts/native/Release/$REALTIME_RID/$REALTIME_LIBRARY"
+          expected=arm64
+          if [ "$REALTIME_RID" = osx-x64 ]; then expected=x86_64; fi
+          test "$(lipo -archs "$library")" = "$expected"
+          dependencies=$(otool -L "$library")
+          printf '%s\n' "$dependencies"
+          printf '%s\n' "$dependencies" | awk 'NR > 2 && $1 !~ /^\/(usr\/lib|System\/Library)\// { print "Unexpected dylib dependency:", $1; failed = 1 } END { exit failed }'
       - name: Stage Linux dependencies for the shared test project
         if: runner.os == 'Linux'
         shell: bash
@@ -141,6 +163,14 @@ jobs:
         with:
           name: realtime-native-linux-x64
           path: artifacts/native/Release/linux-x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-native-osx-arm64
+          path: artifacts/native/Release/osx-arm64
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-native-osx-x64
+          path: artifacts/native/Release/osx-x64
       - name: Pack native and managed assets
         id: pack
         shell: pwsh
@@ -155,6 +185,8 @@ jobs:
             $native = @($package.Entries.FullName | Where-Object { $_ -like 'runtimes/*/native/*' } | Sort-Object)
             $expected = @(
               'runtimes/linux-x64/native/libvhsdecode_realtime_preview.so'
+              'runtimes/osx-arm64/native/libvhsdecode_realtime_preview.dylib'
+              'runtimes/osx-x64/native/libvhsdecode_realtime_preview.dylib'
               'runtimes/win-arm64/native/vhsdecode_realtime_preview.dll'
               'runtimes/win-x64/native/vhsdecode_realtime_preview.dll'
             )
@@ -194,6 +226,10 @@ jobs:
             runner: windows-11-arm
           - rid: linux-x64
             runner: ubuntu-22.04
+          - rid: osx-arm64
+            runner: macos-15
+          - rid: osx-x64
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:

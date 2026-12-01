@@ -8,7 +8,7 @@
     <PackageId>VHSDecode.Preview.Realtime</PackageId>
     <PackageVersion Condition="'$(PackageVersion)' == ''">$(Version)-preview.1</PackageVersion>
     <Authors>JunliangRen and contributors</Authors>
-    <Description>Streaming RF video and stereo audio preview for Windows x64 and ARM64 and Linux x64 (glibc).</Description>
+    <Description>Streaming RF video and stereo audio preview for Windows and macOS on x64 and ARM64, and Linux x64 (glibc).</Description>
     <RepositoryUrl>https://github.com/JunliangRen/vhs-decode-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
@@ -17,6 +17,8 @@
     <PreviewNativeX64>$(PreviewNativeRoot)/win-x64/vhsdecode_realtime_preview.dll</PreviewNativeX64>
     <PreviewNativeArm64>$(PreviewNativeRoot)/win-arm64/vhsdecode_realtime_preview.dll</PreviewNativeArm64>
     <PreviewNativeLinuxX64>$(PreviewNativeRoot)/linux-x64/libvhsdecode_realtime_preview.so</PreviewNativeLinuxX64>
+    <PreviewNativeMacX64>$(PreviewNativeRoot)/osx-x64/libvhsdecode_realtime_preview.dylib</PreviewNativeMacX64>
+    <PreviewNativeMacArm64>$(PreviewNativeRoot)/osx-arm64/libvhsdecode_realtime_preview.dylib</PreviewNativeMacArm64>
     <PreviewRuntimeIdentifier Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</PreviewRuntimeIdentifier>
     <PreviewRuntimeIdentifier Condition="'$(PreviewRuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</PreviewRuntimeIdentifier>
   </PropertyGroup>
@@ -39,10 +41,20 @@
           PackagePath="runtimes/linux-x64/native/" Link="libvhsdecode_realtime_preview.so">
       <CopyToOutputDirectory Condition="'$(PreviewRuntimeIdentifier)' == 'linux-x64'">PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="$(PreviewNativeMacX64)" Condition="Exists('$(PreviewNativeMacX64)')" Pack="true"
+          PackagePath="runtimes/osx-x64/native/" Link="libvhsdecode_realtime_preview.dylib">
+      <CopyToOutputDirectory Condition="'$(PreviewRuntimeIdentifier)' == 'osx-x64'">PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="$(PreviewNativeMacArm64)" Condition="Exists('$(PreviewNativeMacArm64)')" Pack="true"
+          PackagePath="runtimes/osx-arm64/native/" Link="libvhsdecode_realtime_preview.dylib">
+      <CopyToOutputDirectory Condition="'$(PreviewRuntimeIdentifier)' == 'osx-arm64'">PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
   <Target Name="RequireNativePreviewForPack" BeforeTargets="GenerateNuspec">
     <Error Condition="!Exists('$(PreviewNativeX64)')" Text="Build the win-x64 Realtime native DLL before packing." />
     <Error Condition="!Exists('$(PreviewNativeArm64)')" Text="Build the win-arm64 Realtime native DLL before packing." />
     <Error Condition="!Exists('$(PreviewNativeLinuxX64)')" Text="Build the linux-x64 Realtime native library before packing." />
+    <Error Condition="!Exists('$(PreviewNativeMacX64)')" Text="Build the osx-x64 Realtime native library before packing." />
+    <Error Condition="!Exists('$(PreviewNativeMacArm64)')" Text="Build the osx-arm64 Realtime native library before packing." />
   </Target>
 </Project>

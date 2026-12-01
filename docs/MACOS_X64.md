@@ -22,8 +22,10 @@ downloadable x64 macOS headers and static libraries. Automatic VHS and
 LaserDisc file decode and TBC file preview use IPP when its bridge loads.
 When the bridge is unavailable, automatic selection uses Exact. An explicit
 IPP request reports the failure. HiFi selects IPP for supported quadrature
-decodes. CVBS IPP is opt-in. For Intel macOS preview, use the seekable TBC
-file preview through `--preview-server` or the embedded file API.
+decodes. CVBS IPP is opt-in. For seekable TBC file preview, use
+`--preview-server` or the embedded file API. For streaming RF, the
+`VHSDecode.Preview.Realtime` NuGet package carries an `osx-x64` native library
+and uses its own native decoder.
 
 ## Build and verify
 
