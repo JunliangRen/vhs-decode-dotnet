@@ -17,7 +17,7 @@ def get(opener, base, path):
         return response.read()
 
 
-def verify(cli, fixture, work, backend):
+def verify(cli, fixture, work, backend, environment=None):
     work.mkdir(parents=True)
     preview_input = work / "preview.s16"
     # Use whole pairs of the fixture's 313-line fields and span three HLS windows.
@@ -34,7 +34,7 @@ def verify(cli, fixture, work, backend):
         process = subprocess.Popen(
             [*command, "vhs", "--pal", "--preview-server", "--preview-port", "0",
              "--threads", "2", "--compat-version", "v0.4.0", str(preview_input)],
-            stdout=console, stderr=subprocess.STDOUT, cwd=work)
+            stdout=console, stderr=subprocess.STDOUT, cwd=work, env=environment)
         try:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:

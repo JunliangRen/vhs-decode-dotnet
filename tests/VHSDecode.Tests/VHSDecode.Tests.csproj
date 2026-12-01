@@ -19,6 +19,10 @@
     <None Include="..\..\artifacts\native\Tests\linux-x64\ipp-probe-fixtures\*.so" CopyToOutputDirectory="PreserveNewest" Link="ipp-probe-fixtures\%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-x64'">
+    <None Include="..\..\artifacts\native\Tests\osx-x64\ipp-probe-fixtures\*.dylib" CopyToOutputDirectory="PreserveNewest" Link="ipp-probe-fixtures\%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />

@@ -23,7 +23,7 @@
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).exe" DestinationFiles="$(TargetDir)hifi-decode.exe" />
   </Target>
 
-  <Target Name="CreateLinuxDecodeAliases" AfterTargets="Publish" Condition="('$(RuntimeIdentifier)' == 'linux-x64' Or '$(RuntimeIdentifier)' == 'linux-arm64') And Exists('$(PublishDir)$(AssemblyName)')">
+  <Target Name="CreateUnixDecodeAliases" AfterTargets="Publish" Condition="('$(RuntimeIdentifier)' == 'linux-x64' Or '$(RuntimeIdentifier)' == 'linux-arm64' Or '$(RuntimeIdentifier)' == 'osx-x64') And Exists('$(PublishDir)$(AssemblyName)')">
     <Copy SourceFiles="$(PublishDir)$(AssemblyName)" DestinationFiles="$(PublishDir)vhs-decode" />
     <Copy SourceFiles="$(PublishDir)$(AssemblyName)" DestinationFiles="$(PublishDir)cvbs-decode" />
     <Copy SourceFiles="$(PublishDir)$(AssemblyName)" DestinationFiles="$(PublishDir)ld-decode" />
@@ -33,6 +33,13 @@
   <Target Name="ValidateLinuxNativeAssets" BeforeTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or '$(RuntimeIdentifier)' == 'linux-arm64'">
     <Error Condition="!Exists('..\..\artifacts\native\Release\$(RuntimeIdentifier)\libsndfile.so')" Text="Missing $(RuntimeIdentifier) libsndfile sidecar. Run tools/build-linux-release.ps1 on glibc Linux before publishing." />
     <Error Condition="!Exists('..\..\artifacts\native\Release\$(RuntimeIdentifier)\libsoxr.so')" Text="Missing $(RuntimeIdentifier) libsoxr sidecar. Run tools/build-linux-release.ps1 on glibc Linux before publishing." />
+  </Target>
+
+  <Target Name="ValidateMacOsX64NativeAssets" BeforeTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'osx-x64'">
+    <ItemGroup>
+      <MacOsNativeAsset Include="libsndfile.dylib;libsoxr.dylib;libvhsdecode_ipp.dylib" />
+    </ItemGroup>
+    <Error Condition="!Exists('..\..\artifacts\native\Release\osx-x64\%(MacOsNativeAsset.Identity)')" Text="Missing osx-x64 %(MacOsNativeAsset.Identity). Run tools/build-macos-release.py native on Intel macOS before publishing." />
   </Target>
 
 </Project>

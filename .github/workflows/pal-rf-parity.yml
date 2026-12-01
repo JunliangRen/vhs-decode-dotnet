@@ -66,6 +66,9 @@ jobs:
           - name: macOS ARM64
             rid: osx-arm64
             runner: macos-15
+          - name: macOS Intel
+            rid: osx-x64
+            runner: macos-15-intel
           - name: Windows ARM64
             rid: win-arm64
             runner: windows-11-arm
@@ -93,7 +96,7 @@ jobs:
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
           fixture/pal-vhs.s16 rf-output --platform ${{ matrix.rid }}
       - name: Verify automatic Exact fallback without a native accelerator
-        if: matrix.rid == 'linux-arm64' || matrix.rid == 'win-arm64'
+        if: matrix.rid == 'linux-arm64' || matrix.rid == 'win-arm64' || matrix.rid == 'osx-x64'
         run: >-
           python -B tools/verify-pal-rf.py decode
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
@@ -201,7 +204,7 @@ jobs:
           path: runs
       - run: >-
           python3 -B tools/compare-pal-rf.py
-          runs/pal-vhs-linux-x64 runs/pal-vhs-linux-arm64 runs/pal-vhs-osx-arm64 runs/pal-vhs-win-arm64
+          runs/pal-vhs-linux-x64 runs/pal-vhs-linux-arm64 runs/pal-vhs-osx-arm64 runs/pal-vhs-osx-x64 runs/pal-vhs-win-arm64
           --report comparison.json
       - name: Save the comparison report
         if: always()

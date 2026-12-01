@@ -1,0 +1,138 @@
+name: Intel macOS file decode
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'third_party/**'
+      - 'docs/MACOS_X64.md'
+      - 'THIRD-PARTY-NOTICES.md'
+      - 'global.json'
+      - 'Directory.*'
+      - '.github/workflows/macos-x64-release.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'third_party/**'
+      - 'docs/MACOS_X64.md'
+      - 'THIRD-PARTY-NOTICES.md'
+      - 'global.json'
+      - 'Directory.*'
+      - '.github/workflows/macos-x64-release.yml'
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  linux-reference:
+    name: Decode the shared PAL fixture with Linux x64 IPP
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Build the pinned Linux bridge and decoder
+        shell: pwsh
+        run: |
+          ./tools/build-ipp-native-linux.ps1
+          dotnet build src/VHSDecode.Cli/VHSDecode.Cli.csproj -c Release -r linux-x64
+      - name: Save the native IPP reference
+        run: |
+          python3 -B tools/verify-pal-rf.py generate reference/pal-vhs.s16
+          python3 -B tools/verify-macos-release.py linux-reference \
+            src/VHSDecode.Cli/bin/Release/net11.0/linux-x64/decode.dll reference/pal-vhs.s16 reference/linux-ipp
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-x64-linux-ipp-reference
+          path: reference/
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: Build and verify on ${{ matrix.runner }}
+    needs: linux-reference
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-x64-linux-ipp-reference
+          path: reference
+      - name: Install build tools and the file-preview encoder when needed
+        run: |
+          for executable in cmake ninja pkg-config; do
+            command -v "$executable" || brew install "${executable/pkg-config/pkgconf}"
+          done
+          command -v ffmpeg && command -v ffprobe || brew install ffmpeg
+      - name: Check the packaging and output verification unit tests
+        run: python -B -m unittest discover -s tools/tests -p 'test_macos_*.py' -v
+      - name: Build and run the native IPP bridge tests
+        run: python -B tools/build-macos-release.py native
+      - name: Exercise IPP kernels, loader failures, file preview and audio on .NET
+        env:
+          VHSDECODE_REQUIRE_IPP: '1'
+        run: |
+          tests=tests/VHSDecode.Tests/VHSDecode.Tests.csproj
+          dotnet test --project "$tests" -c Release -r osx-x64 \
+            --filter-namespace VHSDecode.Tests.Ipp --minimum-expected-tests 120 --timeout 12m \
+            --report-trx --results-directory "$PWD/results/ipp"
+          dotnet test --project "$tests" -c Release -r osx-x64 --no-build \
+            --filter-class VHSDecode.Tests.VhsRealFftPlanTests \
+            --filter-class VHSDecode.Tests.HiFiRunnerTests \
+            --filter-class VHSDecode.Tests.CvbsReceiverTests \
+            --filter-class VHSDecode.Tests.LibsndfilePcm16SampleLoaderTests \
+            --minimum-expected-tests 120 --timeout 12m \
+            --report-trx --results-directory "$PWD/results/decode"
+      - name: Publish, extract, and verify the Intel macOS package
+        run: |
+          python -B tools/build-macos-release.py package
+          mkdir -p extracted
+          tar -xzf artifacts/release/vhs-decode-dotnet-osx-x64.tar.gz -C extracted
+          python -B tools/verify-macos-release.py package extracted/vhs-decode-dotnet-osx-x64 \
+            reference/pal-vhs.s16 package-smoke reference/linux-ipp
+      - name: Save test results and RF comparisons
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: intel-macos-results-${{ matrix.runner }}
+          path: |
+            results/**/*.trx
+            package-smoke/**/*.json
+            package-smoke/**/*.log
+            package-smoke/**/*.console.txt
+            package-smoke/**/console.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Save the verified Intel macOS package
+        uses: actions/upload-artifact@v7
+        with:
+          name: vhs-decode-dotnet-osx-x64-${{ matrix.runner }}
+          path: artifacts/release/vhs-decode-dotnet-osx-x64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
