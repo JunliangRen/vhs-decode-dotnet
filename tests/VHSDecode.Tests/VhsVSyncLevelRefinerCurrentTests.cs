@@ -287,7 +287,7 @@ public sealed class VhsVSyncLevelRefinerCurrentTests
             BlankSampleCount: 100);
 
         VideoOutputConverter adjusted =
-            session.TbcFieldDecoder.ApplyCurrentVhsVSyncLevels(refinement, current);
+            session.TbcFieldDecoder.FieldSynchronizer.ApplyCurrentVhsVSyncLevels(refinement, current);
 
         Assert.Equal(0.0, adjusted.Ire0);
         Assert.Equal(1.0, adjusted.HzIre);
@@ -313,7 +313,7 @@ public sealed class VhsVSyncLevelRefinerCurrentTests
             BlankLevel: double.NaN);
 
         VideoOutputConverter adjusted =
-            session.TbcFieldDecoder.ApplyCurrentVhsLevels(rejected, current);
+            session.TbcFieldDecoder.FieldSynchronizer.ApplyCurrentVhsLevels(rejected, current);
 
         Assert.Same(current, adjusted);
     }

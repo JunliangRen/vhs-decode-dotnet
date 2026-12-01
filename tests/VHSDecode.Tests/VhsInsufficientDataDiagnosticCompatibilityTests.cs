@@ -1,4 +1,3 @@
-using System.Reflection;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
@@ -80,12 +79,15 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
             },
             PreviousVhsFieldNumber = 7,
             PreviousVhsFieldReadLocation = 0,
-            ChromaRotationIndex = 1,
-            PreviousBurstDetectedLine = -1,
-            ChromaAfcCarrierHz = 629_000.0,
-            ChromaAfcPhaseRadians = 0.25,
-            ChromaAfcPhaseCarrierHz = 628_500.0,
-            ChromaAfcPhaseCarrierRadians = 0.5
+            Chroma = state.Chroma with
+            {
+                ChromaRotationIndex = 1,
+                PreviousBurstDetectedLine = -1,
+                ChromaAfcCarrierHz = 629_000.0,
+                ChromaAfcPhaseRadians = 0.25,
+                ChromaAfcPhaseCarrierHz = 628_500.0,
+                ChromaAfcPhaseCarrierRadians = 0.5
+            }
         });
 
         Assert.Throws<TbcFieldDecodeRecoveryException>(() =>
@@ -99,15 +101,15 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
         TbcFieldDecodeState recovered = session.TbcFieldDecoder.CaptureState();
         Assert.Null(recovered.PreviousVhsFieldNumber);
         Assert.Null(recovered.PreviousVhsFieldReadLocation);
-        Assert.Equal(0, recovered.PreviousBurstDetectedLine);
+        Assert.Equal(0, recovered.Chroma.PreviousBurstDetectedLine);
         Assert.Equal(100, recovered.SyncHistory.PreviousSyncConfidence);
         Assert.Equal(100.0, recovered.SyncHistory.PreviousFirstHSyncLocation);
         Assert.Equal(0, recovered.SyncHistory.PreviousFirstHSyncReadLocation);
-        Assert.Equal(1, recovered.ChromaRotationIndex);
-        Assert.Equal(629_000.0, recovered.ChromaAfcCarrierHz);
-        Assert.Equal(0.25, recovered.ChromaAfcPhaseRadians);
-        Assert.Equal(628_500.0, recovered.ChromaAfcPhaseCarrierHz);
-        Assert.Equal(0.5, recovered.ChromaAfcPhaseCarrierRadians);
+        Assert.Equal(1, recovered.Chroma.ChromaRotationIndex);
+        Assert.Equal(629_000.0, recovered.Chroma.ChromaAfcCarrierHz);
+        Assert.Equal(0.25, recovered.Chroma.ChromaAfcPhaseRadians);
+        Assert.Equal(628_500.0, recovered.Chroma.ChromaAfcPhaseCarrierHz);
+        Assert.Equal(0.5, recovered.Chroma.ChromaAfcPhaseCarrierRadians);
 
         var error = new StringWriter();
         session.RuntimeReporter = new DecodeRuntimeReporter(TextWriter.Null, error);
@@ -141,10 +143,6 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
     private static TbcFieldDecodeRecoveryException InvokeInsufficientDataCheck(
         TbcFieldDecodePipeline pipeline)
     {
-        MethodInfo? method = typeof(TbcFieldDecodePipeline).GetMethod(
-            "ThrowIfInsufficientFieldData",
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(method);
         var span = new RfDecodedSpan(
             StartSample: 0,
             Input: new double[1_000],
@@ -152,8 +150,9 @@ public sealed class VhsInsufficientDataDiagnosticCompatibilityTests : IDisposabl
             DemodRaw: []);
         var pulses = new Pulse[] { new(900, 10) };
 
-        TargetInvocationException wrapper = Assert.Throws<TargetInvocationException>(() =>
-            method.Invoke(pipeline, [span, pulses, 100.0, 10.0, 100]));
-        return Assert.IsType<TbcFieldDecodeRecoveryException>(wrapper.InnerException);
+        bool hasPreviousField = pipeline.CaptureState().PreviousVhsFieldNumber.HasValue;
+        return Assert.Throws<TbcFieldDecodeRecoveryException>(() =>
+            pipeline.FieldSynchronizer.ThrowIfInsufficientFieldData(
+                span, pulses, 100.0, 10.0, 100, hasPreviousField, pipeline.DiagnosticLogger));
     }
 }

@@ -1,4 +1,3 @@
-using System.Reflection;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
@@ -21,7 +20,6 @@ public sealed class VhsCurrentFieldStateTests
             equalizingPulseUs: 2.5,
             vsyncPulseUs: 8.0);
         var converter = new VideoOutputConverter(0.0, 1.0, 256, -40.0, 10.0);
-        var spec = new TbcFrameSpec("NTSC", 4, 7, 4_000_000.0, null, null, null, null);
         var waveform = new double[300];
         Array.Fill(waveform, -40.0, 101, 53);
         waveform[right ? 183 : 136] = 200.0;
@@ -38,19 +36,10 @@ public sealed class VhsCurrentFieldStateTests
 
         LineLocationResult Refine(UpstreamBehaviorProfile profile)
         {
-            var pipeline = new TbcFieldDecodePipeline(
-                analyzer,
-                new TbcFieldRenderer(spec, converter),
-                converter,
-                "NTSC",
-                TbcDropoutDetectionOptions.Disabled,
-                hSyncRefineOptions: right ? HSyncRefineOptions.Default : HSyncRefineOptions.LeftOnly,
-                decodeType: "vhs",
-                upstreamBehaviorProfile: profile,
-                activeVideoStartUs: 10.5);
-            return (LineLocationResult)typeof(TbcFieldDecodePipeline)
-                .GetMethod("RefineLineLocationsFromHSync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(pipeline, [span, lines, converter, -20.0])!;
+            var refiner = new TbcHSyncRefiner(
+                analyzer, "NTSC", right ? HSyncRefineOptions.Default : HSyncRefineOptions.LeftOnly,
+                "vhs", profile, useApproxFloat32Sync: false);
+            return refiner.Refine(span, lines, converter, -20.0);
         }
     }
 
@@ -62,8 +51,12 @@ public sealed class VhsCurrentFieldStateTests
         ParsedCommand command = new CommandLineParser().Parse(
             CliSpecs.Vhs, ["--pal", "--compat-version", profile, "--chroma_AFC", "input.s16", "output"]);
         using DecodeSession session = DecodeSessionFactory.Create(command);
-        TbcFieldDecodePipeline pipeline = session.TbcFieldDecoder;
-        pipeline.RestoreStateForRetry(pipeline.CaptureState() with
+        var chroma = new VhsFieldChroma(
+            session.TbcRenderer,
+            session.TbcFieldDecoder.ChromaFieldOptions,
+            profile == "current" ? UpstreamBehaviorProfile.Current : UpstreamBehaviorProfile.V040,
+            session.TbcFieldDecoder.ChromaBurstResamplingKernel);
+        chroma.Restore(chroma.Capture() with
         {
             ChromaAfcCarrierHz = 630_000.0,
             ChromaAfcPhaseRadians = 0.25,
@@ -71,11 +64,9 @@ public sealed class VhsCurrentFieldStateTests
             ChromaAfcPhaseCarrierRadians = 0.125
         });
 
-        typeof(TbcFieldDecodePipeline)
-            .GetMethod("CommitChromaStateCore", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(pipeline, [0, 7, null]);
+        chroma.Commit(0, 7, carrierEstimate: null);
 
-        TbcFieldDecodeState state = pipeline.CaptureState();
+        VhsFieldChromaState state = chroma.Capture();
         Assert.Equal(expectedHz, state.ChromaAfcPhaseCarrierHz);
         Assert.Equal(expectedPhase, state.ChromaAfcPhaseCarrierRadians);
         Assert.Equal(630_000.0, state.ChromaAfcCarrierHz);

@@ -197,8 +197,8 @@ public sealed class VhsSyncDetectorCurrentTests
     public void ApproxFloat32RadixQuantilesMatchExactWideningBitForBit()
     {
         var random = new Random(431_552);
-        int[] highHistogram = new int[VhsSyncDetector.RadixHistogramWidth];
-        int[] middleHistograms = new int[VhsSyncDetector.RadixHistogramWidth * 2];
+        int[] highHistogram = new int[VhsSyncRadixHistogram.RadixHistogramWidth];
+        int[] middleHistograms = new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2];
         foreach (int length in new[] { 33, 257, 1_024, 8_193 })
         {
             for (int iteration = 0; iteration < 32; iteration++)
@@ -218,7 +218,7 @@ public sealed class VhsSyncDetectorCurrentTests
                 int syncTarget = (int)(length * 0.05);
                 int blankingTarget = (int)(length * 0.25);
                 (double expectedSync, double expectedBlanking) =
-                    VhsSyncDetector.SelectLevelQuantilesRadix(
+                    VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                         widened,
                         new double[length],
                         highHistogram,
@@ -226,7 +226,7 @@ public sealed class VhsSyncDetectorCurrentTests
                         syncTarget,
                         blankingTarget);
                 (double actualSync, double actualBlanking) =
-                    VhsSyncDetector.SelectLevelQuantilesRadixFloat32(
+                    VhsSyncLevelQuantiles.SelectLevelQuantilesRadixFloat32(
                         source,
                         new double[length],
                         new double[length],
@@ -295,20 +295,20 @@ public sealed class VhsSyncDetectorCurrentTests
         })
         {
             (double expectedSync, double expectedBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadix(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                     widened,
                     new double[Length],
-                    new int[VhsSyncDetector.RadixHistogramWidth],
-                    new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                     syncTarget,
                     blankingTarget);
             (double actualSync, double actualBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadixFloat32(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadixFloat32(
                     source,
                     new double[Length],
                     new double[Length],
-                    new int[VhsSyncDetector.RadixHistogramWidth],
-                    new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                     syncTarget,
                     blankingTarget);
 
@@ -337,11 +337,11 @@ public sealed class VhsSyncDetectorCurrentTests
         int syncTarget = (int)(Length * 0.05);
         int blankingTarget = (int)(Length * 0.25);
         (double expectedSync, double expectedBlanking) =
-            VhsSyncDetector.SelectLevelQuantilesRadix(
+            VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                 widened,
                 new double[Length],
-                new int[VhsSyncDetector.RadixHistogramWidth],
-                new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                 syncTarget,
                 blankingTarget);
         var workerHistograms = new int[MaximumWorkers * 4_096];
@@ -350,26 +350,26 @@ public sealed class VhsSyncDetectorCurrentTests
         foreach (int workers in new[] { 2, 4, 8, 20 })
         {
             (double firstSync, double firstBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadixFloat32Parallel(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadixFloat32Parallel(
                     source,
                     source.Length,
                     new double[Length],
                     new double[Length],
-                    new int[VhsSyncDetector.RadixHistogramWidth],
-                    new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                     workerHistograms,
                     workerFlags,
                     syncTarget,
                     blankingTarget,
                     workers);
             (double secondSync, double secondBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadixFloat32Parallel(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadixFloat32Parallel(
                     source,
                     source.Length,
                     new double[Length],
                     new double[Length],
-                    new int[VhsSyncDetector.RadixHistogramWidth],
-                    new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                     workerHistograms,
                     workerFlags,
                     syncTarget,
@@ -413,30 +413,30 @@ public sealed class VhsSyncDetectorCurrentTests
         int syncTarget = (int)(Length * 0.05);
         int blankingTarget = (int)(Length * 0.25);
         (double expectedSync, double expectedBlanking) =
-            VhsSyncDetector.SelectLevelQuantilesRadix(
+            VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                 widened,
                 new double[Length],
-                new int[VhsSyncDetector.RadixHistogramWidth],
-                new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                 syncTarget,
                 blankingTarget);
         (double sequentialSync, double sequentialBlanking) =
-            VhsSyncDetector.SelectLevelQuantilesRadixFloat32(
+            VhsSyncLevelQuantiles.SelectLevelQuantilesRadixFloat32(
                 source,
                 new double[Length],
                 new double[Length],
-                new int[VhsSyncDetector.RadixHistogramWidth],
-                new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                 syncTarget,
                 blankingTarget);
         (double parallelSync, double parallelBlanking) =
-            VhsSyncDetector.SelectLevelQuantilesRadixFloat32Parallel(
+            VhsSyncLevelQuantiles.SelectLevelQuantilesRadixFloat32Parallel(
                 source,
                 source.Length,
                 new double[Length],
                 new double[Length],
-                new int[VhsSyncDetector.RadixHistogramWidth],
-                new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                 new int[4 * 4_096],
                 new int[4],
                 syncTarget,
@@ -476,12 +476,12 @@ public sealed class VhsSyncDetectorCurrentTests
                 + (((index * 37) % 23) * 0.125f);
         }
 
-        float[] expected = VhsSyncDetector.ConvolveBoxcarSameFloat32(
+        float[] expected = VhsSyncBoxcar.ConvolveBoxcarSameFloat32(
             input,
             windowSize: 9,
             allowAvx);
         var actual = new float[expected.Length];
-        VhsSyncDetector.ConvolveBoxcarSameParallelFloat32(
+        VhsSyncBoxcar.ConvolveBoxcarSameParallelFloat32(
             input,
             windowSize: 9,
             actual,
@@ -515,11 +515,11 @@ public sealed class VhsSyncDetectorCurrentTests
             };
         }
 
-        float[] expected = VhsSyncDetector.ConvolveBoxcarSameFloat32(
+        float[] expected = VhsSyncBoxcar.ConvolveBoxcarSameFloat32(
             input,
             windowSize: 9,
             allowAvx: false);
-        float[] actual = VhsSyncDetector.ConvolveBoxcarSameFloat32(
+        float[] actual = VhsSyncBoxcar.ConvolveBoxcarSameFloat32(
             input,
             windowSize: 9,
             allowAvx: true);
@@ -579,7 +579,7 @@ public sealed class VhsSyncDetectorCurrentTests
             var actualFalls = new List<int>();
             var actualRises = new List<int>();
 
-            VhsSyncDetector.FindPreciseEdgesOnValidGrid(
+            VhsSyncEdgeDetector.FindPreciseEdgesOnValidGrid(
                 widened,
                 preciseMidpoint,
                 falls,
@@ -590,7 +590,7 @@ public sealed class VhsSyncDetectorCurrentTests
                 expectedFalls,
                 expectedRises,
                 allowAvx: false);
-            VhsSyncDetector.FindPreciseEdgesOnValidGridFloat32(
+            VhsSyncEdgeDetector.FindPreciseEdgesOnValidGridFloat32(
                 filtered,
                 preciseMidpoint,
                 falls,
@@ -654,7 +654,7 @@ public sealed class VhsSyncDetectorCurrentTests
                  })
         {
             (int[] expectedFalls, int[] expectedRises) =
-                VhsSyncDetector.FindInitialEdgesSequentialFloat32(
+                VhsSyncEdgeDetector.FindInitialEdgesSequentialFloat32(
                     filtered,
                     slicerLevel,
                     minimumWidth: 2.25,
@@ -662,7 +662,7 @@ public sealed class VhsSyncDetectorCurrentTests
                     initialCapacity: 4,
                     allowAvx: false);
             (int[] actualFalls, int[] actualRises) =
-                VhsSyncDetector.FindInitialEdgesSequentialFloat32(
+                VhsSyncEdgeDetector.FindInitialEdgesSequentialFloat32(
                     filtered,
                     slicerLevel,
                     minimumWidth: 2.25,
@@ -755,7 +755,7 @@ public sealed class VhsSyncDetectorCurrentTests
         }
 
         (double syncSum, double porchSum) =
-            VhsSyncDetector.SumSelectedLevelsInUpstreamOrder(
+            VhsSyncLevelEstimator.SumSelectedLevelsInUpstreamOrder(
                 syncLevels,
                 porchLevels,
                 selected,
@@ -784,7 +784,7 @@ public sealed class VhsSyncDetectorCurrentTests
         {
             _ = PoisonReductionStack();
             (double syncSum, double porchSum) =
-                VhsSyncDetector.SumSelectedLevelsInUpstreamOrder(
+                VhsSyncLevelEstimator.SumSelectedLevelsInUpstreamOrder(
                     syncLevels,
                     porchLevels,
                     selected,
@@ -816,7 +816,7 @@ public sealed class VhsSyncDetectorCurrentTests
             JitterTolerance);
         var actual = Enumerable.Repeat(int.MinValue, Count + 3).ToArray();
 
-        VhsSyncDetector.FillOrderedGridSupportCounts(
+        VhsSyncEdgeDetector.FillOrderedGridSupportCounts(
             falls,
             Count,
             EffectiveLineLength,
@@ -870,7 +870,7 @@ public sealed class VhsSyncDetectorCurrentTests
         var avxFalls = new List<int> { int.MinValue };
         var avxRises = new List<int> { int.MaxValue };
 
-        VhsSyncDetector.FindPreciseEdgesOnValidGrid(
+        VhsSyncEdgeDetector.FindPreciseEdgesOnValidGrid(
             filtered,
             preciseMidpoint: 0.0,
             falls,
@@ -881,7 +881,7 @@ public sealed class VhsSyncDetectorCurrentTests
             scalarFalls,
             scalarRises,
             allowAvx: false);
-        VhsSyncDetector.FindPreciseEdgesOnValidGrid(
+        VhsSyncEdgeDetector.FindPreciseEdgesOnValidGrid(
             filtered,
             preciseMidpoint: 0.0,
             falls,
@@ -929,7 +929,7 @@ public sealed class VhsSyncDetectorCurrentTests
         var fallingEdges = new List<int>();
         var risingEdges = new List<int>();
 
-        VhsSyncDetector.FindPreciseEdgesOnValidGrid(
+        VhsSyncEdgeDetector.FindPreciseEdgesOnValidGrid(
             filtered,
             preciseMidpoint: 0.0,
             falls: [0],
@@ -1128,13 +1128,13 @@ public sealed class VhsSyncDetectorCurrentTests
             double[] expectedWork = source.ToArray();
             double[] actualWork = source.ToArray();
             (double expectedSync, double expectedBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesSequential(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesSequential(
                     expectedWork,
                     syncTarget,
                     blankingTarget,
                     length);
             (double actualSync, double actualBlanking) =
-                VhsSyncDetector.SelectLevelQuantiles(
+                VhsSyncLevelQuantiles.SelectLevelQuantiles(
                     actualWork,
                     syncTarget,
                     blankingTarget,
@@ -1178,13 +1178,13 @@ public sealed class VhsSyncDetectorCurrentTests
             double[] expectedWork = source.ToArray();
             double[] actualWork = source.ToArray();
             (double expectedSync, double expectedBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesSequential(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesSequential(
                     expectedWork,
                     syncTarget,
                     blankingTarget,
                     length);
             (double actualSync, double actualBlanking) =
-                VhsSyncDetector.SelectLevelQuantiles(
+                VhsSyncLevelQuantiles.SelectLevelQuantiles(
                     actualWork,
                     syncTarget,
                     blankingTarget,
@@ -1229,16 +1229,16 @@ public sealed class VhsSyncDetectorCurrentTests
                 int blankingTarget = (int)(length * 0.25);
                 double[] expectedWork = source.ToArray();
                 double[] actualWork = new double[length];
-                var highHistogram = new int[VhsSyncDetector.RadixHistogramWidth];
-                var middleHistograms = new int[VhsSyncDetector.RadixHistogramWidth * 2];
+                var highHistogram = new int[VhsSyncRadixHistogram.RadixHistogramWidth];
+                var middleHistograms = new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2];
                 (double expectedSync, double expectedBlanking) =
-                    VhsSyncDetector.SelectLevelQuantiles(
+                    VhsSyncLevelQuantiles.SelectLevelQuantiles(
                         expectedWork,
                         syncTarget,
                         blankingTarget,
                         length);
                 (double actualSync, double actualBlanking) =
-                    VhsSyncDetector.SelectLevelQuantilesRadix(
+                    VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                         source,
                         actualWork,
                         highHistogram,
@@ -1270,8 +1270,8 @@ public sealed class VhsSyncDetectorCurrentTests
             unchecked((long)0xFFF8000000000042UL)
         ];
         var random = new Random(341);
-        var highHistogram = new int[VhsSyncDetector.RadixHistogramWidth];
-        var middleHistograms = new int[VhsSyncDetector.RadixHistogramWidth * 2];
+        var highHistogram = new int[VhsSyncRadixHistogram.RadixHistogramWidth];
+        var middleHistograms = new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2];
         for (int iteration = 0; iteration < 128; iteration++)
         {
             int length = 33 + random.Next(4_096);
@@ -1288,13 +1288,13 @@ public sealed class VhsSyncDetectorCurrentTests
             double[] expectedWork = source.ToArray();
             double[] actualWork = new double[length];
             (double expectedSync, double expectedBlanking) =
-                VhsSyncDetector.SelectLevelQuantiles(
+                VhsSyncLevelQuantiles.SelectLevelQuantiles(
                     expectedWork,
                     syncTarget,
                     blankingTarget,
                     length);
             (double actualSync, double actualBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadix(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                     source,
                     actualWork,
                     highHistogram,
@@ -1359,7 +1359,7 @@ public sealed class VhsSyncDetectorCurrentTests
         const int maximumWorkers = 20;
         var workerHistograms = Enumerable.Repeat(
             int.MinValue,
-            maximumWorkers * VhsSyncDetector.RadixHistogramWidth * 2).ToArray();
+            maximumWorkers * VhsSyncRadixHistogram.RadixHistogramWidth * 2).ToArray();
         var workerFlags = Enumerable.Repeat(int.MinValue, maximumWorkers).ToArray();
 
         foreach (double[] source in sources)
@@ -1380,11 +1380,11 @@ public sealed class VhsSyncDetectorCurrentTests
             int blankingTarget = (int)(source.Length * 0.25);
             var expectedScratch = new double[source.Length];
             (double expectedSync, double expectedBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadix(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadix(
                     source,
                     expectedScratch,
-                    new int[VhsSyncDetector.RadixHistogramWidth],
-                    new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                     syncTarget,
                     blankingTarget);
 
@@ -1400,12 +1400,12 @@ public sealed class VhsSyncDetectorCurrentTests
             {
                 var actualScratch = new double[source.Length];
                 (double actualSync, double actualBlanking) =
-                    VhsSyncDetector.SelectLevelQuantilesRadixParallel(
+                    VhsSyncLevelQuantiles.SelectLevelQuantilesRadixParallel(
                         backing,
                         source.Length,
                         actualScratch,
-                        new int[VhsSyncDetector.RadixHistogramWidth],
-                        new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                        new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                        new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                         workerHistograms,
                         workerFlags,
                         syncTarget,
@@ -1427,12 +1427,12 @@ public sealed class VhsSyncDetectorCurrentTests
 
                 var denseScratch = new double[source.Length];
                 (double denseSync, double denseBlanking) =
-                    VhsSyncDetector.SelectLevelQuantilesRadixParallel(
+                    VhsSyncLevelQuantiles.SelectLevelQuantilesRadixParallel(
                         backing,
                         source.Length,
                         denseScratch,
-                        new int[VhsSyncDetector.RadixHistogramWidth],
-                        new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                        new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                        new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                         workerHistograms,
                         workerFlags,
                         syncTarget,
@@ -1482,7 +1482,7 @@ public sealed class VhsSyncDetectorCurrentTests
             int blankingTarget = (int)(length * 0.25);
             double[] expectedScratch = source.ToArray();
             (double expectedSync, double expectedBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesSequential(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesSequential(
                     expectedScratch,
                     syncTarget,
                     blankingTarget,
@@ -1490,16 +1490,16 @@ public sealed class VhsSyncDetectorCurrentTests
             var actualScratch = Enumerable.Repeat(double.NaN, length).ToArray();
             var workerHistograms = Enumerable.Repeat(
                 int.MinValue,
-                workers * VhsSyncDetector.RadixHistogramWidth * 2).ToArray();
+                workers * VhsSyncRadixHistogram.RadixHistogramWidth * 2).ToArray();
             var workerFlags = Enumerable.Repeat(int.MinValue, workers).ToArray();
 
             (double actualSync, double actualBlanking) =
-                VhsSyncDetector.SelectLevelQuantilesRadixParallel(
+                VhsSyncLevelQuantiles.SelectLevelQuantilesRadixParallel(
                     source,
                     source.Length,
                     actualScratch,
-                    new int[VhsSyncDetector.RadixHistogramWidth],
-                    new int[VhsSyncDetector.RadixHistogramWidth * 2],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth],
+                    new int[VhsSyncRadixHistogram.RadixHistogramWidth * 2],
                     workerHistograms,
                     workerFlags,
                     syncTarget,
@@ -1636,7 +1636,7 @@ public sealed class VhsSyncDetectorCurrentTests
         double[] filtered = [1.0, -1.0, 1.0, -1.0, 1.0];
         var crossings = new List<int>();
 
-        Assert.False(VhsSyncDetector.TryFillThresholdCrossingsPartition(
+        Assert.False(VhsSyncEdgeDetector.TryFillThresholdCrossingsPartition(
             filtered,
             start: 0,
             end: filtered.Length - 1,
@@ -1646,7 +1646,7 @@ public sealed class VhsSyncDetectorCurrentTests
         Assert.Equal([0, ~1], crossings);
 
         crossings.Clear();
-        Assert.True(VhsSyncDetector.TryFillThresholdCrossingsPartition(
+        Assert.True(VhsSyncEdgeDetector.TryFillThresholdCrossingsPartition(
             filtered,
             start: 0,
             end: filtered.Length - 1,
@@ -1663,7 +1663,7 @@ public sealed class VhsSyncDetectorCurrentTests
         int windowSize,
         long[] expectedBits)
     {
-        double[] actual = VhsSyncDetector.ConvolveBoxcarSame(input, windowSize);
+        double[] actual = VhsSyncBoxcar.ConvolveBoxcarSame(input, windowSize);
 
         Assert.Equal(
             expectedBits,
@@ -1778,9 +1778,9 @@ public sealed class VhsSyncDetectorCurrentTests
     private static void AssertParallelNineTapMatchesScalar(double[] input, int workers)
     {
         double[] expected = ConvolveBoxcarNineTapScalar(input);
-        double[] serial = VhsSyncDetector.ConvolveBoxcarSame(input, windowSize: 9);
+        double[] serial = VhsSyncBoxcar.ConvolveBoxcarSame(input, windowSize: 9);
         var actual = new double[expected.Length];
-        VhsSyncDetector.ConvolveBoxcarSameParallel(
+        VhsSyncBoxcar.ConvolveBoxcarSameParallel(
             input,
             windowSize: 9,
             actual,
@@ -1794,7 +1794,7 @@ public sealed class VhsSyncDetectorCurrentTests
             expected.Select(BitConverter.DoubleToInt64Bits),
             actual.Select(BitConverter.DoubleToInt64Bits));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            VhsSyncDetector.ConvolveBoxcarSameParallel(
+            VhsSyncBoxcar.ConvolveBoxcarSameParallel(
                 input,
                 windowSize: 9,
                 actual,

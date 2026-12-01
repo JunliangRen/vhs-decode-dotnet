@@ -41,15 +41,41 @@ public sealed class LaserDiscInverseOwnershipTests
         Check(spectrum);
 
         var disposable = new Complex[length];
-        long allocatingStart = GC.GetAllocatedBytesForCurrentThread();
-        Complex[] allocated = demodulator.InverseLaserDiscFullSpectrum(disposable, useDuccExact: false);
-        long allocatingBytes = GC.GetAllocatedBytesForCurrentThread() - allocatingStart;
-        long disposableStart = GC.GetAllocatedBytesForCurrentThread();
-        demodulator.InverseLaserDiscFullSpectrumInPlace(disposable, useDuccExact: false);
-        long disposableBytes = GC.GetAllocatedBytesForCurrentThread() - disposableStart;
+        // Both inverse paths reuse transform scratch. Measure their steady-state
+        // allocations without charging occasional runtime costs to either path.
+        for (int i = 0; i < 8; i++)
+        {
+            _ = MeasureAllocating();
+            _ = MeasureDisposable();
+        }
+
+        long allocatingBytes = long.MaxValue;
+        long disposableBytes = long.MaxValue;
+        for (int i = 0; i < 3; i++)
+        {
+            allocatingBytes = Math.Min(allocatingBytes, MeasureAllocating());
+            disposableBytes = Math.Min(disposableBytes, MeasureDisposable());
+        }
+
         Assert.True(allocatingBytes - disposableBytes >= length * 16L,
-            $"Disposable inverse saved {allocatingBytes - disposableBytes} bytes, expected at least {length * 16L}.");
-        GC.KeepAlive(allocated);
+            $"Disposable inverse saved {allocatingBytes - disposableBytes} bytes "
+            + $"({allocatingBytes} allocating, {disposableBytes} in place), expected at least {length * 16L}.");
+
+        long MeasureAllocating()
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            Complex[] allocated = demodulator.InverseLaserDiscFullSpectrum(disposable, useDuccExact: false);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            GC.KeepAlive(allocated);
+            return bytes;
+        }
+
+        long MeasureDisposable()
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            demodulator.InverseLaserDiscFullSpectrumInPlace(disposable, useDuccExact: false);
+            return GC.GetAllocatedBytesForCurrentThread() - start;
+        }
 
         void Check(Complex[] input)
         {

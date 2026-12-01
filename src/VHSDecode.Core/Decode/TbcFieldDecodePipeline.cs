@@ -1,7 +1,5 @@
 using System.Numerics;
 using System.Runtime.ExceptionServices;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text.Json;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Dsp;
@@ -9,38 +7,6 @@ using VHSDecode.Core.Formats;
 using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
-
-public sealed record HSyncRefineOptions(bool Enabled, bool UseRightHSync)
-{
-    public static HSyncRefineOptions Default { get; } = new(true, true);
-
-    public static HSyncRefineOptions LeftOnly { get; } = new(true, false);
-
-    public static HSyncRefineOptions Disabled { get; } = new(false, false);
-}
-
-public sealed record SyncDetectionOptions(
-    bool DetectLevels,
-    int LevelDetectDivisor,
-    bool UseSavedLevels = false,
-    bool ClampDcOffset = false,
-    bool UseFallbackVSync = false,
-    bool RelaxedLine0 = false,
-    bool CvbsAutoSync = false)
-{
-    public static SyncDetectionOptions Disabled { get; } = new(false, 1);
-}
-
-internal sealed record SyncPreparedSpan(
-    RfDecodedSpan Span,
-    double Threshold,
-    bool UsedSavedLevels = false,
-    VideoOutputConverter? ConverterOverride = null,
-    bool ExplicitThreshold = false,
-    double DeferredVideoDcOffset = 0.0)
-{
-    internal CvbsReceiver.Sync? ReceiverSync { get; init; }
-}
 
 internal sealed record TbcFieldDecodeState(
     (double SyncLevel, double BlankLevel)? LastDetectedSyncLevels,
@@ -50,12 +16,7 @@ internal sealed record TbcFieldDecodeState(
     VideoOutputConverter CurrentVhsVideoOutput,
     long? PreviousAnalogAudioStartSample,
     long PreviousAnalogAudioFieldNumber,
-    int? ChromaRotationIndex,
-    int PreviousBurstDetectedLine,
-    double? ChromaAfcCarrierHz,
-    double ChromaAfcPhaseRadians,
-    double? ChromaAfcPhaseCarrierHz,
-    double ChromaAfcPhaseCarrierRadians,
+    VhsFieldChromaState Chroma,
     VideoOutputConverter? LaserDiscAgcConverter,
     VideoOutputConverter? LaserDiscSyncConverter,
     TbcFieldSyncSnapshot SyncHistory,
@@ -72,13 +33,10 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     private const int MaximumOutputFirstLine = 4;
     private const int LineLocationLookahead = 10;
     private const int VhsChromaPhaseAnalysisFirstLine = 1;
-    private const int DcOffsetLowPassWorkspaceCapacity = 2;
     private const int VhsWavefrontWorkspaceCapacity = 2;
-    private static readonly Action<string, string> IgnoreDiagnostic = static (_, _) => { };
     private readonly SyncAnalyzer _syncAnalyzer;
     internal TbcFieldSyncRecovery SyncRecovery { get; }
-    private readonly List<ClassifiedSyncPulse> _classifiedPulseWorkspace = [];
-    private readonly List<ClassifiedSyncPulse> _refinedPulseWorkspace = [];
+    internal TbcFieldSynchronizer FieldSynchronizer { get; }
     private readonly TbcFieldRenderer _renderer;
     private readonly VideoOutputConverter _videoOutput;
     private readonly string _system;
@@ -93,13 +51,13 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     private readonly LaserDiscPalPilotRefiner? _laserDiscPalPilotRefiner;
     internal double? LaserDiscPalPilotFrequencyMHz => _laserDiscPalPilotRefiner?.PilotMHz;
     private readonly LaserDiscNtscBurstRefineOptions? _laserDiscNtscBurstRefineOptions;
-    private readonly HSyncRefineOptions _hSyncRefineOptions;
+    internal TbcHSyncRefiner HSyncRefiner { get; }
     private readonly SyncDetectionOptions _syncDetectionOptions;
     private readonly bool _decodeLaserDiscVbi;
     private readonly bool _decodeVbiData;
     private readonly bool _preserveRawMetricSources;
     private readonly VhsChromaFieldOptions? _chromaFieldOptions;
-    private readonly VhsChromaCarrierTableCache? _chromaCarrierTableCache;
+    private readonly VhsFieldChroma _chroma;
     private readonly VsyncSerrationDetector? _vsyncSerrationDetector;
     private readonly VhsSyncDetector? _vhsSyncDetector;
     private readonly VhsVSyncLevelRefiner? _vhsVSyncLevelRefiner;
@@ -108,15 +66,11 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     private readonly DspBackend _dspBackend;
     private readonly bool _useApproxFloat32Sync;
     private readonly bool _useApproxFloat32FieldPayloads;
-    private readonly ExactLengthDoubleWorkspaceCache _dcOffsetLowPassWorkspaces =
-        new(DcOffsetLowPassWorkspaceCapacity);
-    private readonly ExactLengthDoubleWorkspaceCache _chromaPhaseAnalysisWorkspaces = new(1);
     private readonly ExactLengthDoubleWorkspaceCache _chromaFieldResamplingWorkspaces = new(1);
-    private readonly ExactLengthDoubleWorkspaceCache _videoFieldResamplingWorkspaces = new(1);
+    private readonly TbcFieldPayloadRenderer _payloadRenderer;
     private readonly ExactLengthDoubleWorkspacePool _vhsWavefrontChromaWorkspaces =
         new(VhsWavefrontWorkspaceCapacity);
-    private readonly ExactLengthDoubleWorkspacePool _vhsWavefrontVideoWorkspaces =
-        new(VhsWavefrontWorkspaceCapacity);
+    private readonly VhsFieldWavefront _vhsWavefront;
     private readonly TbcFieldOutputBufferPool? _fieldOutputBufferPool;
     private readonly string? _decodeType;
     private readonly double? _framesPerSecond;
@@ -124,86 +78,15 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     private readonly bool _debug;
     private readonly int _inputBlockCutSamples;
     private readonly int _workerThreads;
-    private (double SyncLevel, double BlankLevel)? _lastDetectedSyncLevels;
-    private bool _vhsLineLocationIssues;
-    private (double SyncLevel, double BlankLevel)? _delayedCvbsSyncLevels;
-    private VideoOutputConverter _currentCvbsOutputConverter;
-    private VideoOutputConverter _currentVhsVideoOutput;
     private long? _previousAnalogAudioStartSample;
     private long _previousAnalogAudioFieldNumber;
-    private int? _chromaRotationIndex;
-    private int _previousBurstDetectedLine;
-    private double? _chromaAfcCarrierHz;
-    private double _chromaAfcPhaseRadians;
-    private double? _chromaAfcPhaseCarrierHz;
-    private double _chromaAfcPhaseCarrierRadians;
     private VideoOutputConverter? _laserDiscAgcConverter;
-    private VideoOutputConverter? _laserDiscSyncConverter;
     private double _laserDiscNtscPhaseAdjustMedian;
     private int? _previousLaserDiscPalFieldPhaseId;
     private IReadOnlyDictionary<int, double>? _previousLaserDiscPalPhaseAdjustments;
     private int _previousLaserDiscSkipCheckScore;
-    private bool _vhsPulseSearchInitialized;
     private int? _previousVhsFieldNumber;
     private long? _previousVhsFieldReadLocation;
-
-    internal sealed class PendingVhsField : IDisposable
-    {
-        private Func<TbcDecodedField>? _complete;
-        private readonly Task? _inputDependentWork;
-
-        internal PendingVhsField(
-            long startSample,
-            double? nextFieldOffsetSamples,
-            Func<TbcDecodedField> complete,
-            Task? inputDependentWork = null)
-        {
-            ArgumentNullException.ThrowIfNull(complete);
-            StartSample = startSample;
-            NextFieldOffsetSamples = nextFieldOffsetSamples;
-            _complete = complete;
-            _inputDependentWork = inputDependentWork;
-        }
-
-        internal long StartSample { get; }
-
-        internal double? NextFieldOffsetSamples { get; }
-
-        internal void PrepareNextRead()
-            => DrainTask(_inputDependentWork);
-
-        internal TbcDecodedField Complete()
-        {
-            Func<TbcDecodedField>? complete = Interlocked.Exchange(ref _complete, null);
-            if (complete is null)
-            {
-                throw new InvalidOperationException("Pending VHS field has already been completed or discarded.");
-            }
-
-            PrepareNextRead();
-            return complete();
-        }
-
-        public void Dispose()
-        {
-            Func<TbcDecodedField>? complete = Interlocked.Exchange(ref _complete, null);
-            if (complete is null)
-            {
-                return;
-            }
-
-            PrepareNextRead();
-            try
-            {
-                TbcDecodedField field = complete();
-                field.ReleaseOutputBuffers();
-            }
-            catch
-            {
-                // A discarded speculative field cannot replace the earlier outcome.
-            }
-        }
-    }
 
     private sealed record FieldDecodeStart(
         TbcDecodedField? CompletedField,
@@ -271,13 +154,12 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             ? null
             : new LaserDiscPalPilotRefiner(syncAnalyzer.SampleRateMHz, syncAnalyzer.NominalLineLength,
                 laserDiscPilotRefineOptions.PilotMHz);
-        _hSyncRefineOptions = hSyncRefineOptions ?? HSyncRefineOptions.Disabled;
+        HSyncRefiner = new TbcHSyncRefiner(
+            syncAnalyzer, system, hSyncRefineOptions ?? HSyncRefineOptions.Disabled,
+            decodeType, upstreamBehaviorProfile, useApproxFloat32Sync);
         _syncDetectionOptions = syncDetectionOptions ?? SyncDetectionOptions.Disabled;
         SyncRecovery = new TbcFieldSyncRecovery(syncAnalyzer, decodeType, system, renderer.FrameSpec.OutputLineCount,
             renderer.UseCvbsReceiver, decodeLaserDiscVbi, fieldOrderConfidence, _syncDetectionOptions);
-        _delayedCvbsSyncLevels = renderer.LastCvbsSyncLevels;
-        _currentCvbsOutputConverter = videoOutput;
-        _currentVhsVideoOutput = videoOutput;
         _decodeLaserDiscVbi = decodeLaserDiscVbi;
         _decodeVbiData = decodeLaserDiscVbi || decodeVbiData;
         _preserveRawMetricSources = preserveRawMetricSources;
@@ -289,10 +171,14 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                     ? null
                     : checked(chromaFieldOptions.OutputLineLength * chromaFieldOptions.OutputLineCount))
             : null;
-        _chromaCarrierTableCache = chromaFieldOptions is null
-            ? null
-            : new VhsChromaCarrierTableCache();
-        _chromaRotationIndex = chromaFieldOptions?.InitialChromaRotationIndex;
+        _chroma = new VhsFieldChroma(
+            renderer, chromaFieldOptions, upstreamBehaviorProfile,
+            useApproxFloat32FieldPayloads ? TbcSampleResamplingKernel.CatmullRom4Float32 : TbcSampleResamplingKernel.KaiserSinc16);
+        _vhsWavefront = new VhsFieldWavefront(
+            renderer, _chroma, SyncRecovery.History, _dropoutOptions, videoOutput,
+            decodeType, system, useApproxFloat32FieldPayloads, DetectDropouts);
+        _payloadRenderer = new TbcFieldPayloadRenderer(
+            renderer, _laserDiscFieldLevels, videoOutput, useApproxFloat32FieldPayloads, DetectDropouts);
         _laserDiscNtscBurstRefineOptions = laserDiscNtscBurstRefineOptions;
         _vsyncSerrationDetector = vsyncSerrationDetector;
         _decodeType = decodeType;
@@ -351,6 +237,35 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         _workerThreads = workerThreads >= 0
             ? workerThreads
             : throw new ArgumentOutOfRangeException(nameof(workerThreads));
+        FieldSynchronizer = new TbcFieldSynchronizer(
+            _syncAnalyzer,
+            SyncRecovery,
+            HSyncRefiner,
+            new TbcFieldSyncSettings(
+                _decodeType,
+                _system,
+                _upstreamBehaviorProfile,
+                _syncDetectionOptions,
+                _renderer.FrameSpec.OutputLineCount,
+                _inputBlockCutSamples,
+                _renderer.UseCvbsReceiver,
+                CanDeferCvbsOutputConversion,
+                _decodeLaserDiscVbi,
+                _decodeVbiData,
+                _preserveRawMetricSources,
+                _useApproxFloat32Sync,
+                _useApproxFloat32FieldPayloads,
+                _debug),
+            _videoOutput,
+            renderer.Ire0Adjust,
+            _vhsSyncDetector,
+            _vhsVSyncLevelRefiner,
+            _vsyncSerrationDetector,
+            _vhsFieldLevelState,
+            _laserDiscPalPilotRefiner)
+        {
+            DelayedCvbsSyncLevels = renderer.LastCvbsSyncLevels
+        };
     }
 
     public bool HasChromaOutput => _chromaFieldOptions is not null;
@@ -424,27 +339,22 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     internal TbcFieldDecodeState CaptureState()
     {
         return new TbcFieldDecodeState(
-            _lastDetectedSyncLevels,
-            _vhsLineLocationIssues,
-            _delayedCvbsSyncLevels,
-            Volatile.Read(ref _currentCvbsOutputConverter),
-            _currentVhsVideoOutput,
+            FieldSynchronizer.LastDetectedSyncLevels,
+            FieldSynchronizer.VhsLineLocationIssues,
+            FieldSynchronizer.DelayedCvbsSyncLevels,
+            CurrentCvbsOutputConverter,
+            FieldSynchronizer.CurrentVhsVideoOutput,
             _previousAnalogAudioStartSample,
             _previousAnalogAudioFieldNumber,
-            _chromaRotationIndex,
-            _previousBurstDetectedLine,
-            _chromaAfcCarrierHz,
-            _chromaAfcPhaseRadians,
-            _chromaAfcPhaseCarrierHz,
-            _chromaAfcPhaseCarrierRadians,
+            _chroma.Capture(),
             _laserDiscAgcConverter,
-            _laserDiscSyncConverter,
+            FieldSynchronizer.LaserDiscSyncConverter,
             SyncRecovery.History.Capture(),
             _laserDiscNtscPhaseAdjustMedian,
             _previousLaserDiscPalFieldPhaseId,
             _previousLaserDiscPalPhaseAdjustments,
             _previousLaserDiscSkipCheckScore,
-            _vhsPulseSearchInitialized,
+            FieldSynchronizer.VhsPulseSearchInitialized,
             _previousVhsFieldNumber,
             _previousVhsFieldReadLocation);
     }
@@ -468,35 +378,30 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         => _vhsWavefrontChromaWorkspaces.RetainedCount;
 
     internal int CreatedVhsWavefrontVideoWorkspaceCount
-        => _vhsWavefrontVideoWorkspaces.CreatedCount;
+        => _vhsWavefront.CreatedVideoWorkspaceCount;
 
     internal int RetainedVhsWavefrontVideoWorkspaceCount
-        => _vhsWavefrontVideoWorkspaces.RetainedCount;
+        => _vhsWavefront.RetainedVideoWorkspaceCount;
 
     internal void RestoreStateForRetry(TbcFieldDecodeState state)
     {
         VideoOutputConverter? adjustedAgcConverter = _laserDiscAgcConverter;
-        _lastDetectedSyncLevels = state.LastDetectedSyncLevels;
-        _vhsLineLocationIssues = state.VhsLineLocationIssues;
-        _delayedCvbsSyncLevels = state.DelayedCvbsSyncLevels;
-        Volatile.Write(ref _currentCvbsOutputConverter, state.CurrentCvbsOutputConverter);
-        _currentVhsVideoOutput = state.CurrentVhsVideoOutput;
+        FieldSynchronizer.LastDetectedSyncLevels = state.LastDetectedSyncLevels;
+        FieldSynchronizer.VhsLineLocationIssues = state.VhsLineLocationIssues;
+        FieldSynchronizer.DelayedCvbsSyncLevels = state.DelayedCvbsSyncLevels;
+        CurrentCvbsOutputConverter = state.CurrentCvbsOutputConverter;
+        FieldSynchronizer.CurrentVhsVideoOutput = state.CurrentVhsVideoOutput;
         _previousAnalogAudioStartSample = state.PreviousAnalogAudioStartSample;
         _previousAnalogAudioFieldNumber = state.PreviousAnalogAudioFieldNumber;
-        _chromaRotationIndex = state.ChromaRotationIndex;
-        _previousBurstDetectedLine = state.PreviousBurstDetectedLine;
-        _chromaAfcCarrierHz = state.ChromaAfcCarrierHz;
-        _chromaAfcPhaseRadians = state.ChromaAfcPhaseRadians;
-        _chromaAfcPhaseCarrierHz = state.ChromaAfcPhaseCarrierHz;
-        _chromaAfcPhaseCarrierRadians = state.ChromaAfcPhaseCarrierRadians;
+        _chroma.Restore(state.Chroma);
         _laserDiscAgcConverter = adjustedAgcConverter ?? state.LaserDiscAgcConverter;
-        _laserDiscSyncConverter = state.LaserDiscSyncConverter;
+        FieldSynchronizer.LaserDiscSyncConverter = state.LaserDiscSyncConverter;
         SyncRecovery.History.Restore(state.SyncHistory);
         _laserDiscNtscPhaseAdjustMedian = state.LaserDiscNtscPhaseAdjustMedian;
         _previousLaserDiscPalFieldPhaseId = state.PreviousLaserDiscPalFieldPhaseId;
         _previousLaserDiscPalPhaseAdjustments = state.PreviousLaserDiscPalPhaseAdjustments;
         _previousLaserDiscSkipCheckScore = state.PreviousLaserDiscSkipCheckScore;
-        _vhsPulseSearchInitialized = state.VhsPulseSearchInitialized;
+        FieldSynchronizer.VhsPulseSearchInitialized = state.VhsPulseSearchInitialized;
         _previousVhsFieldNumber = state.PreviousVhsFieldNumber;
         _previousVhsFieldReadLocation = state.PreviousVhsFieldReadLocation;
     }
@@ -737,7 +642,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             // the VHS field-number, diagnostic, and color-killer context.
             _previousVhsFieldNumber = null;
             _previousVhsFieldReadLocation = null;
-            _previousBurstDetectedLine = 0;
+            _chroma.ResetBurstDetection();
             throw;
         }
     }
@@ -834,7 +739,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         {
             _previousVhsFieldNumber = null;
             _previousVhsFieldReadLocation = null;
-            _previousBurstDetectedLine = 0;
+            _chroma.ResetBurstDetection();
             throw;
         }
     }
@@ -847,12 +752,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
     internal VideoOutputConverter CurrentCvbsOutputConverter
     {
-        get => Volatile.Read(ref _currentCvbsOutputConverter);
-        set
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            Volatile.Write(ref _currentCvbsOutputConverter, value);
-        }
+        get => FieldSynchronizer.CurrentCvbsOutputConverter;
+        set => FieldSynchronizer.CurrentCvbsOutputConverter = value;
     }
 
     private TbcDecodedField DecodeCore(
@@ -982,7 +883,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         {
             // Upstream starts the next field before downscaling the current one,
             // so a clamp measurement is first visible to the following decode.
-            _delayedCvbsSyncLevels = previouslyRenderedCvbsLevels;
+            FieldSynchronizer.DelayedCvbsSyncLevels = previouslyRenderedCvbsLevels;
         }
 
         return decoded;
@@ -998,356 +899,26 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         bool overlapLaserDiscRenderDropout,
         bool parallelizeLaserDiscLines)
     {
-        RfDecodedSpan span = prepared.Span;
-        bool isVhs = string.Equals(_decodeType, "vhs", StringComparison.Ordinal);
-        if (isVhs)
-        {
-            // Upstream leaves this set when field processing exits before a
-            // trustworthy line-location result is produced.
-            _vhsLineLocationIssues = true;
-        }
-
-        double threshold = prepared.Threshold;
-        if (_useApproxFloat32Sync && prepared.ExplicitThreshold)
-        {
-            throw new NotSupportedException(
-                "The aggressive Approx float32 sync path does not support an explicit sync threshold; no partial fallback was performed.");
-        }
-        VideoOutputConverter activeVideoOutput = prepared.ConverterOverride
-            ?? _laserDiscAgcConverter
-            ?? _laserDiscSyncConverter
-            ?? _videoOutput;
-        double[] pulseReference = span.VideoLowPass ?? span.Video;
-        VhsSyncDetectionResult? currentVhsSync = null;
-        IReadOnlyList<Pulse> rawPulses;
-        if (prepared.ReceiverSync is { } receiverSync)
-        {
-            rawPulses = receiverSync.Pulses;
-        }
-        else if (_vhsSyncDetector is not null && !prepared.ExplicitThreshold)
-        {
-            if (_useApproxFloat32Sync)
-            {
-                float[] float32PulseReference = span.VideoLowPassFloat32
-                    ?? throw new InvalidOperationException(
-                        "The aggressive Approx sync contract did not provide a float32 low-pass field buffer.");
-                if (float32PulseReference.Length != span.SampleCount)
-                {
-                    throw new InvalidOperationException(
-                        "The aggressive Approx float32 sync buffer length did not match the decoded field span.");
-                }
-
-                currentVhsSync = _vhsSyncDetector.DetectApproxFloat32(
-                    float32PulseReference,
-                    detectLevels: !prepared.UsedSavedLevels,
-                    syncTipEstimate: activeVideoOutput.Ire0,
-                    blankingEstimate: activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre));
-            }
-            else
-            {
-                currentVhsSync = _vhsSyncDetector.Detect(
-                    pulseReference,
-                    detectLevels: !prepared.UsedSavedLevels,
-                    syncTipEstimate: activeVideoOutput.Ire0,
-                    blankingEstimate: activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre));
-            }
-            rawPulses = currentVhsSync.Pulses
-                .Select(static pulse => new Pulse(pulse.Start, pulse.Length))
-                .ToArray();
-            activeVideoOutput = ApplyCurrentVhsLevels(currentVhsSync, activeVideoOutput);
-            threshold = activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre / 2.0);
-        }
-        else
-        {
-            rawPulses = FindRawPulses(pulseReference, threshold);
-        }
-
-        if (string.Equals(_decodeType, "ld", StringComparison.Ordinal)
-            && rawPulses.Count == 0
-            && fieldNumber == 0
-            && !prepared.ExplicitThreshold)
-        {
-            double ire0 = LaserDiscFieldLevels.Percentile(pulseReference, 15.0);
-            _laserDiscSyncConverter = new VideoOutputConverter(
-                ire0,
-                activeVideoOutput.HzIre,
-                activeVideoOutput.OutputZero,
-                activeVideoOutput.VSyncIre,
-                activeVideoOutput.OutputScale);
-            activeVideoOutput = _laserDiscSyncConverter;
-            threshold = activeVideoOutput.IreToHz(-20.0);
-            rawPulses = FindRawPulses(pulseReference, threshold);
-        }
-
-        CvbsReceiver.VBlankAcquisition? acquisition = prepared.ReceiverSync?.Acquisition;
-        double? trackedCvbsLineZero = acquisition?.LineZero;
-        bool? trackedParity = acquisition?.IsFirstField;
-        if (_renderer.UseCvbsReceiver && SyncRecovery.History.PreviousCvbsEndLineAbsoluteSample is { } expected
-            && SyncRecovery.History.PreviousDetectedFirstField is { } previousParity)
-        {
-            double syncSpan = prepared.ReceiverSync is { } receiverLevels ? receiverLevels.Blank - receiverLevels.Tip : 0;
-            trackedCvbsLineZero = CvbsReceiver.TrackLineZero(pulseReference, expected - span.StartSample,
-                _syncAnalyzer.NominalLineLength, _syncAnalyzer.SampleRateHz, SyncRecovery.History.FieldLineCount(!previousParity), syncSpan);
-            if (trackedCvbsLineZero.HasValue)
-            {
-                trackedParity = !previousParity;
-            }
-            else if (CvbsReceiver.AcquireSync(pulseReference, _syncAnalyzer.SampleRateHz, _syncAnalyzer.NominalLineLength,
-                FirstCvbsBlanking, RecoverCvbsBlanking) is { } reacquired)
-            {
-                // Once the horizontal clock loses lock, select the separator
-                // for vertical acquisition instead of trusting the last field.
-                rawPulses = reacquired.Pulses;
-                threshold = reacquired.Threshold;
-                acquisition = reacquired.Acquisition;
-                trackedCvbsLineZero = acquisition?.LineZero;
-                trackedParity = acquisition?.IsFirstField;
-            }
-        }
-
-        if (string.Equals(_decodeType, "cvbs", StringComparison.Ordinal) && prepared.ReceiverSync is null
-            && !trackedCvbsLineZero.HasValue)
-        {
-            CvbsPulseDetectionResult? cvbsPulses = CvbsPulseDetector.Refine(
-                pulseReference,
-                rawPulses,
-                threshold,
-                _syncAnalyzer,
-                activeVideoOutput);
-            rawPulses = cvbsPulses?.Pulses ?? [];
-            threshold = cvbsPulses?.Threshold ?? threshold;
-        }
-        else if (string.Equals(_decodeType, "ld", StringComparison.Ordinal))
-        {
-            CvbsPulseDetectionResult? laserDiscPulses = CvbsPulseDetector.RefineLaserDisc(
-                pulseReference,
-                rawPulses,
-                threshold,
-                _syncAnalyzer,
-                activeVideoOutput);
-            rawPulses = laserDiscPulses?.Pulses ?? [];
-            threshold = laserDiscPulses?.Threshold ?? threshold;
-        }
-
-        if (rawPulses.Count == 0 && !trackedCvbsLineZero.HasValue)
-        {
-            bool recoverAsMissingFieldStart = string.Equals(
-                    _decodeType,
-                    "vhs",
-                    StringComparison.Ordinal)
-                && _vhsPulseSearchInitialized
-                && !_syncDetectionOptions.UseFallbackVSync;
-            throw SyncRecovery.CreateFailure(
-                recoverAsMissingFieldStart
-                    ? TbcFieldDecodeRecoveryKind.NoFirstHSync
-                    : TbcFieldDecodeRecoveryKind.NoSyncPulses,
-                recoverAsMissingFieldStart
-                    ? "No field start was detected after VHS pulse search initialization."
-                    : "No sync pulses were detected in the decoded span.");
-        }
-
-        if (string.Equals(_decodeType, "vhs", StringComparison.Ordinal))
-        {
-            _vhsPulseSearchInitialized = true;
-        }
-
-        SyncTiming timing = _syncAnalyzer.EstimateTiming(
-            rawPulses,
-            preserveVhsEmptyHSyncMedianUnits: isVhs);
-        IReadOnlyList<ClassifiedSyncPulse> classified = _syncAnalyzer.ClassifyPulses(
-            rawPulses,
-            timing,
-            _classifiedPulseWorkspace);
-        if (classified.Count == 0 && !isVhs && !trackedCvbsLineZero.HasValue)
-        {
-            throw SyncRecovery.CreateFailure(
-                TbcFieldDecodeRecoveryKind.NoFirstHSync,
-                "No classified sync pulses were detected in the decoded span.");
-        }
-
-        // v0.4.0 still advances VHS field cadence when raw pulses exist but
-        // refinement rejects every pulse, then recovers from the missing line zero.
-        IReadOnlyList<Pulse> fallbackRawPulses = rawPulses;
-        IReadOnlyList<ClassifiedSyncPulse> refinedPulses;
-        if (isVhs
-            && (_vhsSyncDetector is null || prepared.ExplicitThreshold))
-        {
-            refinedPulses = _syncAnalyzer.RefinePulses(
-                rawPulses,
-                timing,
-                span.VideoLowPass ?? span.Video,
-                10.0 * _videoOutput.HzIre,
-                _refinedPulseWorkspace,
-                out Pulse[] updatedRawPulses);
-            // v0.4.0 mutates overlong HSync pulses during rescue, and its
-            // fallback VSync search observes those replacements.
-            fallbackRawPulses = updatedRawPulses;
-        }
-        else
-        {
-            refinedPulses = _syncAnalyzer.RefinePulses(
-                rawPulses,
-                timing,
-                _refinedPulseWorkspace);
-        }
-
-        double meanLineLength = trackedCvbsLineZero.HasValue ? _syncAnalyzer.NominalLineLength
-            : _syncAnalyzer.ComputeMeanLineLength(refinedPulses);
-        FieldParityDetection? cvbsCadence = trackedParity is { } tracked
-            ? new FieldParityDetection(tracked, 100,
-                acquisition is null ? "CVBS horizontal cadence" : "CVBS vertical pulse cadence")
-            : null;
-        (FieldParityDetection parity, Line0Resolution line0) = SyncRecovery.LocateField(
-            span, refinedPulses, fallbackRawPulses, timing, meanLineLength,
-            trackedCvbsLineZero, cvbsCadence, _previousLaserDiscSkipCheckScore, _diagnosticLogger);
-        bool isTape = isVhs;
-
-        int currentFieldLineCount = SyncRecovery.History.FieldLineCount(parity.IsFirstField);
-        int processedLines = _decodeLaserDiscVbi
-            ? LaserDiscProcessedLineCount(parity.IsFirstField)
-            : NonLaserDiscProcessedLineCount(
-                _decodeType,
-                _system,
-                _renderer.FrameSpec.OutputLineCount);
-        ThrowIfInsufficientFieldData(span, rawPulses, line0.Location, meanLineLength, processedLines);
-        LineLocationResult lineLocations;
-        if (trackedCvbsLineZero.HasValue)
-        {
-            lineLocations = new LineLocationResult(
-                Enumerable.Range(0, processedLines).Select(i => line0.Location + i * meanLineLength).ToArray(),
-                new bool[processedLines]);
-        }
-        else if (_decodeLaserDiscVbi)
-        {
-            double? nextVBlankLocation = FindNextVBlankEqualizing1(refinedPulses, line0.Location, meanLineLength);
-            lineLocations = LaserDiscLineLocationBuilder.Build(
-                refinedPulses,
-                line0.Location,
-                nextVBlankLocation,
-                meanLineLength,
-                _syncAnalyzer.NominalLineLength,
-                currentFieldLineCount,
-                processedLines,
-                _renderer.FrameSpec.OutputLineCount).LineLocations;
-        }
-        else
-        {
-            // PAL CVBS passes line0 directly to valid_pulses_to_linelocs and
-            // keeps NumPy's earlier pulse when a half-line is exactly tied.
-            bool usePalCvbsLine0Anchor = _decodeType == "cvbs"
-                && FormatCatalog.ParentSystem(_system) == "PAL";
-            double firstHSyncLine = VBlankSyncResolver.FirstHSyncLine(
-                _system,
-                _syncAnalyzer.NumPulses,
-                parity.IsFirstField);
-            lineLocations = _syncAnalyzer.BuildUpstreamLineLocations(
-                refinedPulses,
-                referencePulse: usePalCvbsLine0Anchor
-                    ? line0.Location
-                    : Math.Truncate(line0.FirstHSyncLocation),
-                referenceLine: usePalCvbsLine0Anchor ? 0 : checked((int)firstHSyncLine),
-                meanLineLength,
-                processedLines,
-                preferEarlierPulseOnEqualDistance: usePalCvbsLine0Anchor);
-        }
-
-        if (span.DeferredVhsPayload is { } deferredVhsPayload)
-        {
-            int requiredPayloadSampleCount = prepared.DeferredVideoDcOffset != 0.0
-                || _preserveRawMetricSources
-                || !deferredVhsPayload.UsesSegmentedEnvelope
-                    ? span.SampleCount
-                    : RequiredVhsPayloadSampleCount(
-                        span.SampleCount,
-                        line0.Location,
-                        lineLocations.Locations,
-                        meanLineLength,
-                        processedLines);
-            deferredVhsPayload.EnsurePayloadMaterializedThrough(requiredPayloadSampleCount);
-            if (prepared.DeferredVideoDcOffset != 0.0)
-            {
-                span = span with
-                {
-                    Video = AddDcOffset(span.Video, prepared.DeferredVideoDcOffset)
-                };
-            }
-        }
-
-        if (currentVhsSync is not null
-            && CurrentVhsVSyncLevelRefinementEnabled
-            && !prepared.ExplicitThreshold)
-        {
-            VhsVSyncLevelRefinementResult refinedLevels =
-                _useApproxFloat32FieldPayloads
-                    ? _vhsVSyncLevelRefiner!.RefineField(
-                        RequireApproxFloat32Video(span),
-                        line0.Location,
-                        meanLineLength,
-                        currentVhsSync.SyncTipLevel,
-                        currentVhsSync.BlankLevel)
-                    : _vhsVSyncLevelRefiner!.RefineField(
-                        span.Video,
-                        line0.Location,
-                        meanLineLength,
-                        currentVhsSync.SyncTipLevel,
-                        currentVhsSync.BlankLevel);
-            activeVideoOutput = ApplyCurrentVhsVSyncLevels(
-                refinedLevels,
-                activeVideoOutput);
-            threshold = activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre / 2.0);
-        }
-
-        if (string.Equals(_decodeType, "vhs", StringComparison.Ordinal))
-        {
-            CompleteVhsLineLocationComputation(lineLocations.Filled);
-        }
-
-        double nextFieldOffsetSamples = ComputeNextFieldOffsetSamples(
-            refinedPulses,
-            lineLocations.Locations,
-            line0.FirstHSyncLocation,
-            line0.Location,
-            meanLineLength,
-            currentFieldLineCount,
-            parity.IsFirstField);
-        if (_decodeLaserDiscVbi)
-        {
-            lineLocations = LaserDiscLineLocationRepair.MarkDerivativeErrors(lineLocations);
-        }
-
-        if (_renderer.UseCvbsReceiver && _hSyncRefineOptions.Enabled)
-        {
-            lineLocations = lineLocations with
-            {
-                Locations = CvbsReceiver.RefineHSync(pulseReference, lineLocations.Locations, _syncAnalyzer.SampleRateHz)
-            };
-        }
-        else
-        {
-            lineLocations = parallelizeLaserDiscLines
-                ? RefineLaserDiscLineLocationsFromHSyncParallel(span, lineLocations, activeVideoOutput)
-                : RefineLineLocationsFromHSync(span, lineLocations, activeVideoOutput, threshold);
-        }
-        if (_decodeLaserDiscVbi)
-        {
-            lineLocations = LaserDiscLineLocationRepair.MarkDerivativeErrors(lineLocations);
-        }
-
-        LineLocationResult laserDiscHSyncLineLocations = lineLocations;
-        if (_laserDiscPalPilotRefiner is { } pilotRefiner
-            && FormatCatalog.ParentSystem(_system) == "PAL"
-            && span.VideoPilot is { Length: > 0 } pilot
-            && pilot.Length == span.Video.Length)
-        {
-            lineLocations = pilotRefiner.Refine(pilot, lineLocations);
-        }
-        if (_decodeVbiData && FormatCatalog.ParentSystem(_system) == "PAL")
-        {
-            lineLocations = LaserDiscLineLocationRepair.FixBadLines(
-                lineLocations,
-                _system,
-                markDerivativeErrors: _decodeLaserDiscVbi);
-        }
+        TbcReconstructedField reconstructed = FieldSynchronizer.Reconstruct(
+            prepared,
+            fieldNumber,
+            parallelizeLaserDiscLines,
+            _laserDiscAgcConverter,
+            _previousLaserDiscSkipCheckScore,
+            _previousVhsFieldNumber.HasValue,
+            _diagnosticLogger);
+        RfDecodedSpan span = reconstructed.Span;
+        VideoOutputConverter activeVideoOutput = reconstructed.ActiveVideoOutput;
+        FieldParityDetection parity = reconstructed.Parity;
+        Line0Resolution line0 = reconstructed.Line0;
+        LineLocationResult lineLocations = reconstructed.LineLocations;
+        LineLocationResult laserDiscHSyncLineLocations = reconstructed.HSyncLineLocations;
+        SyncTiming timing = reconstructed.Timing;
+        double threshold = reconstructed.Threshold;
+        double meanLineLength = reconstructed.MeanLineLength;
+        double nextFieldOffsetSamples = reconstructed.NextFieldOffsetSamples;
+        int currentFieldLineCount = reconstructed.LineCount;
+        bool isTape = string.Equals(_decodeType, "vhs", StringComparison.Ordinal);
 
         int outputFirstLine = OutputFirstLine(parity.IsFirstField);
         double[] renderLineLocations = RenderLineLocations(lineLocations, outputFirstLine);
@@ -1356,11 +927,11 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             renderLineLocations,
             outputFirstLine,
             sourcePositionShift: 0.0);
-        double[]? phaseAnalysisChroma = ResampleChromaBurst(
+        double[]? phaseAnalysisChroma = _chroma.ResampleBurst(
             span.Chroma,
             renderLineLocations,
             VhsChromaPhaseAnalysisFirstLine);
-        VhsChromaPhaseAnalysis? chromaAnalysis = AnalyzeChromaPhase(
+        VhsChromaPhaseAnalysis? chromaAnalysis = _chroma.Analyze(
             phaseAnalysisChroma,
             lineLocations.Locations,
             _syncAnalyzer.NominalLineLength,
@@ -1370,9 +941,9 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         int? fieldTrackPhase = chromaPhase?.NextChromaRotationIndex;
         if (fieldTrackPhase is null && _upstreamBehaviorProfile == UpstreamBehaviorProfile.Current)
         {
-            fieldTrackPhase = _chromaRotationIndex;
+            fieldTrackPhase = _chroma.RotationIndex;
         }
-        if (CanRefineLineLocationsFromBurst(chromaPhase))
+        if (_chroma.CanRefineLines(chromaPhase))
         {
             double[] refinedLocations = VhsChromaDecoder.RefineLineLocationsFromBurst(
                 lineLocations.Locations,
@@ -1516,7 +1087,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                     : null)
                 ?? prepared.ConverterOverride
                 ?? _laserDiscAgcConverter
-                ?? _laserDiscSyncConverter;
+                ?? FieldSynchronizer.LaserDiscSyncConverter;
             if (_decodeLaserDiscVbi)
             {
                 _previousLaserDiscSkipCheckScore = LaserDiscPlayerSkipDetector.ScorePreviousFieldEnd(
@@ -1545,7 +1116,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             {
                 if (useVhsWavefront)
                 {
-                    PendingVhsField pending = BeginVhsWavefrontTail(
+                    PendingVhsField pending = _vhsWavefront.Begin(
                         span,
                         lineLocations,
                         timing,
@@ -1566,8 +1137,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                         currentFieldLineCount,
                         threshold,
                         meanLineLength,
-                        rawPulses.Count,
-                        classified.Count,
+                        reconstructed.RawPulseCount,
+                        reconstructed.ClassifiedPulseCount,
                         laserDiscAgcAdjusted);
                     outputBufferLease = null;
                     wavefrontChromaWorkspaceLease = null;
@@ -1589,25 +1160,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                         Mode: TbcDropoutDetectionMode.TapeEnvelope
                     }
                     && span.Envelope is { Length: > 0 };
-                Task<VhsChromaFieldResult?>? chromaDecodeTask = parallelizeVhsChroma
-                    ? Task.Run(() => DecodeChromaField(
-                        chromaBurstSamples!,
-                        chromaAnalysis!,
-                        parity.IsFirstField,
-                        fieldNumber,
-                        outputFirstLine,
-                        ownsChromaBuffer: ownsChromaBurstSamples,
-                        outputDestination: outputBufferLease?.Chroma))
-                    : null;
-                Task<TbcDropoutMap?>? dropoutDetectionTask = parallelizeVhsDropoutDetection
-                    ? Task.Run(() => DetectDropouts(
-                        span,
-                        lineLocations,
-                        timing,
-                        parity.IsFirstField,
-                        fieldConverter ?? _videoOutput))
-                    : null;
-                LaserDiscRenderDropoutResult? renderDropoutResult =
+                bool overlapLaserDisc =
                     overlapLaserDiscRenderDropout
                     && (CanOverlapOwnedLaserDiscRenderDropout
                         || (CanOverlapOwnedIppLaserDiscRenderDropout
@@ -1617,120 +1170,40 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                             && span.LdRawDemodNyquistMask is null
                             && span.VideoLowPass?.Length == span.Video.Length))
                     && deferredRenderSource is null && renderResamplingPlan is null
-                    && outputBufferLease is null && chromaDecodeTask is null && dropoutDetectionTask is null
-                        ? RenderWithLaserDiscDropoutOverlap(
-                            span, renderLineLocations, lineLocations, timing, outputFirstLine,
-                            fieldNumber, parity.IsFirstField, fieldConverter, fieldTrackPhase)
-                        : null;
-                VhsChromaFieldResult? chroma = null;
-                TbcDropoutMap? dropouts = null;
-                TbcRenderedField rendered;
-                try
-                {
-                    if (renderDropoutResult is { } overlapped)
-                    {
-                        rendered = overlapped.Rendered;
-                        dropouts = overlapped.Dropouts;
-                    }
-                    else if (deferredRenderSource is not null)
-                    {
-                        rendered = new TbcRenderedField([]);
-                    }
-                    else if (renderResamplingPlan is not null)
-                    {
-                        double[]? videoResamplingWorkspace =
-                            _renderer.CanConvertPreparedFieldDirectly()
-                                ? null
-                                : _videoFieldResamplingWorkspaces.Get(
-                                    renderResamplingPlan.DestinationLength);
-                        rendered = _useApproxFloat32FieldPayloads
-                            ? _renderer.RenderPreparedFieldPayload(
-                                RequireApproxFloat32Video(span),
-                                renderResamplingPlan,
-                                fieldNumber,
-                                fieldConverter,
-                                fieldTrackPhase,
-                                videoResamplingWorkspace,
-                                outputBufferLease?.Luma)
-                            : _renderer.RenderPreparedFieldPayload(
-                                span.Video,
-                                renderResamplingPlan,
-                                fieldNumber,
-                                fieldConverter,
-                                fieldTrackPhase,
-                                videoResamplingWorkspace,
-                                outputBufferLease?.Luma);
-                    }
-                    else
-                    {
-                        rendered = _renderer.RenderFieldPayload(
-                            span.Video,
-                            renderLineLocations,
-                            firstLine: outputFirstLine,
-                            fieldNumber: fieldNumber,
-                            converterOverride: fieldConverter,
-                            trackPhaseOverride: fieldTrackPhase);
-                    }
+                    && outputBufferLease is null && !parallelizeVhsChroma && !parallelizeVhsDropoutDetection;
+                var geometry = new TbcFieldRenderGeometry(
+                    lineLocations, renderLineLocations, timing, parity.IsFirstField,
+                    outputFirstLine, fieldNumber, fieldConverter, fieldTrackPhase);
+                TbcFieldPayloadResult payload = _payloadRenderer.Render(
+                    span,
+                    geometry,
+                    renderResamplingPlan,
+                    outputBufferLease?.Luma,
+                    deferredRenderSource is not null,
+                    overlapLaserDisc,
+                    parallelizeVhsChroma
+                        ? () => _chroma.Decode(
+                            chromaBurstSamples!, chromaAnalysis!, parity.IsFirstField, fieldNumber,
+                            outputFirstLine, ownsChromaBurstSamples, outputBufferLease?.Chroma)
+                        : null,
+                    parallelizeVhsDropoutDetection
+                        ? () => DetectDropouts(span, lineLocations, timing, parity.IsFirstField, fieldConverter ?? _videoOutput)
+                        : null);
 
-                    if (chromaDecodeTask is not null)
-                    {
-                        chroma = chromaDecodeTask.GetAwaiter().GetResult();
-                    }
-
-                    if (dropoutDetectionTask is not null)
-                    {
-                        dropouts = dropoutDetectionTask.GetAwaiter().GetResult();
-                    }
-                }
-                catch
-                {
-                    if (chromaDecodeTask is not null)
-                    {
-                        try
-                        {
-                            _ = chromaDecodeTask.GetAwaiter().GetResult();
-                        }
-                        catch
-                        {
-                            // Preserve the earlier render failure, matching the serial path.
-                        }
-                    }
-
-                    if (dropoutDetectionTask is not null)
-                    {
-                        try
-                        {
-                            _ = dropoutDetectionTask.GetAwaiter().GetResult();
-                        }
-                        catch
-                        {
-                            // Preserve the earlier render or chroma failure.
-                        }
-                    }
-
-                    throw;
-                }
-                finally
-                {
-                    renderResamplingPlan?.Dispose();
-                }
-
-                double? blackToWhiteRfRatio = renderDropoutResult is { } overlap
-                    ? overlap.BlackToWhiteRfRatio
+                TbcRenderedField rendered = payload.Video;
+                VhsChromaFieldResult? chroma = payload.Chroma;
+                TbcDropoutMap? dropouts = payload.Dropouts;
+                double? blackToWhiteRfRatio = payload.OverlappedLaserDiscDropouts
+                    ? payload.BlackToWhiteRfRatio
                     : _laserDiscFieldLevels.ComputeBlackToWhiteRfRatio(
                         span.Input,
                         rendered.Samples,
                         lineLocations.Locations,
                         parity.IsFirstField == true,
                         fieldConverter ?? _videoOutput);
-                if (dropoutDetectionTask is null && !renderDropoutResult.HasValue)
+                if (!parallelizeVhsDropoutDetection && !payload.OverlappedLaserDiscDropouts)
                 {
-                    dropouts = DetectDropouts(
-                        span,
-                        lineLocations,
-                        timing,
-                        parity.IsFirstField,
-                        fieldConverter ?? _videoOutput);
+                    dropouts = DetectDropouts(span, lineLocations, timing, parity.IsFirstField, fieldConverter ?? _videoOutput);
                 }
                 short[]? efm = SliceFieldEfm(span.Efm, lineLocations.Locations, currentFieldLineCount);
                 short[]? audioPcm = DownscaleAnalogAudio(
@@ -1761,9 +1234,9 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                     medianBurstIre,
                     fieldConverter ?? _videoOutput);
                 laserDiscFieldPhaseId ??= CvbsFallbackFieldPhaseId(_decodeType, _system, fieldNumber);
-                if (chromaDecodeTask is null)
+                if (!parallelizeVhsChroma)
                 {
-                    chroma = DecodeChromaField(
+                    chroma = _chroma.Decode(
                         chromaBurstSamples,
                         chromaAnalysis,
                         parity.IsFirstField,
@@ -1775,12 +1248,12 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
                 if (chroma is not null)
                 {
-                    CommitChromaState(chroma);
+                    _chroma.Commit(chroma);
                 }
                 else if (_upstreamBehaviorProfile == UpstreamBehaviorProfile.Current
                     && _chromaFieldOptions is { ChromaAfcTrackCarrier: true })
                 {
-                    LatchChromaAfcPhaseCarrier();
+                    _chroma.LatchAfcPhase();
                 }
 
                 if (!isTape)
@@ -1803,8 +1276,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                     timing,
                     threshold,
                     meanLineLength,
-                    rawPulses.Count,
-                    classified.Count,
+                    reconstructed.RawPulseCount,
+                    reconstructed.ClassifiedPulseCount,
                     parity.IsFirstField,
                     parity.Confidence,
                     dropouts,
@@ -1851,44 +1324,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                 renderResamplingPlan?.Dispose();
             }
         }
-    }
-
-    internal static int RequiredVhsPayloadSampleCount(
-        int availableSampleCount,
-        double line0Location,
-        ReadOnlySpan<double> lineLocations,
-        double meanLineLength,
-        int processedLines)
-    {
-        if (!double.IsFinite(line0Location)
-            || !double.IsFinite(meanLineLength)
-            || meanLineLength <= 0.0
-            || line0Location < 0.0)
-        {
-            return availableSampleCount;
-        }
-
-        double requiredEnd = line0Location + ((processedLines + 2.0) * meanLineLength);
-        for (int i = 0; i < lineLocations.Length; i++)
-        {
-            double location = lineLocations[i];
-            if (double.IsFinite(location))
-            {
-                if (location < 0.0)
-                {
-                    return availableSampleCount;
-                }
-
-                requiredEnd = Math.Max(requiredEnd, location + meanLineLength);
-            }
-        }
-
-        if (!double.IsFinite(requiredEnd) || requiredEnd >= availableSampleCount)
-        {
-            return availableSampleCount;
-        }
-
-        return Math.Clamp((int)Math.Ceiling(requiredEnd), 0, availableSampleCount);
     }
 
     private void EnsureVhsRenderPayloadMaterialized(
@@ -1972,557 +1407,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         return Math.Clamp((int)Math.Ceiling(requiredEnd), 0, availableSampleCount);
     }
 
-    private PendingVhsField BeginVhsWavefrontTail(
-        RfDecodedSpan span,
-        LineLocationResult lineLocations,
-        SyncTiming timing,
-        FieldParityDetection parity,
-        TbcLineResampler.ResamplingPlan renderResamplingPlan,
-        double[] chromaBurstSamples,
-        VhsChromaPhaseAnalysis chromaAnalysis,
-        int? fieldTrackPhase,
-        int fieldNumber,
-        int outputFirstLine,
-        VideoOutputConverter? fieldConverter,
-        TbcFieldOutputBufferPool.TbcFieldOutputBufferLease outputBufferLease,
-        ExactLengthDoubleWorkspacePool.Lease chromaWorkspaceLease,
-        int syncConfidence,
-        double nextFieldOffsetSamples,
-        int currentFieldLineCount,
-        double threshold,
-        double meanLineLength,
-        int rawPulseCount,
-        int classifiedPulseCount,
-        bool laserDiscAgcAdjusted)
-    {
-        ExactLengthDoubleWorkspacePool.Lease? videoWorkspaceLease =
-            _renderer.CanConvertPreparedFieldDirectly()
-                ? null
-                : _vhsWavefrontVideoWorkspaces.Rent(renderResamplingPlan.DestinationLength);
-        Action<string, string> renderDiagnosticLogger =
-            _renderer.DiagnosticLogger ?? IgnoreDiagnostic;
-        Task<TbcRenderedField> renderTask;
-        try
-        {
-            renderTask = Task.Run(() =>
-            {
-                try
-                {
-                    return _useApproxFloat32FieldPayloads
-                        ? _renderer.RenderPreparedFieldPayloadWithDiagnosticLogger(
-                            RequireApproxFloat32Video(span),
-                            renderResamplingPlan,
-                            fieldNumber,
-                            fieldConverter,
-                            fieldTrackPhase,
-                            videoWorkspaceLease?.Buffer,
-                            outputBufferLease.Luma,
-                            renderDiagnosticLogger)
-                        : _renderer.RenderPreparedFieldPayloadWithDiagnosticLogger(
-                            span.Video,
-                            renderResamplingPlan,
-                            fieldNumber,
-                            fieldConverter,
-                            fieldTrackPhase,
-                            videoWorkspaceLease?.Buffer,
-                            outputBufferLease.Luma,
-                            renderDiagnosticLogger);
-                }
-                finally
-                {
-                    videoWorkspaceLease?.Dispose();
-                    renderResamplingPlan.Dispose();
-                }
-            });
-        }
-        catch
-        {
-            videoWorkspaceLease?.Dispose();
-            renderResamplingPlan.Dispose();
-            chromaWorkspaceLease.Dispose();
-            outputBufferLease.Dispose();
-            throw;
-        }
-
-        VhsChromaDecoder.PreparedOwnedField preparedChroma;
-        try
-        {
-            preparedChroma = VhsChromaDecoder.PrepareOwnedFieldWithPhase(
-                chromaBurstSamples,
-                _chromaFieldOptions!,
-                chromaAnalysis,
-                parity.IsFirstField,
-                fieldNumber,
-                lineOffset: outputFirstLine,
-                previousChromaAfcCarrierHz: _chromaAfcCarrierHz,
-                previousChromaAfcPhaseRadians: _chromaAfcPhaseRadians,
-                outputDestination: outputBufferLease.Chroma);
-        }
-        catch (Exception preparationException)
-        {
-            ExceptionDispatchInfo preparationFailure = ExceptionDispatchInfo.Capture(preparationException);
-            try
-            {
-                _ = renderTask.GetAwaiter().GetResult();
-            }
-            catch
-            {
-                chromaWorkspaceLease.Dispose();
-                outputBufferLease.Dispose();
-                throw;
-            }
-
-            chromaWorkspaceLease.Dispose();
-            outputBufferLease.Dispose();
-            preparationFailure.Throw();
-            throw;
-        }
-
-        CommitPreparedChromaState(preparedChroma);
-        SyncRecovery.History.PreviousSyncConfidence = syncConfidence;
-
-        Task<VhsChromaFieldResult> chromaDecodeTask;
-        try
-        {
-            chromaDecodeTask = Task.Run(() =>
-            {
-                try
-                {
-                    return preparedChroma.Complete();
-                }
-                finally
-                {
-                    chromaWorkspaceLease.Dispose();
-                }
-            });
-        }
-        catch
-        {
-            try
-            {
-                _ = renderTask.GetAwaiter().GetResult();
-            }
-            catch
-            {
-                // Preserve the render failure, which precedes chroma completion.
-                outputBufferLease.Dispose();
-                throw;
-            }
-
-            chromaWorkspaceLease.Dispose();
-            outputBufferLease.Dispose();
-            throw;
-        }
-
-        Task<TbcDropoutMap?>? dropoutDetectionTask = null;
-        bool tailTransferred = false;
-        try
-        {
-            bool parallelizeVhsDropoutDetection = _dropoutOptions is
-            {
-                Enabled: true,
-                Mode: TbcDropoutDetectionMode.TapeEnvelope
-            }
-                && span.Envelope is { Length: > 0 };
-            dropoutDetectionTask = parallelizeVhsDropoutDetection
-                ? Task.Run(() => DetectDropouts(
-                    span,
-                    lineLocations,
-                    timing,
-                    parity.IsFirstField,
-                    fieldConverter ?? _videoOutput))
-                : null;
-            TbcDropoutMap? completedDropouts = dropoutDetectionTask is null
-                ? DetectDropouts(
-                    span,
-                    lineLocations,
-                    timing,
-                    parity.IsFirstField,
-                    fieldConverter ?? _videoOutput)
-                : null;
-            Task inputDependentWork = dropoutDetectionTask is null
-                ? renderTask
-                : Task.WhenAll(renderTask, dropoutDetectionTask);
-
-            var pending = new PendingVhsField(
-                span.StartSample,
-                nextFieldOffsetSamples,
-                () => CompleteVhsWavefrontTail(
-                    span.StartSample,
-                    lineLocations,
-                    timing,
-                    parity,
-                    renderTask,
-                    chromaDecodeTask,
-                    dropoutDetectionTask,
-                    completedDropouts,
-                    fieldNumber,
-                    fieldConverter,
-                    outputBufferLease,
-                    syncConfidence,
-                    nextFieldOffsetSamples,
-                    currentFieldLineCount,
-                    threshold,
-                    meanLineLength,
-                    rawPulseCount,
-                    classifiedPulseCount,
-                    laserDiscAgcAdjusted),
-                inputDependentWork);
-            tailTransferred = true;
-            return pending;
-        }
-        finally
-        {
-            if (!tailTransferred)
-            {
-                // The caller still owns the pooled buffers. Finish every task that
-                // can reference them before its outer finally returns those buffers.
-                DrainTask(renderTask);
-                DrainTask(chromaDecodeTask);
-                DrainTask(dropoutDetectionTask);
-            }
-        }
-    }
-
-    private TbcDecodedField CompleteVhsWavefrontTail(
-        long startSample,
-        LineLocationResult lineLocations,
-        SyncTiming timing,
-        FieldParityDetection parity,
-        Task<TbcRenderedField> renderTask,
-        Task<VhsChromaFieldResult> chromaDecodeTask,
-        Task<TbcDropoutMap?>? dropoutDetectionTask,
-        TbcDropoutMap? completedDropouts,
-        int fieldNumber,
-        VideoOutputConverter? fieldConverter,
-        TbcFieldOutputBufferPool.TbcFieldOutputBufferLease outputBufferLease,
-        int syncConfidence,
-        double nextFieldOffsetSamples,
-        int currentFieldLineCount,
-        double threshold,
-        double meanLineLength,
-        int rawPulseCount,
-        int classifiedPulseCount,
-        bool laserDiscAgcAdjusted)
-    {
-        TbcRenderedField rendered;
-        try
-        {
-            rendered = renderTask.GetAwaiter().GetResult();
-        }
-        catch
-        {
-            DrainTask(chromaDecodeTask);
-            DrainTask(dropoutDetectionTask);
-            outputBufferLease.Dispose();
-            throw;
-        }
-
-        VhsChromaFieldResult chroma;
-        try
-        {
-            chroma = chromaDecodeTask.GetAwaiter().GetResult();
-        }
-        catch
-        {
-            DrainTask(dropoutDetectionTask);
-            outputBufferLease.Dispose();
-            throw;
-        }
-
-        TbcDropoutMap? dropouts = completedDropouts;
-        try
-        {
-            if (dropoutDetectionTask is not null)
-            {
-                dropouts = dropoutDetectionTask.GetAwaiter().GetResult();
-            }
-        }
-        catch
-        {
-            outputBufferLease.Dispose();
-            throw;
-        }
-
-        try
-        {
-            int? fieldPhaseId = CvbsFallbackFieldPhaseId(_decodeType, _system, fieldNumber);
-
-            var decodedField = new TbcDecodedField(
-                startSample,
-                rendered.Samples,
-                lineLocations,
-                timing,
-                threshold,
-                meanLineLength,
-                rawPulseCount,
-                classifiedPulseCount,
-                parity.IsFirstField,
-                parity.Confidence,
-                dropouts,
-                rendered.OutputPayload,
-                Efm: null,
-                AudioPcm: null,
-                RfTbc: null,
-                FieldPhaseId: chroma.FieldPhaseId ?? fieldPhaseId,
-                ChromaSamples: chroma.Samples,
-                BurstStartLine: chroma.BurstDetectedLine,
-                NextFieldOffsetSamples: nextFieldOffsetSamples,
-                NominalFieldLengthSamples: currentFieldLineCount * meanLineLength,
-                SyncConfidence: syncConfidence,
-                OutputConverter: fieldConverter,
-                LaserDiscAgcAdjusted: laserDiscAgcAdjusted);
-            decodedField.AttachOutputBuffers(outputBufferLease);
-            return decodedField;
-        }
-        catch
-        {
-            outputBufferLease.Dispose();
-            throw;
-        }
-    }
-
-    private static void DrainTask(Task? task)
-    {
-        if (task is null)
-        {
-            return;
-        }
-
-        try
-        {
-            task.GetAwaiter().GetResult();
-        }
-        catch
-        {
-            // A prior stage failure has precedence over later task failures.
-        }
-    }
-
-    private double ComputeNextFieldOffsetSamples(
-        IReadOnlyList<ClassifiedSyncPulse> classified,
-        IReadOnlyList<double> lineLocations,
-        double firstHSyncLocation,
-        double line0Location,
-        double meanLineLength,
-        int currentFieldLines,
-        bool isFirstField)
-    {
-        if (_renderer.UseCvbsReceiver)
-        {
-            // Leave a consistent lead-in for the following vertical interval.
-            // A spurious broad pulse later in this span must not move the read.
-            return Math.Max(1, line0Location + (currentFieldLines - 13) * meanLineLength + _inputBlockCutSamples);
-        }
-        if (string.Equals(_decodeType, "vhs", StringComparison.Ordinal)
-            && double.IsFinite(firstHSyncLocation))
-        {
-            double fromResolvedVBlank = ComputeVhsNextFieldOffsetSamples(
-                _system,
-                _syncAnalyzer.NumPulses,
-                isFirstField,
-                currentFieldLines,
-                meanLineLength,
-                firstHSyncLocation,
-                _syncAnalyzer.NominalLineLength,
-                _inputBlockCutSamples);
-            if (double.IsFinite(fromResolvedVBlank) && fromResolvedVBlank > 0.0)
-            {
-                return fromResolvedVBlank;
-            }
-        }
-
-        double? nextVBlankLine0 = FindNextVBlankLine0(classified, line0Location, meanLineLength);
-        if (nextVBlankLine0.HasValue)
-        {
-            double fromVBlank = nextVBlankLine0.Value
-                - (8.0 * _syncAnalyzer.NominalLineLength)
-                + _inputBlockCutSamples;
-            if (double.IsFinite(fromVBlank) && fromVBlank > 0.0)
-            {
-                return fromVBlank;
-            }
-        }
-
-        int fallbackLine = Math.Max(0, _renderer.FrameSpec.OutputLineCount - 7);
-        if (lineLocations.Count > fallbackLine)
-        {
-            double fromLineLocations = lineLocations[fallbackLine];
-            if (double.IsFinite(fromLineLocations) && fromLineLocations > 0.0)
-            {
-                return fromLineLocations + _inputBlockCutSamples;
-            }
-        }
-
-        return Math.Max(
-            1.0,
-            line0Location + (fallbackLine * meanLineLength) + _inputBlockCutSamples);
-    }
-
-    internal static double ComputeVhsNextFieldOffsetSamples(
-        string system,
-        int numEqualizingPulses,
-        bool isFirstField,
-        int currentFieldLines,
-        double meanLineLength,
-        double firstHSyncLocation,
-        double nominalLineLength,
-        int inputBlockCutSamples)
-    {
-        if (!double.IsFinite(nominalLineLength) || nominalLineLength <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(nominalLineLength));
-        }
-
-        ArgumentOutOfRangeException.ThrowIfNegative(inputBlockCutSamples);
-        double nextFieldLocation = VBlankSyncResolver.NextFieldLocation(
-            system,
-            numEqualizingPulses,
-            isFirstField,
-            currentFieldLines,
-            meanLineLength,
-            firstHSyncLocation);
-        return nextFieldLocation
-            - (8.0 * nominalLineLength)
-            + inputBlockCutSamples;
-    }
-
-    private double? FindNextVBlankLine0(
-        IReadOnlyList<ClassifiedSyncPulse> classified,
-        double line0Location,
-        double meanLineLength)
-    {
-        VBlankPulseGroup? group = SyncRecovery.FindValidVBlankGroup(
-            classified,
-            meanLineLength,
-            line0Location + (40.0 * meanLineLength));
-        if (group is null)
-        {
-            return null;
-        }
-
-        double firstLocation;
-        int pulseType;
-        if (group.VSyncStart.HasValue)
-        {
-            firstLocation = group.VSyncStart.Value;
-            pulseType = (int)SyncPulseKind.VSync;
-        }
-        else
-        {
-            firstLocation = group.Equalizing1Start;
-            pulseType = (int)SyncPulseKind.Equalizing;
-        }
-
-        double inputLineLength = _syncAnalyzer.NominalLineLength;
-        double distanceFromLine1 = ((pulseType - 1) * _syncAnalyzer.NumPulses) * 0.5;
-        double distanceFromPreviousHSync = (firstLocation - group.PreviousHSync) / inputLineLength;
-        long halfLineDistance = checked((long)Math.Round(
-            distanceFromPreviousHSync * 2.0,
-            MidpointRounding.ToEven));
-
-        bool isPal = FormatCatalog.ParentSystem(_system) == "PAL";
-        bool firstField = (halfLineDistance & 1L) == (isPal ? 1L : 0L);
-        if ((((long)(distanceFromLine1 * 2.0)) & 1L) != 0L)
-        {
-            firstField = !firstField;
-        }
-
-        double equalizingGap = isPal
-            ? firstField ? 0.5 : 1.0
-            : firstField ? 1.0 : 0.5;
-        return Math.Truncate(
-            firstLocation - ((equalizingGap + distanceFromLine1) * inputLineLength));
-    }
-
-    private IReadOnlyList<Pulse> FindRawPulses(ReadOnlySpan<double> syncReference, double threshold)
-    {
-        if (string.Equals(_decodeType, "vhs", StringComparison.Ordinal))
-        {
-            return PulseDetection.FindPulses(
-                syncReference,
-                threshold,
-                minimumSyncLength: Math.Max(0, (int)Math.Ceiling(_syncAnalyzer.UsecToSamples(_syncAnalyzer.EqualizingPulseUs) / 8.0)),
-                maximumSyncLength: Math.Max(1, (int)(_syncAnalyzer.NominalLineLength * 5.0)));
-        }
-
-        if (_decodeType is "cvbs" or "ld")
-        {
-            return PulseDetection.FindPulses(
-                syncReference,
-                threshold,
-                minimumSyncLength: 0,
-                maximumSyncLength: 5000);
-        }
-
-        return _syncAnalyzer.FindRawPulses(
-            syncReference,
-            threshold,
-            minimumPulseUs: Math.Max(0.1, _syncAnalyzer.EqualizingPulseUs - 1.0),
-            maximumPulseUs: _syncAnalyzer.VSyncPulseUs + 2.0);
-    }
-
-    internal VideoOutputConverter ApplyCurrentVhsLevels(
-        VhsSyncDetectionResult detection,
-        VideoOutputConverter current)
-    {
-        Ire0AdjustOptions? adjustment = _renderer.Ire0Adjust;
-        if (adjustment is null || detection.Pulses.Count == 0)
-        {
-            return current;
-        }
-
-        double ire0 = adjustment.BackPorch
-            ? detection.BlankLevel
-            : current.Ire0;
-        double hzIre = adjustment.HSync
-            ? (detection.BlankLevel - detection.SyncTipLevel) / -current.VSyncIre
-            : current.HzIre;
-        _currentVhsVideoOutput = new VideoOutputConverter(
-            ire0,
-            hzIre,
-            current.OutputZero,
-            current.VSyncIre,
-            current.OutputScale);
-        return _currentVhsVideoOutput;
-    }
-
-    internal VideoOutputConverter ApplyCurrentVhsVSyncLevels(
-        VhsVSyncLevelRefinementResult refinement,
-        VideoOutputConverter current)
-    {
-        Ire0AdjustOptions? adjustment = _renderer.Ire0Adjust;
-        if (adjustment is null)
-        {
-            return current;
-        }
-
-        double ire0 = adjustment.BackPorch
-            ? refinement.BlankLevel
-            : current.Ire0;
-        double hzIre = adjustment.HSync
-            ? (refinement.BlankLevel - refinement.SyncTipLevel) / -current.VSyncIre
-            : current.HzIre;
-        _currentVhsVideoOutput = new VideoOutputConverter(
-            ire0,
-            hzIre,
-            current.OutputZero,
-            current.VSyncIre,
-            current.OutputScale);
-        return _currentVhsVideoOutput;
-    }
-
-    private double? FindNextVBlankEqualizing1(
-        IReadOnlyList<ClassifiedSyncPulse> classified,
-        double line0Location,
-        double meanLineLength)
-    {
-        return SyncRecovery.FindValidVBlankGroup(
-            classified,
-            meanLineLength,
-            line0Location + (40.0 * meanLineLength))?.Equalizing1Start;
-    }
-
     private static bool IsSyncLocationFailure(InvalidOperationException ex)
     {
         string message = ex.Message;
@@ -2552,146 +1436,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         }
 
         return lineLocations.Locations.ToArray();
-    }
-
-    private bool CanRefineLineLocationsFromBurst(ChromaPhaseSequenceResult? phase)
-    {
-        return phase is not null
-            && _chromaFieldOptions is { DisableBurstHsync: false }
-            && phase.BurstDetectedLine != -1;
-    }
-
-    private double[]? ResampleChromaBurst(
-        double[]? chroma,
-        IReadOnlyList<double> lineLocations,
-        int outputFirstLine)
-    {
-        if (chroma is null || chroma.Length == 0)
-        {
-            return null;
-        }
-
-        double[] output = _chromaPhaseAnalysisWorkspaces.Get(_renderer.FrameSpec.FieldSampleCount);
-        int phasePrefixSamples = _chromaFieldOptions?.UseCurrentChromaProcessing == true
-            ? checked(_chromaFieldOptions.BurstStart + _chromaFieldOptions.BurstEnd)
-            : 0;
-        if (phasePrefixSamples > 0
-            && phasePrefixSamples <= _renderer.FrameSpec.OutputLineLength)
-        {
-            _renderer.ResampleFieldLinePrefixesInto(
-                chroma,
-                lineLocations,
-                outputFirstLine,
-                phasePrefixSamples,
-                output,
-                ChromaBurstResamplingKernel);
-        }
-        else
-        {
-            _renderer.ResampleFieldInto(chroma, lineLocations, outputFirstLine, output);
-        }
-
-        return output;
-    }
-
-    private VhsChromaPhaseAnalysis? AnalyzeChromaPhase(
-        double[]? chromaBurstSamples,
-        IReadOnlyList<double> lineLocations,
-        double meanLineLength,
-        int outputFirstLine)
-    {
-        if (_chromaFieldOptions is null || chromaBurstSamples is null)
-        {
-            return null;
-        }
-
-        return VhsChromaDecoder.AnalyzeFieldPhaseWithWorkspace(
-            chromaBurstSamples,
-            _chromaFieldOptions,
-            lineLocations,
-            Math.Max(1, (int)Math.Round(meanLineLength)),
-            _chromaRotationIndex,
-            _previousBurstDetectedLine,
-            lineOffset: outputFirstLine,
-            previousChromaAfcCarrierHz: _chromaAfcPhaseCarrierHz,
-            previousChromaAfcPhaseRadians: _chromaAfcPhaseCarrierRadians,
-            carrierTableCache: _chromaCarrierTableCache,
-            useFloat32Samples: true);
-    }
-
-    private VhsChromaFieldResult? DecodeChromaField(
-        double[]? chromaBurstSamples,
-        VhsChromaPhaseAnalysis? analysis,
-        bool? isFirstField,
-        int fieldNumber,
-        int outputFirstLine,
-        bool ownsChromaBuffer,
-        ushort[]? outputDestination = null)
-    {
-        if (_chromaFieldOptions is null || chromaBurstSamples is null || analysis is null)
-        {
-            return null;
-        }
-
-        return ownsChromaBuffer
-            ? VhsChromaDecoder.DecodeOwnedFieldWithPhase(
-                chromaBurstSamples,
-                _chromaFieldOptions,
-                analysis,
-                isFirstField,
-                fieldNumber,
-                lineOffset: outputFirstLine,
-                previousChromaAfcCarrierHz: _chromaAfcCarrierHz,
-                previousChromaAfcPhaseRadians: _chromaAfcPhaseRadians,
-                outputDestination: outputDestination)
-            : VhsChromaDecoder.DecodeFieldWithPhase(
-                chromaBurstSamples,
-                _chromaFieldOptions,
-                analysis,
-                isFirstField,
-                fieldNumber,
-                lineOffset: outputFirstLine,
-                previousChromaAfcCarrierHz: _chromaAfcCarrierHz,
-                previousChromaAfcPhaseRadians: _chromaAfcPhaseRadians,
-                outputDestination: outputDestination);
-    }
-
-    private void CommitChromaState(VhsChromaFieldResult chroma)
-        => CommitChromaStateCore(
-            chroma.NextChromaRotationIndex,
-            chroma.BurstDetectedLine,
-            chroma.CarrierEstimate);
-
-    private void CommitPreparedChromaState(VhsChromaDecoder.PreparedOwnedField chroma)
-        => CommitChromaStateCore(
-            chroma.NextChromaRotationIndex,
-            chroma.BurstDetectedLine,
-            chroma.CarrierEstimate);
-
-    private void CommitChromaStateCore(
-        int nextChromaRotationIndex,
-        int burstDetectedLine,
-        ChromaCarrierEstimate? carrierEstimate)
-    {
-        _chromaRotationIndex = nextChromaRotationIndex;
-        _previousBurstDetectedLine = burstDetectedLine;
-        if (carrierEstimate is not null || _upstreamBehaviorProfile == UpstreamBehaviorProfile.Current)
-        {
-            // Burst lock for the next field uses the AFC state before this field retunes.
-            LatchChromaAfcPhaseCarrier();
-        }
-
-        if (carrierEstimate is { } carrier)
-        {
-            _chromaAfcCarrierHz = carrier.CarrierHz;
-            _chromaAfcPhaseRadians = carrier.PhaseRadians;
-        }
-    }
-
-    private void LatchChromaAfcPhaseCarrier()
-    {
-        _chromaAfcPhaseCarrierHz = _chromaAfcCarrierHz;
-        _chromaAfcPhaseCarrierRadians = _chromaAfcPhaseRadians;
     }
 
     internal static VhsChromaFieldOptions? BuildChromaFieldOptions(
@@ -2850,652 +1594,13 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         };
     }
 
-    private SyncPreparedSpan PrepareSyncSpan(
+    internal SyncPreparedSpan PrepareSyncSpan(
         RfDecodedSpan span,
         double? explicitThreshold,
         bool allowSavedLevels = true,
         bool fallbackToSavedLevels = true)
-    {
-        if (explicitThreshold.HasValue)
-        {
-            return new SyncPreparedSpan(span, explicitThreshold.Value, ExplicitThreshold: true);
-        }
-
-        if (_renderer.UseCvbsReceiver && CvbsReceiver.AcquireSync(span.VideoLowPass ?? span.Video,
-            _syncAnalyzer.SampleRateHz, _syncAnalyzer.NominalLineLength,
-            SyncRecovery.History.PreviousCvbsEndLineAbsoluteSample is null ? FirstCvbsBlanking : null,
-            SyncRecovery.History.PreviousCvbsEndLineAbsoluteSample is null ? RecoverCvbsBlanking : null) is { } receiverSync)
-        {
-            var converter = new VideoOutputConverter(receiverSync.Blank,
-                (receiverSync.Blank - receiverSync.Tip) / -_videoOutput.VSyncIre,
-                _videoOutput.OutputZero, _videoOutput.VSyncIre, _videoOutput.OutputScale);
-            return new SyncPreparedSpan(span, receiverSync.Threshold, ConverterOverride: converter)
-            {
-                ReceiverSync = receiverSync
-            };
-        }
-
-        VideoOutputConverter? converterOverride = null;
-        if (_syncDetectionOptions.CvbsAutoSync)
-        {
-            ReadOnlySpan<double> cvbsSyncReference = span.VideoLowPass is { Length: > 0 } cvbsLowPass
-                ? cvbsLowPass
-                : span.Video;
-            CvbsSyncLevels? cvbsLevels = _delayedCvbsSyncLevels is { } measured
-                ? new CvbsSyncLevels(measured.SyncLevel, measured.BlankLevel)
-                : CvbsSyncLevelDetector.Find(cvbsSyncReference, _syncAnalyzer);
-            if (cvbsLevels.HasValue)
-            {
-                double hzIre = (cvbsLevels.Value.BlankLevel - cvbsLevels.Value.SyncLevel) / -_videoOutput.VSyncIre;
-                if (double.IsFinite(hzIre) && hzIre != 0.0)
-                {
-                    converterOverride = new VideoOutputConverter(
-                        cvbsLevels.Value.BlankLevel,
-                        hzIre,
-                        _videoOutput.OutputZero,
-                        _videoOutput.VSyncIre,
-                        _videoOutput.OutputScale);
-                    if (CanDeferCvbsOutputConversion)
-                    {
-                        CurrentCvbsOutputConverter = converterOverride;
-                    }
-                }
-            }
-        }
-
-        VideoOutputConverter thresholdConverter = converterOverride
-            ?? _laserDiscAgcConverter
-            ?? _laserDiscSyncConverter
-            ?? _videoOutput;
-        double defaultThreshold = thresholdConverter.IreToHz(
-            string.Equals(_decodeType, "ld", StringComparison.Ordinal)
-                ? -20.0
-                : thresholdConverter.VSyncIre / 2.0);
-
-        if (_vhsSyncDetector is not null)
-        {
-            bool usedSavedLevels = allowSavedLevels
-                && _syncDetectionOptions.UseSavedLevels
-                && !_vhsLineLocationIssues;
-            return new SyncPreparedSpan(
-                span,
-                defaultThreshold,
-                UsedSavedLevels: usedSavedLevels,
-                ConverterOverride: _currentVhsVideoOutput);
-        }
-
-        if (!_syncDetectionOptions.DetectLevels)
-        {
-            return new SyncPreparedSpan(span, defaultThreshold, ConverterOverride: converterOverride);
-        }
-
-        ReadOnlySpan<double> syncReference = span.VideoLowPass is { Length: > 0 } lowPass
-            ? lowPass
-            : span.Video;
-        if (_debug && string.Equals(_decodeType, "vhs", StringComparison.Ordinal))
-        {
-            string hash = Convert.ToHexString(MD5.HashData(MemoryMarshal.AsBytes(syncReference))).ToLowerInvariant();
-            _diagnosticLogger?.Invoke("DEBUG", "Hashed field sync reference " + hash);
-        }
-
-        if (allowSavedLevels
-            && _syncDetectionOptions.UseSavedLevels
-            && _lastDetectedSyncLevels.HasValue
-            && !_vhsLineLocationIssues)
-        {
-            return PrepareSyncSpanFromLevels(span, _lastDetectedSyncLevels.Value, usedSavedLevels: true);
-        }
-
-        double referenceSyncLevel = _videoOutput.IreToHz(_videoOutput.VSyncIre);
-        (double SyncLevel, double BlankLevel)? pendingSerrationLevels = null;
-        if (_vsyncSerrationDetector is not null)
-        {
-            int serrationFieldNumber = _vsyncSerrationDetector.FieldCount;
-            VsyncSerrationResult serration = _vsyncSerrationDetector.Analyze(syncReference);
-            if (serration.Diagnostic == VsyncSerrationDiagnostic.UnexpectedArbitrage)
-            {
-                _diagnosticLogger?.Invoke("WARNING", "Unexpected vsync arbitrage");
-            }
-            else if (serration.Diagnostic == VsyncSerrationDiagnostic.UnexpectedVideoEnvelope)
-            {
-                _diagnosticLogger?.Invoke("WARNING", "Unexpected video envelope");
-            }
-
-            if (serration.FoundSerration
-                && serration.HasLevels
-                && serration.SyncLevel.HasValue
-                && serration.BlankLevel.HasValue)
-            {
-                _diagnosticLogger?.Invoke(
-                    "DEBUG",
-                    FormattableString.Invariant(
-                        $"VBI serration levels {serration.LevelCountBeforePull} - Sync tip: {serration.SyncLevel.Value / 1e3:F2} kHz, Blanking (ire0): {serration.BlankLevel.Value / 1e3:F2} kHz"));
-            }
-            else if (ShouldLogVhsSerrationFallback(serrationFieldNumber))
-            {
-                _diagnosticLogger?.Invoke(
-                    "DEBUG",
-                    "VBI EQ serration pulses search failed (using fallback logic)");
-            }
-
-            double? serrationSyncLevel = serration.SyncLevel;
-            double? serrationBlankLevel = serration.BlankLevel;
-            if (serration.FoundSerration
-                && serrationSyncLevel.HasValue
-                && serrationBlankLevel.HasValue)
-            {
-                SerrationLevelRefinement? refined = LevelDetection.RefineSerrationLevels(
-                    syncReference,
-                    serrationSyncLevel.Value,
-                    serrationBlankLevel.Value,
-                    _syncAnalyzer,
-                    referenceSyncLevel,
-                    _videoOutput.HzIre,
-                    out SerrationLevelFailureKind refinementFailure,
-                    out double? measuredSyncLevel,
-                    pulseEqualizingLength:
-                        _vsyncSerrationDetector.OriginalRateEqualizingPulseLength,
-                    pulseLineLength:
-                        _vsyncSerrationDetector.OriginalRateLineLength);
-                if (measuredSyncLevel.HasValue)
-                {
-                    _vhsFieldLevelState?.PushSyncLevel(measuredSyncLevel.Value);
-                }
-
-                if (refined is not null)
-                {
-                    _vhsFieldLevelState?.PushLevels(refined.SyncLevel, refined.BlankLevel);
-                    _vsyncSerrationDetector.PushLevels(refined.SyncLevel, refined.BlankLevel);
-                }
-                else
-                {
-                    bool refinementFallbackHandled = TryResolveVhsSerrationRefinementFallback(
-                        refinementFailure,
-                        _vhsFieldLevelState,
-                        _diagnosticLogger,
-                        out (double SyncLevel, double BlankLevel)? refinementFieldStateLevels);
-                    if (refinementFieldStateLevels.HasValue)
-                    {
-                        _vsyncSerrationDetector.PushLevels(
-                            refinementFieldStateLevels.Value.SyncLevel,
-                            refinementFieldStateLevels.Value.BlankLevel);
-                    }
-                    else
-                    {
-                        if (!refinementFallbackHandled
-                            && refinementFailure == SerrationLevelFailureKind.LevelCheckFailed)
-                        {
-                            _diagnosticLogger?.Invoke("DEBUG", "level check failed in pulses_levels!");
-                        }
-
-                        _diagnosticLogger?.Invoke(
-                            "DEBUG",
-                            "Level detection had issues, so don't store anything in VsyncSerration.");
-                    }
-                }
-
-                (double SyncLevel, double BlankLevel)? averaged = _vsyncSerrationDetector.PullLevels();
-                serrationSyncLevel = averaged?.SyncLevel;
-                serrationBlankLevel = averaged?.BlankLevel;
-            }
-
-            if ((serration.FoundSerration || serration.HasLevels)
-                && serrationSyncLevel.HasValue
-                && serrationBlankLevel.HasValue)
-            {
-                pendingSerrationLevels = (serrationSyncLevel.Value, serrationBlankLevel.Value);
-
-                if (serration.FoundSerration)
-                {
-                    (double SyncLevel, double BlankLevel)? selectedSerrationLevels =
-                        SelectUsableVhsLevels(
-                            syncReference,
-                            referenceSyncLevel,
-                            pendingSerrationLevels,
-                            _videoOutput.HzIre,
-                            _vhsFieldLevelState,
-                            _diagnosticLogger);
-                    if (selectedSerrationLevels.HasValue)
-                    {
-                        _lastDetectedSyncLevels = selectedSerrationLevels;
-                        return PrepareSyncSpanFromLevels(
-                            span,
-                            _lastDetectedSyncLevels.Value,
-                            usedSavedLevels: false);
-                    }
-
-                    if (_upstreamBehaviorProfile == UpstreamBehaviorProfile.V040
-                        && _vsyncSerrationDetector.HasLevels
-                        && _vhsFieldLevelState is not { HasLevels: true })
-                    {
-                        _diagnosticLogger?.Invoke(
-                            "DEBUG",
-                            "Level check failed on serration measured levels, using defaults.");
-                        return PrepareSyncSpanFromLevels(
-                            span,
-                            (_videoOutput.Ire0, referenceSyncLevel),
-                            usedSavedLevels: false);
-                    }
-
-                    return new SyncPreparedSpan(span, defaultThreshold);
-                }
-            }
-        }
-
-        if (string.Equals(_decodeType, "vhs", StringComparison.Ordinal))
-        {
-            SerrationLevelRefinement? fallbackRefinement = LevelDetection.SearchFallbackSerrationLevels(
-                syncReference,
-                _syncAnalyzer,
-                _syncDetectionOptions.LevelDetectDivisor,
-                _videoOutput.IreToHz(0.0),
-                referenceSyncLevel,
-                _videoOutput.HzIre,
-                _syncDetectionOptions.UseFallbackVSync,
-                out SerrationLevelFailureKind failureKind,
-                out double? fallbackMeasuredSyncLevel,
-                pulseEqualizingLength:
-                    _vsyncSerrationDetector?.OriginalRateEqualizingPulseLength,
-                pulseLineLength:
-                    _vsyncSerrationDetector?.OriginalRateLineLength);
-            if (fallbackMeasuredSyncLevel.HasValue)
-            {
-                _vhsFieldLevelState?.PushSyncLevel(fallbackMeasuredSyncLevel.Value);
-            }
-
-            (double SyncLevel, double BlankLevel)? firstPassLevels = fallbackRefinement is null
-                ? null
-                : (fallbackRefinement.SyncLevel, fallbackRefinement.BlankLevel);
-            bool firstPassFallbackHandled = false;
-            if (!firstPassLevels.HasValue)
-            {
-                firstPassFallbackHandled = TryResolveVhsSerrationRefinementFallback(
-                    failureKind,
-                    _vhsFieldLevelState,
-                    _diagnosticLogger,
-                    out (double SyncLevel, double BlankLevel)? fieldStateLevels);
-                if (firstPassFallbackHandled)
-                {
-                    firstPassLevels = fieldStateLevels;
-                }
-            }
-
-            bool pushedSecondPassLevels = false;
-            if (firstPassLevels.HasValue)
-            {
-                SerrationLevelRefinement? selectedRefinement = LevelDetection.RefineSerrationLevels(
-                    syncReference,
-                    firstPassLevels.Value.SyncLevel,
-                    firstPassLevels.Value.BlankLevel,
-                    _syncAnalyzer,
-                    referenceSyncLevel,
-                    _videoOutput.HzIre,
-                    out SerrationLevelFailureKind selectedFailureKind,
-                    out double? selectedMeasuredSyncLevel,
-                    pulseEqualizingLength:
-                        _vsyncSerrationDetector?.OriginalRateEqualizingPulseLength,
-                    pulseLineLength:
-                        _vsyncSerrationDetector?.OriginalRateLineLength);
-                if (selectedMeasuredSyncLevel.HasValue)
-                {
-                    _vhsFieldLevelState?.PushSyncLevel(selectedMeasuredSyncLevel.Value);
-                }
-
-                if (selectedRefinement is not null)
-                {
-                    _vhsFieldLevelState?.PushLevels(
-                        selectedRefinement.SyncLevel,
-                        selectedRefinement.BlankLevel);
-                    _vsyncSerrationDetector?.PushLevels(
-                        selectedRefinement.SyncLevel,
-                        selectedRefinement.BlankLevel);
-                    pushedSecondPassLevels = true;
-                }
-                else if (TryResolveVhsSerrationRefinementFallback(
-                             selectedFailureKind,
-                             _vhsFieldLevelState,
-                             _diagnosticLogger,
-                             out (double SyncLevel, double BlankLevel)? selectedFieldStateLevels))
-                {
-                    if (selectedFieldStateLevels.HasValue)
-                    {
-                        _vsyncSerrationDetector?.PushLevels(
-                            selectedFieldStateLevels.Value.SyncLevel,
-                            selectedFieldStateLevels.Value.BlankLevel);
-                        pushedSecondPassLevels = true;
-                    }
-                }
-                else if (selectedFailureKind == SerrationLevelFailureKind.LevelCheckFailed)
-                {
-                    _diagnosticLogger?.Invoke("DEBUG", "level check failed in pulses_levels!");
-                }
-
-                if (!pushedSecondPassLevels)
-                {
-                    _diagnosticLogger?.Invoke(
-                        "DEBUG",
-                        "Level detection had issues, so don't store anything in VsyncSerration.");
-                }
-            }
-
-            if (pushedSecondPassLevels)
-            {
-                (double SyncLevel, double BlankLevel)? selectedLevels =
-                    SelectVhsLevelsAfterRefinement(
-                    syncReference,
-                    referenceSyncLevel,
-                    _videoOutput.HzIre,
-                    _vsyncSerrationDetector,
-                    _vhsFieldLevelState,
-                    _diagnosticLogger);
-                if (selectedLevels.HasValue)
-                {
-                    _lastDetectedSyncLevels = selectedLevels.Value;
-                    return PrepareSyncSpanFromLevels(
-                        span,
-                        selectedLevels.Value,
-                        usedSavedLevels: false);
-                }
-            }
-
-            if (!firstPassLevels.HasValue
-                && failureKind == SerrationLevelFailureKind.NonFiniteLevels
-                && !firstPassFallbackHandled)
-            {
-                _diagnosticLogger?.Invoke("DEBUG", "blacklevel or synclevel had a NaN!");
-            }
-            else if (!firstPassLevels.HasValue
-                     && failureKind == SerrationLevelFailureKind.LevelCheckFailed)
-            {
-                _diagnosticLogger?.Invoke("DEBUG", "level check failed in pulses_levels!");
-            }
-
-            if (!firstPassLevels.HasValue)
-            {
-                _diagnosticLogger?.Invoke("DEBUG", "Level detection failed - sync or blank is None");
-            }
-
-            if (pendingSerrationLevels.HasValue)
-            {
-                (double SyncLevel, double BlankLevel)? selectedSerrationLevels =
-                    SelectUsableVhsLevels(
-                        syncReference,
-                        referenceSyncLevel,
-                        pendingSerrationLevels,
-                        _videoOutput.HzIre,
-                        _vhsFieldLevelState,
-                        _diagnosticLogger);
-                if (selectedSerrationLevels.HasValue)
-                {
-                    _lastDetectedSyncLevels = selectedSerrationLevels.Value;
-                    return PrepareSyncSpanFromLevels(
-                        span,
-                        selectedSerrationLevels.Value,
-                        usedSavedLevels: false);
-                }
-
-                if (_upstreamBehaviorProfile == UpstreamBehaviorProfile.V040
-                    && _vsyncSerrationDetector is { HasLevels: true }
-                    && _vhsFieldLevelState is not { HasLevels: true })
-                {
-                    _diagnosticLogger?.Invoke(
-                        "DEBUG",
-                        "Level check failed on serration measured levels, using defaults.");
-                    return PrepareSyncSpanFromLevels(
-                        span,
-                        (_videoOutput.Ire0, referenceSyncLevel),
-                        usedSavedLevels: false);
-                }
-            }
-
-            (double SyncLevel, double BlankLevel)? terminalLevels =
-                SelectTerminalVhsLevels(
-                    _vhsFieldLevelState,
-                    _lastDetectedSyncLevels);
-            if (fallbackToSavedLevels && terminalLevels.HasValue)
-            {
-                _lastDetectedSyncLevels = terminalLevels;
-                return PrepareSyncSpanFromLevels(
-                    span,
-                    terminalLevels.Value,
-                    usedSavedLevels: true);
-            }
-
-            return new SyncPreparedSpan(span, defaultThreshold);
-        }
-
-        (double syncLevel, double blankLevel)? levels = LevelDetection.FindSyncLevels(
-            syncReference,
-            _syncAnalyzer.NominalLineLength,
-            _syncDetectionOptions.LevelDetectDivisor);
-        if (levels.HasValue)
-        {
-            _lastDetectedSyncLevels = levels.Value;
-            return PrepareSyncSpanFromLevels(span, levels.Value, usedSavedLevels: false);
-        }
-
-        return fallbackToSavedLevels && _lastDetectedSyncLevels.HasValue
-            ? PrepareSyncSpanFromLevels(span, _lastDetectedSyncLevels.Value, usedSavedLevels: true)
-            : new SyncPreparedSpan(span, defaultThreshold);
-    }
-
-    private CvbsReceiver.VBlankAcquisition? RecoverCvbsBlanking(IReadOnlyList<Pulse> pulses)
-        => CvbsReceiver.RecoverBlanking(pulses, _syncAnalyzer, _system);
-
-    private double? FirstCvbsBlanking(IReadOnlyList<Pulse> pulses)
-    {
-        SyncTiming timing = _syncAnalyzer.EstimateTiming(pulses);
-        IReadOnlyList<ClassifiedSyncPulse> refined = _syncAnalyzer.RefinePulses(pulses, timing);
-        return SyncRecovery.FindValidVBlankGroup(refined, _syncAnalyzer.NominalLineLength)?.Equalizing1Start;
-    }
-
-    internal static bool ShouldLogVhsSerrationFallback(int detectorFieldCount)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(detectorFieldCount);
-        return detectorFieldCount % 10 == 0;
-    }
-
-    private SyncPreparedSpan PrepareSyncSpanFromLevels(
-        RfDecodedSpan span,
-        (double SyncLevel, double BlankLevel) levels,
-        bool usedSavedLevels)
-    {
-        bool normalizeTapeSyncReference = string.Equals(_decodeType, "vhs", StringComparison.Ordinal);
-        if (!_syncDetectionOptions.ClampDcOffset && !normalizeTapeSyncReference)
-        {
-            return new SyncPreparedSpan(span, SyncThresholdFromLevels(levels), usedSavedLevels);
-        }
-
-        double dcOffset = _videoOutput.Ire0 - levels.BlankLevel;
-        if (!double.IsFinite(dcOffset) || dcOffset == 0.0)
-        {
-            return new SyncPreparedSpan(span, SyncThresholdFromLevels(levels), usedSavedLevels);
-        }
-
-        var adjustedLevels = (levels.SyncLevel + dcOffset, levels.BlankLevel + dcOffset);
-        bool deferVideoDcOffset = _syncDetectionOptions.ClampDcOffset
-            && span.DeferredVhsPayload is not null;
-        return new SyncPreparedSpan(
-            span with
-            {
-                Video = _syncDetectionOptions.ClampDcOffset
-                    ? deferVideoDcOffset
-                        ? span.Video
-                        : AddDcOffset(span.Video, dcOffset)
-                    : span.Video,
-                VideoLowPass = normalizeTapeSyncReference
-                    ? AddDcOffsetToLowPass(span.VideoLowPass ?? span.Video, dcOffset)
-                    : span.VideoLowPass is null
-                        ? null
-                        : AddDcOffsetToLowPass(span.VideoLowPass, dcOffset)
-            },
-            SyncThresholdFromLevels(adjustedLevels),
-            usedSavedLevels,
-            DeferredVideoDcOffset: deferVideoDcOffset ? dcOffset : 0.0);
-    }
-
-    internal void CompleteVhsLineLocationComputation(ReadOnlySpan<bool> lineLocationErrors)
-    {
-        int errorCount = 0;
-        foreach (bool error in lineLocationErrors)
-        {
-            if (error)
-            {
-                errorCount++;
-            }
-        }
-
-        _vhsLineLocationIssues = errorCount >= 30;
-        if (_vhsLineLocationIssues && _syncDetectionOptions.UseSavedLevels)
-        {
-            _diagnosticLogger?.Invoke(
-                "DEBUG",
-                "Possible sync issues, re-running level detection on next field!");
-        }
-    }
-
-    private static double[] AddDcOffset(double[] input, double offset)
-    {
-        double[] output = new double[input.Length];
-        for (int i = 0; i < output.Length; i++)
-        {
-            output[i] = input[i] + offset;
-        }
-
-        return output;
-    }
-
-    private double[] AddDcOffsetToLowPass(double[] input, double offset)
-    {
-        double[] output = _dcOffsetLowPassWorkspaces.Get(input.Length);
-        for (int i = 0; i < output.Length; i++)
-        {
-            output[i] = input[i] + offset;
-        }
-
-        return output;
-    }
-
-    private sealed class ExactLengthDoubleWorkspaceCache
-    {
-        private readonly double[]?[] _buffers;
-        private int _nextReplacement;
-
-        internal ExactLengthDoubleWorkspaceCache(int capacity)
-        {
-            if (capacity <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(capacity));
-            }
-
-            _buffers = new double[]?[capacity];
-        }
-
-        internal double[] Get(int length)
-        {
-            for (int i = 0; i < _buffers.Length; i++)
-            {
-                if (_buffers[i]?.Length == length)
-                {
-                    return _buffers[i]!;
-                }
-            }
-
-            for (int i = 0; i < _buffers.Length; i++)
-            {
-                if (_buffers[i] is null)
-                {
-                    return _buffers[i] = new double[length];
-                }
-            }
-
-            int replacement = _nextReplacement;
-            _nextReplacement = (_nextReplacement + 1) % _buffers.Length;
-            return _buffers[replacement] = new double[length];
-        }
-    }
-
-    private sealed class ExactLengthDoubleWorkspacePool
-    {
-        private readonly Lock _gate = new();
-        private readonly List<double[]> _retained = [];
-        private readonly int _maximumRetained;
-        private int _createdCount;
-
-        internal ExactLengthDoubleWorkspacePool(int maximumRetained)
-        {
-            _maximumRetained = maximumRetained > 0
-                ? maximumRetained
-                : throw new ArgumentOutOfRangeException(nameof(maximumRetained));
-        }
-
-        internal int CreatedCount => Volatile.Read(ref _createdCount);
-
-        internal int RetainedCount
-        {
-            get
-            {
-                lock (_gate)
-                {
-                    return _retained.Count;
-                }
-            }
-        }
-
-        internal Lease Rent(int length)
-        {
-            if (length < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(length));
-            }
-
-            lock (_gate)
-            {
-                for (int index = _retained.Count - 1; index >= 0; index--)
-                {
-                    double[] buffer = _retained[index];
-                    if (buffer.Length == length)
-                    {
-                        _retained.RemoveAt(index);
-                        return new Lease(this, buffer);
-                    }
-                }
-            }
-
-            Interlocked.Increment(ref _createdCount);
-            return new Lease(this, new double[length]);
-        }
-
-        private void Return(double[] buffer)
-        {
-            lock (_gate)
-            {
-                if (_retained.Count < _maximumRetained)
-                {
-                    _retained.Add(buffer);
-                }
-            }
-        }
-
-        internal sealed class Lease : IDisposable
-        {
-            private ExactLengthDoubleWorkspacePool? _owner;
-
-            internal Lease(ExactLengthDoubleWorkspacePool owner, double[] buffer)
-            {
-                _owner = owner;
-                Buffer = buffer;
-            }
-
-            internal double[] Buffer { get; }
-
-            public void Dispose()
-                => Interlocked.Exchange(ref _owner, null)?.Return(Buffer);
-        }
-    }
-
-    private static double SyncThresholdFromLevels((double SyncLevel, double BlankLevel) levels)
-        => (levels.SyncLevel + levels.BlankLevel) / 2.0;
+        => FieldSynchronizer.PrepareSpan(
+            span, explicitThreshold, _laserDiscAgcConverter, _diagnosticLogger, allowSavedLevels, fallbackToSavedLevels);
 
     internal int? DetermineLaserDiscPalFieldPhase(
         RfDecodedSpan span,
@@ -3660,972 +1765,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         }
 
         return PulseDetection.CalculateZeroCrossing(data, start, threshold, count: count);
-    }
-
-    private LineLocationResult RefineLineLocationsFromHSync(
-        RfDecodedSpan span,
-        LineLocationResult lineLocations,
-        VideoOutputConverter converter,
-        double detectedSyncThreshold)
-    {
-        if (string.Equals(_decodeType, "ld", StringComparison.Ordinal))
-        {
-            return RefineLaserDiscLineLocationsFromHSync(span, lineLocations, converter);
-        }
-
-        if (_useApproxFloat32Sync)
-        {
-            if (!_hSyncRefineOptions.Enabled)
-            {
-                return lineLocations;
-            }
-
-            float[] float32SyncReference = span.VideoLowPassFloat32
-                ?? throw new InvalidOperationException(
-                    "The aggressive Approx sync contract did not provide a float32 low-pass field buffer.");
-            if (float32SyncReference.Length != span.SampleCount)
-            {
-                throw new InvalidOperationException(
-                    "The aggressive Approx float32 HSync buffer length did not match the decoded field span.");
-            }
-
-            return RefineLineLocationsFromHSyncFloat32(
-                float32SyncReference,
-                lineLocations,
-                converter,
-                detectedSyncThreshold);
-        }
-
-        if (!_hSyncRefineOptions.Enabled
-            || span.VideoLowPass is not { Length: > 0 } syncReference
-            || syncReference.Length != span.Video.Length)
-        {
-            return lineLocations;
-        }
-
-        double threshold = string.Equals(_decodeType, "vhs", StringComparison.Ordinal)
-            ? detectedSyncThreshold
-            : converter.IreToHz(converter.VSyncIre / 2.0);
-        int oneMicrosecond = Math.Max(1, (int)_syncAnalyzer.SampleRateMHz);
-        // Upstream keeps the search indices integral, but Current uses the
-        // Cython float sample rate for measurement windows and tolerances.
-        double windowSamplesPerMicrosecond = _decodeType == "vhs"
-            && _upstreamBehaviorProfile == UpstreamBehaviorProfile.Current
-            ? (double)(float)_syncAnalyzer.SampleRateMHz
-            : oneMicrosecond;
-        int normalHSyncLength = Math.Max(1, (int)_syncAnalyzer.UsecToSamples(_syncAnalyzer.HSyncPulseUs));
-        int searchCount = Math.Max(1, oneMicrosecond * 2);
-        double[] refined = lineLocations.Locations.ToArray();
-        bool[] filled = lineLocations.Filled.ToArray();
-        double previousPorchLevel = -1.0;
-
-        for (int line = 0; line < refined.Length; line++)
-        {
-            if (IsVSyncLine(line))
-            {
-                filled[line] = true;
-                continue;
-            }
-
-            if (!double.IsFinite(refined[line]))
-            {
-                continue;
-            }
-
-            int searchStart = (int)Math.Round(refined[line] - oneMicrosecond, MidpointRounding.AwayFromZero);
-            if (searchStart < 0 || searchStart >= syncReference.Length - 1)
-            {
-                continue;
-            }
-
-            double? crossing = PulseDetection.CalculateZeroCrossing(
-                syncReference,
-                searchStart,
-                threshold,
-                count: Math.Min(searchCount, syncReference.Length - searchStart - 1));
-            double originalLocation = refined[line];
-            double rightReferenceLocation = originalLocation;
-            if (crossing.HasValue && !filled[line])
-            {
-                bool leftRefined = TryRefineLeftHSync(
-                    syncReference,
-                    searchStart,
-                    crossing.Value,
-                    windowSamplesPerMicrosecond,
-                    previousPorchLevel,
-                    converter,
-                    out double refinedLocation,
-                    out double porchLevel,
-                    out bool preserveProvisionalLocation);
-                if (leftRefined)
-                {
-                    refined[line] = refinedLocation;
-                    rightReferenceLocation = refinedLocation;
-                    filled[line] = lineLocations.Filled[line];
-                    if (porchLevel > 0.0)
-                    {
-                        previousPorchLevel = porchLevel;
-                    }
-                }
-                else
-                {
-                    filled[line] = true;
-                    refined[line] = originalLocation;
-                    if (preserveProvisionalLocation)
-                    {
-                        rightReferenceLocation = refinedLocation;
-                    }
-                }
-            }
-            else
-            {
-                filled[line] = true;
-                refined[line] = originalLocation;
-            }
-
-            if (_hSyncRefineOptions.UseRightHSync
-                && TryRefineFromRightHSync(
-                    syncReference,
-                    searchStart,
-                    threshold,
-                    normalHSyncLength,
-                    oneMicrosecond,
-                    windowSamplesPerMicrosecond,
-                    rightReferenceLocation,
-                    converter,
-                    out double rightRefinedLocation,
-                    out double rightPorchLevel))
-            {
-                refined[line] = rightRefinedLocation;
-                filled[line] = false;
-                if (rightPorchLevel > 0.0)
-                {
-                    previousPorchLevel = rightPorchLevel;
-                }
-            }
-        }
-
-        return new LineLocationResult(refined, filled);
-    }
-
-    private LineLocationResult RefineLineLocationsFromHSyncFloat32(
-        ReadOnlySpan<float> syncReference,
-        LineLocationResult lineLocations,
-        VideoOutputConverter converter,
-        double detectedSyncThreshold)
-    {
-        int oneMicrosecond = Math.Max(1, (int)_syncAnalyzer.SampleRateMHz);
-        // Upstream keeps the search indices integral, but Current uses the
-        // Cython float sample rate for measurement windows and tolerances.
-        double windowSamplesPerMicrosecond = _decodeType == "vhs"
-            && _upstreamBehaviorProfile == UpstreamBehaviorProfile.Current
-            ? (double)(float)_syncAnalyzer.SampleRateMHz
-            : oneMicrosecond;
-        int normalHSyncLength = Math.Max(1, (int)_syncAnalyzer.UsecToSamples(_syncAnalyzer.HSyncPulseUs));
-        int searchCount = Math.Max(1, oneMicrosecond * 2);
-        double[] refined = lineLocations.Locations.ToArray();
-        bool[] filled = lineLocations.Filled.ToArray();
-        double previousPorchLevel = -1.0;
-
-        for (int line = 0; line < refined.Length; line++)
-        {
-            if (IsVSyncLine(line))
-            {
-                filled[line] = true;
-                continue;
-            }
-
-            if (!double.IsFinite(refined[line]))
-            {
-                continue;
-            }
-
-            int searchStart = (int)Math.Round(
-                refined[line] - oneMicrosecond,
-                MidpointRounding.AwayFromZero);
-            if (searchStart < 0 || searchStart >= syncReference.Length - 1)
-            {
-                continue;
-            }
-
-            double? crossing = PulseDetection.CalculateZeroCrossing(
-                syncReference,
-                searchStart,
-                detectedSyncThreshold,
-                count: Math.Min(searchCount, syncReference.Length - searchStart - 1));
-            double originalLocation = refined[line];
-            double rightReferenceLocation = originalLocation;
-            if (crossing.HasValue && !filled[line])
-            {
-                bool leftRefined = TryRefineLeftHSync(
-                    syncReference,
-                    searchStart,
-                    crossing.Value,
-                    windowSamplesPerMicrosecond,
-                    previousPorchLevel,
-                    converter,
-                    out double refinedLocation,
-                    out double porchLevel,
-                    out bool preserveProvisionalLocation);
-                if (leftRefined)
-                {
-                    refined[line] = refinedLocation;
-                    rightReferenceLocation = refinedLocation;
-                    filled[line] = lineLocations.Filled[line];
-                    if (porchLevel > 0.0)
-                    {
-                        previousPorchLevel = porchLevel;
-                    }
-                }
-                else
-                {
-                    filled[line] = true;
-                    refined[line] = originalLocation;
-                    if (preserveProvisionalLocation)
-                    {
-                        rightReferenceLocation = refinedLocation;
-                    }
-                }
-            }
-            else
-            {
-                filled[line] = true;
-                refined[line] = originalLocation;
-            }
-
-            if (_hSyncRefineOptions.UseRightHSync
-                && TryRefineFromRightHSync(
-                    syncReference,
-                    searchStart,
-                    detectedSyncThreshold,
-                    normalHSyncLength,
-                    oneMicrosecond,
-                    windowSamplesPerMicrosecond,
-                    rightReferenceLocation,
-                    converter,
-                    out double rightRefinedLocation,
-                    out double rightPorchLevel))
-            {
-                refined[line] = rightRefinedLocation;
-                filled[line] = false;
-                if (rightPorchLevel > 0.0)
-                {
-                    previousPorchLevel = rightPorchLevel;
-                }
-            }
-        }
-
-        return new LineLocationResult(refined, filled);
-    }
-
-    private static float[] RequireApproxFloat32Video(RfDecodedSpan span)
-    {
-        float[] video = span.VideoFloat32
-            ?? throw new InvalidOperationException(
-                "The aggressive Approx field payload contract did not provide a float32 video field buffer.");
-        if (video.Length != span.SampleCount)
-        {
-            throw new InvalidOperationException(
-                "The aggressive Approx float32 video buffer length did not match the decoded field span.");
-        }
-
-        return video;
-    }
-
-    private LineLocationResult RefineLaserDiscLineLocationsFromHSync(
-        RfDecodedSpan span,
-        LineLocationResult lineLocations,
-        VideoOutputConverter converter)
-    {
-        if (span.VideoLowPass is not { Length: > 0 } syncReference
-            || syncReference.Length != span.Video.Length)
-        {
-            return lineLocations;
-        }
-
-        double sampleRateMHz = _syncAnalyzer.SampleRateMHz;
-        double threshold = converter.IreToHz(converter.VSyncIre / 2.0);
-        int searchCount = Math.Max(1, (int)(sampleRateMHz * 2.0));
-        var refined = lineLocations.Locations.ToArray();
-        var filled = lineLocations.Filled.ToArray();
-        for (int line = 0; line < refined.Length; line++)
-        {
-            if (IsVSyncLine(line))
-            {
-                filled[line] = true;
-                continue;
-            }
-
-            double originalLocation = refined[line];
-            int searchStart = (int)(originalLocation - sampleRateMHz);
-            double? crossing = searchStart >= 0 && searchStart < syncReference.Length
-                ? PulseDetection.CalculateZeroCrossing(
-                    syncReference,
-                    searchStart,
-                    threshold,
-                    count: Math.Min(searchCount, syncReference.Length - searchStart - 1))
-                : null;
-            if (!crossing.HasValue || filled[line])
-            {
-                filled[line] = true;
-                refined[line] = originalLocation;
-                continue;
-            }
-
-            refined[line] = crossing.Value;
-            if (!LaserDiscHSyncAreaLooksValid(syncReference, crossing.Value, sampleRateMHz, converter)
-                || !TryTruncatedMedianRange(
-                    syncReference,
-                    crossing.Value + (8.0 * sampleRateMHz),
-                    crossing.Value + (9.0 * sampleRateMHz),
-                    out double porchLevel)
-                || !TryTruncatedMedianRange(
-                    syncReference,
-                    crossing.Value + sampleRateMHz,
-                    crossing.Value + (2.5 * sampleRateMHz),
-                    out double syncLevel))
-            {
-                filled[line] = true;
-                refined[line] = originalLocation;
-                continue;
-            }
-
-            double? refinedCrossing = PulseDetection.CalculateZeroCrossing(
-                syncReference,
-                searchStart,
-                (porchLevel + syncLevel) / 2.0,
-                count: Math.Min(400, syncReference.Length - searchStart - 1));
-            if (refinedCrossing.HasValue
-                && Math.Abs(refinedCrossing.Value - crossing.Value) < sampleRateMHz / 2.0)
-            {
-                refined[line] = refinedCrossing.Value;
-            }
-            else
-            {
-                filled[line] = true;
-                refined[line] = originalLocation;
-            }
-        }
-
-        return new LineLocationResult(refined, filled);
-    }
-
-    private LineLocationResult RefineLaserDiscLineLocationsFromHSyncParallel(
-        RfDecodedSpan span,
-        LineLocationResult lineLocations,
-        VideoOutputConverter converter)
-    {
-        if (lineLocations.Locations.Length != 273 || lineLocations.Filled.Length != 273
-            || span.VideoLowPass is not { Length: > 0 } syncReference
-            || syncReference.Length != span.Video.Length)
-        {
-            return RefineLaserDiscLineLocationsFromHSync(span, lineLocations, converter);
-        }
-
-        double sampleRateMHz = _syncAnalyzer.SampleRateMHz;
-        double threshold = converter.IreToHz(converter.VSyncIre / 2.0);
-        int searchCount = Math.Max(1, (int)(sampleRateMHz * 2.0));
-        var refined = lineLocations.Locations.ToArray();
-        var filled = lineLocations.Filled.ToArray();
-        LaserDiscLineRanges.Run(refined.Length, (start, end) =>
-        {
-            for (int line = start; line < end; line++)
-            {
-                if (IsVSyncLine(line))
-                {
-                    filled[line] = true;
-                    continue;
-                }
-
-                double originalLocation = refined[line];
-                int searchStart = (int)(originalLocation - sampleRateMHz);
-                double? crossing = searchStart >= 0 && searchStart < syncReference.Length
-                    ? PulseDetection.CalculateZeroCrossing(
-                        syncReference,
-                        searchStart,
-                        threshold,
-                        count: Math.Min(searchCount, syncReference.Length - searchStart - 1))
-                    : null;
-                if (!crossing.HasValue || filled[line])
-                {
-                    filled[line] = true;
-                    refined[line] = originalLocation;
-                    continue;
-                }
-
-                refined[line] = crossing.Value;
-                if (!LaserDiscHSyncAreaLooksValid(syncReference, crossing.Value, sampleRateMHz, converter)
-                    || !TryTruncatedMedianRange(
-                        syncReference,
-                        crossing.Value + (8.0 * sampleRateMHz),
-                        crossing.Value + (9.0 * sampleRateMHz),
-                        out double porchLevel)
-                    || !TryTruncatedMedianRange(
-                        syncReference,
-                        crossing.Value + sampleRateMHz,
-                        crossing.Value + (2.5 * sampleRateMHz),
-                        out double syncLevel))
-                {
-                    filled[line] = true;
-                    refined[line] = originalLocation;
-                    continue;
-                }
-
-                double? refinedCrossing = PulseDetection.CalculateZeroCrossing(
-                    syncReference,
-                    searchStart,
-                    (porchLevel + syncLevel) / 2.0,
-                    count: Math.Min(400, syncReference.Length - searchStart - 1));
-                if (refinedCrossing.HasValue
-                    && Math.Abs(refinedCrossing.Value - crossing.Value) < sampleRateMHz / 2.0)
-                {
-                    refined[line] = refinedCrossing.Value;
-                }
-                else
-                {
-                    filled[line] = true;
-                    refined[line] = originalLocation;
-                }
-            }
-        });
-
-        return new LineLocationResult(refined, filled);
-    }
-
-    private static bool LaserDiscHSyncAreaLooksValid(
-        ReadOnlySpan<double> source,
-        double crossing,
-        double sampleRateMHz,
-        VideoOutputConverter converter)
-    {
-        int start = Math.Clamp((int)(crossing - (0.75 * sampleRateMHz)), 0, source.Length);
-        int end = Math.Clamp((int)(crossing + (8.0 * sampleRateMHz)), start, source.Length);
-        if (end <= start)
-        {
-            return false;
-        }
-
-        double minimum = double.PositiveInfinity;
-        double maximum = double.NegativeInfinity;
-        for (int i = start; i < end; i++)
-        {
-            minimum = Math.Min(minimum, source[i]);
-            maximum = Math.Max(maximum, source[i]);
-        }
-
-        return minimum >= converter.IreToHz(-55.0)
-            && maximum <= converter.IreToHz(30.0);
-    }
-
-    private static bool TryTruncatedMedianRange(
-        ReadOnlySpan<double> source,
-        double start,
-        double end,
-        out double median)
-    {
-        int startIndex = Math.Clamp((int)start, 0, source.Length);
-        int endIndex = Math.Clamp((int)end, startIndex, source.Length);
-        if (endIndex <= startIndex)
-        {
-            median = 0.0;
-            return false;
-        }
-
-        median = NumbaReduction.MedianFloat32(source[startIndex..endIndex]);
-        return true;
-    }
-
-    private bool TryRefineFromRightHSync(
-        ReadOnlySpan<double> syncReference,
-        int leftSearchStart,
-        double threshold,
-        int normalHSyncLength,
-        int oneMicrosecond,
-        double windowSamplesPerMicrosecond,
-        double referenceLocation,
-        VideoOutputConverter converter,
-        out double refinedLocation,
-        out double porchLevel)
-    {
-        refinedLocation = 0.0;
-        porchLevel = 0.0;
-        int rightSearchStart = leftSearchStart + normalHSyncLength - oneMicrosecond;
-        if (rightSearchStart < 0 || rightSearchStart >= syncReference.Length - 1)
-        {
-            return false;
-        }
-
-        // v0.4.0's VHS Cython path rejects a forced rising-edge search when
-        // the search already starts above the threshold.
-        if (syncReference[rightSearchStart] > threshold)
-        {
-            return false;
-        }
-
-        int rightSearchCount = Math.Max(1, normalHSyncLength * 2);
-        double? rightCrossing = PulseDetection.CalculateZeroCrossing(
-            syncReference,
-            rightSearchStart,
-            threshold,
-            edge: 1,
-            count: Math.Min(rightSearchCount, syncReference.Length - rightSearchStart - 1));
-        if (!rightCrossing.HasValue)
-        {
-            return false;
-        }
-
-        if (!TryConfirmRightHSync(
-                syncReference,
-                rightSearchStart,
-                rightCrossing.Value,
-                normalHSyncLength,
-                windowSamplesPerMicrosecond,
-                converter,
-                out porchLevel))
-        {
-            return false;
-        }
-
-        double sampleRateMHz = (float)_syncAnalyzer.SampleRateMHz;
-        double candidate = rightCrossing.Value
-            - normalHSyncLength
-            + (2.25 * (sampleRateMHz / 40.0));
-        if (Math.Abs(candidate - referenceLocation) >= windowSamplesPerMicrosecond * 2.0)
-        {
-            return false;
-        }
-
-        refinedLocation = candidate;
-        return true;
-    }
-
-    private bool TryRefineFromRightHSync(
-        ReadOnlySpan<float> syncReference,
-        int leftSearchStart,
-        double threshold,
-        int normalHSyncLength,
-        int oneMicrosecond,
-        double windowSamplesPerMicrosecond,
-        double referenceLocation,
-        VideoOutputConverter converter,
-        out double refinedLocation,
-        out double porchLevel)
-    {
-        refinedLocation = 0.0;
-        porchLevel = 0.0;
-        int rightSearchStart = leftSearchStart + normalHSyncLength - oneMicrosecond;
-        if (rightSearchStart < 0 || rightSearchStart >= syncReference.Length - 1)
-        {
-            return false;
-        }
-
-        if (syncReference[rightSearchStart] > threshold)
-        {
-            return false;
-        }
-
-        int rightSearchCount = Math.Max(1, normalHSyncLength * 2);
-        double? rightCrossing = PulseDetection.CalculateZeroCrossing(
-            syncReference,
-            rightSearchStart,
-            threshold,
-            edge: 1,
-            count: Math.Min(rightSearchCount, syncReference.Length - rightSearchStart - 1));
-        if (!rightCrossing.HasValue)
-        {
-            return false;
-        }
-
-        if (!TryConfirmRightHSync(
-                syncReference,
-                rightSearchStart,
-                rightCrossing.Value,
-                normalHSyncLength,
-                windowSamplesPerMicrosecond,
-                converter,
-                out porchLevel))
-        {
-            return false;
-        }
-
-        double sampleRateMHz = (float)_syncAnalyzer.SampleRateMHz;
-        double candidate = rightCrossing.Value
-            - normalHSyncLength
-            + (2.25 * (sampleRateMHz / 40.0));
-        if (Math.Abs(candidate - referenceLocation) >= windowSamplesPerMicrosecond * 2.0)
-        {
-            return false;
-        }
-
-        refinedLocation = candidate;
-        return true;
-    }
-
-    private static bool TryRefineLeftHSync(
-        ReadOnlySpan<double> syncReference,
-        int searchStart,
-        double crossing,
-        double windowSamplesPerMicrosecond,
-        double previousPorchLevel,
-        VideoOutputConverter converter,
-        out double refinedLocation,
-        out double porchLevel,
-        out bool preserveProvisionalLocation)
-    {
-        refinedLocation = crossing;
-        porchLevel = 0.0;
-        preserveProvisionalLocation = false;
-        if (!HSyncAreaLooksValid(
-                syncReference,
-                crossing,
-                windowSamplesPerMicrosecond,
-                endUsec: 3.5,
-                minimumIre: -65.0,
-                maximumIre: 110.0,
-                converter)
-            || !TryMeanRange(
-                syncReference,
-                crossing + windowSamplesPerMicrosecond,
-                crossing + (2.5 * windowSamplesPerMicrosecond),
-                out double syncLevel))
-        {
-            return false;
-        }
-
-        // Release 4.0 leaves the initial crossing in the working array while a
-        // failed midpoint refinement is evaluated against the right-edge candidate.
-        preserveProvisionalLocation = true;
-
-        // v0.4.0's Cython c_max starts at NaN, so its back-porch branch is unreachable.
-        if (previousPorchLevel > 0.0)
-        {
-            porchLevel = previousPorchLevel;
-        }
-        else if (!TryMeanRange(
-            syncReference,
-            crossing - windowSamplesPerMicrosecond,
-            crossing - (0.5 * windowSamplesPerMicrosecond),
-            out porchLevel))
-        {
-            return false;
-        }
-
-        double midpoint = (porchLevel + syncLevel) / 2.0;
-        double? refinedCrossing = PulseDetection.CalculateZeroCrossing(
-            syncReference,
-            searchStart,
-            midpoint,
-            count: Math.Min(400, syncReference.Length - searchStart - 1));
-        if (!refinedCrossing.HasValue || Math.Abs(refinedCrossing.Value - crossing) >= windowSamplesPerMicrosecond / 2.0)
-        {
-            if (previousPorchLevel <= 0.0)
-            {
-                return false;
-            }
-
-            refinedCrossing = PulseDetection.CalculateZeroCrossing(
-                syncReference,
-                searchStart,
-                (previousPorchLevel + syncLevel) / 2.0,
-                count: Math.Min(400, syncReference.Length - searchStart - 1));
-            if (!refinedCrossing.HasValue
-                || Math.Abs(refinedCrossing.Value - crossing) >= windowSamplesPerMicrosecond / 2.0)
-            {
-                return false;
-            }
-
-            porchLevel = previousPorchLevel;
-        }
-
-        refinedLocation = refinedCrossing.Value;
-        return true;
-    }
-
-    private static bool TryRefineLeftHSync(
-        ReadOnlySpan<float> syncReference,
-        int searchStart,
-        double crossing,
-        double windowSamplesPerMicrosecond,
-        double previousPorchLevel,
-        VideoOutputConverter converter,
-        out double refinedLocation,
-        out double porchLevel,
-        out bool preserveProvisionalLocation)
-    {
-        refinedLocation = crossing;
-        porchLevel = 0.0;
-        preserveProvisionalLocation = false;
-        if (!HSyncAreaLooksValid(
-                syncReference,
-                crossing,
-                windowSamplesPerMicrosecond,
-                endUsec: 3.5,
-                minimumIre: -65.0,
-                maximumIre: 110.0,
-                converter)
-            || !TryMeanRange(
-                syncReference,
-                crossing + windowSamplesPerMicrosecond,
-                crossing + (2.5 * windowSamplesPerMicrosecond),
-                out double syncLevel))
-        {
-            return false;
-        }
-
-        preserveProvisionalLocation = true;
-        if (previousPorchLevel > 0.0)
-        {
-            porchLevel = previousPorchLevel;
-        }
-        else if (!TryMeanRange(
-            syncReference,
-            crossing - windowSamplesPerMicrosecond,
-            crossing - (0.5 * windowSamplesPerMicrosecond),
-            out porchLevel))
-        {
-            return false;
-        }
-
-        double midpoint = (porchLevel + syncLevel) / 2.0;
-        double? refinedCrossing = PulseDetection.CalculateZeroCrossing(
-            syncReference,
-            searchStart,
-            midpoint,
-            count: Math.Min(400, syncReference.Length - searchStart - 1));
-        if (!refinedCrossing.HasValue
-            || Math.Abs(refinedCrossing.Value - crossing) >= windowSamplesPerMicrosecond / 2.0)
-        {
-            if (previousPorchLevel <= 0.0)
-            {
-                return false;
-            }
-
-            refinedCrossing = PulseDetection.CalculateZeroCrossing(
-                syncReference,
-                searchStart,
-                (previousPorchLevel + syncLevel) / 2.0,
-                count: Math.Min(400, syncReference.Length - searchStart - 1));
-            if (!refinedCrossing.HasValue
-                || Math.Abs(refinedCrossing.Value - crossing) >= windowSamplesPerMicrosecond / 2.0)
-            {
-                return false;
-            }
-
-            porchLevel = previousPorchLevel;
-        }
-
-        refinedLocation = refinedCrossing.Value;
-        return true;
-    }
-
-    private static bool TryConfirmRightHSync(
-        ReadOnlySpan<double> syncReference,
-        int rightSearchStart,
-        double rightCrossing,
-        int normalHSyncLength,
-        double windowSamplesPerMicrosecond,
-        VideoOutputConverter converter,
-        out double porchLevel)
-    {
-        porchLevel = 0.0;
-        double rightDerivedStart = rightCrossing - normalHSyncLength;
-        if (!HSyncAreaLooksValid(
-                syncReference,
-                rightDerivedStart,
-                windowSamplesPerMicrosecond,
-                endUsec: 8.0,
-                minimumIre: -65.0,
-                maximumIre: 30.0,
-                converter)
-            || !TryMeanRange(syncReference, rightDerivedStart + windowSamplesPerMicrosecond, rightDerivedStart + (2.5 * windowSamplesPerMicrosecond), out double syncLevel)
-            || !TryMeanRange(
-                syncReference,
-                rightDerivedStart + normalHSyncLength + windowSamplesPerMicrosecond,
-                rightDerivedStart + normalHSyncLength + (2.0 * windowSamplesPerMicrosecond),
-                out porchLevel))
-        {
-            return false;
-        }
-
-        double midpoint = (porchLevel + syncLevel) / 2.0;
-        double? refinedRightCrossing = PulseDetection.CalculateZeroCrossing(
-            syncReference,
-            rightSearchStart,
-            midpoint,
-            count: Math.Min(400, syncReference.Length - rightSearchStart - 1));
-        return refinedRightCrossing.HasValue
-            && Math.Abs(refinedRightCrossing.Value - rightCrossing) < windowSamplesPerMicrosecond / 2.0;
-    }
-
-    private static bool TryConfirmRightHSync(
-        ReadOnlySpan<float> syncReference,
-        int rightSearchStart,
-        double rightCrossing,
-        int normalHSyncLength,
-        double windowSamplesPerMicrosecond,
-        VideoOutputConverter converter,
-        out double porchLevel)
-    {
-        porchLevel = 0.0;
-        double rightDerivedStart = rightCrossing - normalHSyncLength;
-        if (!HSyncAreaLooksValid(
-                syncReference,
-                rightDerivedStart,
-                windowSamplesPerMicrosecond,
-                endUsec: 8.0,
-                minimumIre: -65.0,
-                maximumIre: 30.0,
-                converter)
-            || !TryMeanRange(
-                syncReference,
-                rightDerivedStart + windowSamplesPerMicrosecond,
-                rightDerivedStart + (2.5 * windowSamplesPerMicrosecond),
-                out double syncLevel)
-            || !TryMeanRange(
-                syncReference,
-                rightDerivedStart + normalHSyncLength + windowSamplesPerMicrosecond,
-                rightDerivedStart + normalHSyncLength + (2.0 * windowSamplesPerMicrosecond),
-                out porchLevel))
-        {
-            return false;
-        }
-
-        double midpoint = (porchLevel + syncLevel) / 2.0;
-        double? refinedRightCrossing = PulseDetection.CalculateZeroCrossing(
-            syncReference,
-            rightSearchStart,
-            midpoint,
-            count: Math.Min(400, syncReference.Length - rightSearchStart - 1));
-        return refinedRightCrossing.HasValue
-            && Math.Abs(refinedRightCrossing.Value - rightCrossing) < windowSamplesPerMicrosecond / 2.0;
-    }
-
-    private bool IsVSyncLine(int line)
-    {
-        return (line >= 3 && line <= 6)
-            || (FormatCatalog.ParentSystem(_system) == "PAL" && line >= 1 && line <= 2);
-    }
-
-    private static bool HSyncAreaLooksValid(
-        ReadOnlySpan<double> syncReference,
-        double crossing,
-        double windowSamplesPerMicrosecond,
-        double endUsec,
-        double minimumIre,
-        double maximumIre,
-        VideoOutputConverter converter)
-    {
-        int start = Math.Clamp(
-            (int)Math.Round(crossing - (0.75 * windowSamplesPerMicrosecond), MidpointRounding.AwayFromZero),
-            0,
-            syncReference.Length);
-        int end = Math.Clamp(
-            (int)Math.Round(crossing + (endUsec * windowSamplesPerMicrosecond), MidpointRounding.AwayFromZero),
-            start,
-            syncReference.Length);
-        if (end <= start)
-        {
-            return false;
-        }
-
-        double minimum = double.PositiveInfinity;
-        double maximum = double.NegativeInfinity;
-        for (int i = start; i < end; i++)
-        {
-            minimum = Math.Min(minimum, syncReference[i]);
-            maximum = Math.Max(maximum, syncReference[i]);
-        }
-
-        return minimum >= converter.IreToHz(minimumIre)
-            && maximum <= converter.IreToHz(maximumIre);
-    }
-
-    private static bool HSyncAreaLooksValid(
-        ReadOnlySpan<float> syncReference,
-        double crossing,
-        double windowSamplesPerMicrosecond,
-        double endUsec,
-        double minimumIre,
-        double maximumIre,
-        VideoOutputConverter converter)
-    {
-        int start = Math.Clamp(
-            (int)Math.Round(crossing - (0.75 * windowSamplesPerMicrosecond), MidpointRounding.AwayFromZero),
-            0,
-            syncReference.Length);
-        int end = Math.Clamp(
-            (int)Math.Round(crossing + (endUsec * windowSamplesPerMicrosecond), MidpointRounding.AwayFromZero),
-            start,
-            syncReference.Length);
-        if (end <= start)
-        {
-            return false;
-        }
-
-        double minimum = double.PositiveInfinity;
-        double maximum = double.NegativeInfinity;
-        for (int i = start; i < end; i++)
-        {
-            minimum = Math.Min(minimum, syncReference[i]);
-            maximum = Math.Max(maximum, syncReference[i]);
-        }
-
-        return minimum >= converter.IreToHz(minimumIre)
-            && maximum <= converter.IreToHz(maximumIre);
-    }
-
-    private static bool TryMeanRange(
-        ReadOnlySpan<double> source,
-        double start,
-        double end,
-        out double mean)
-    {
-        int startIndex = Math.Clamp((int)Math.Round(start, MidpointRounding.AwayFromZero), 0, source.Length);
-        int endIndex = Math.Clamp((int)Math.Round(end, MidpointRounding.AwayFromZero), startIndex, source.Length);
-        if (endIndex <= startIndex)
-        {
-            mean = 0.0;
-            return false;
-        }
-
-        double sum = 0.0;
-        for (int i = startIndex; i < endIndex; i++)
-        {
-            sum += source[i];
-        }
-
-        mean = sum / (endIndex - startIndex);
-        return true;
-    }
-
-    private static bool TryMeanRange(
-        ReadOnlySpan<float> source,
-        double start,
-        double end,
-        out double mean)
-    {
-        int startIndex = Math.Clamp(
-            (int)Math.Round(start, MidpointRounding.AwayFromZero),
-            0,
-            source.Length);
-        int endIndex = Math.Clamp(
-            (int)Math.Round(end, MidpointRounding.AwayFromZero),
-            startIndex,
-            source.Length);
-        if (endIndex <= startIndex)
-        {
-            mean = 0.0;
-            return false;
-        }
-
-        double sum = 0.0;
-        for (int i = startIndex; i < endIndex; i++)
-        {
-            sum += source[i];
-        }
-
-        mean = sum / (endIndex - startIndex);
-        return true;
     }
 
     private static short[]? SliceFieldEfm(short[]? efm, IReadOnlyList<double> lineLocations, int lineCount)
@@ -4890,289 +2029,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         return sum / values.Length;
     }
 
-    internal static bool ApplyVhsSerrationRefinementFallback(
-        SerrationLevelFailureKind failureKind,
-        VhsFieldLevelState? fieldState,
-        VsyncSerrationDetector detector,
-        Action<string, string>? diagnosticLogger)
-    {
-        ArgumentNullException.ThrowIfNull(detector);
-        if (!TryResolveVhsSerrationRefinementFallback(
-                failureKind,
-                fieldState,
-                diagnosticLogger,
-                out (double SyncLevel, double BlankLevel)? fieldStateLevels))
-        {
-            return false;
-        }
-
-        if (fieldStateLevels.HasValue)
-        {
-            detector.PushLevels(
-                fieldStateLevels.Value.SyncLevel,
-                fieldStateLevels.Value.BlankLevel);
-        }
-
-        return true;
-    }
-
-    internal static bool TryResolveVhsSerrationRefinementFallback(
-        SerrationLevelFailureKind failureKind,
-        VhsFieldLevelState? fieldState,
-        Action<string, string>? diagnosticLogger,
-        out (double SyncLevel, double BlankLevel)? fieldStateLevels)
-    {
-        fieldStateLevels = null;
-        if (failureKind is not (SerrationLevelFailureKind.NonFiniteLevels
-            or SerrationLevelFailureKind.MissingLevels))
-        {
-            return false;
-        }
-
-        double? fieldStateSyncLevel = failureKind == SerrationLevelFailureKind.MissingLevels
-            ? fieldState?.PullSyncLevel()
-            : null;
-        fieldStateLevels = fieldState?.PullLevels();
-        if (failureKind == SerrationLevelFailureKind.MissingLevels
-            && !fieldStateSyncLevel.HasValue)
-        {
-            return false;
-        }
-
-        diagnosticLogger?.Invoke("DEBUG", "blacklevel or synclevel had a NaN!");
-        return true;
-    }
-
-    internal static (double SyncLevel, double BlankLevel)? SelectUsableVhsLevels(
-        ReadOnlySpan<double> syncReference,
-        double referenceSyncLevel,
-        (double SyncLevel, double BlankLevel)? levels,
-        double hzIre,
-        VhsFieldLevelState? fieldState,
-        Action<string, string>? diagnosticLogger)
-    {
-        if (!levels.HasValue)
-        {
-            return null;
-        }
-
-        if (VsyncSerrationDetector.CheckLevels(
-                syncReference,
-                referenceSyncLevel,
-                levels.Value.SyncLevel,
-                levels.Value.BlankLevel,
-                referenceSyncLevel,
-                hzIre))
-        {
-            return levels;
-        }
-
-        if (fieldState?.PullLevels() is not { } fieldStateLevels)
-        {
-            return null;
-        }
-
-        diagnosticLogger?.Invoke(
-            "DEBUG",
-            "Level check failed on serration measured levels [new_sync: "
-            + PythonNamespaceFormatter.FormatValue(levels.Value.SyncLevel)
-            + ", new_blank: "
-            + PythonNamespaceFormatter.FormatValue(levels.Value.BlankLevel)
-            + "], falling back to levels from FieldState [sync "
-            + PythonNamespaceFormatter.FormatValue(fieldStateLevels.SyncLevel)
-            + ", blank "
-            + PythonNamespaceFormatter.FormatValue(fieldStateLevels.BlankLevel)
-            + "].");
-        return fieldStateLevels;
-    }
-
-    internal static (double SyncLevel, double BlankLevel)? SelectTerminalVhsLevels(
-        VhsFieldLevelState? fieldState,
-        (double SyncLevel, double BlankLevel)? savedLevels)
-    {
-        if (fieldState is { HasLevels: true }
-            && fieldState.PullLevels() is { } fieldStateLevels)
-        {
-            return fieldStateLevels;
-        }
-
-        return savedLevels;
-    }
-
-    internal static (double SyncLevel, double BlankLevel)? SelectVhsLevelsAfterRefinement(
-        ReadOnlySpan<double> syncReference,
-        double referenceSyncLevel,
-        double hzIre,
-        VsyncSerrationDetector? detector,
-        VhsFieldLevelState? fieldState,
-        Action<string, string>? diagnosticLogger)
-    {
-        if (detector is { HasLevels: true })
-        {
-            return SelectUsableVhsLevels(
-                syncReference,
-                referenceSyncLevel,
-                detector.PullLevels(),
-                hzIre,
-                fieldState,
-                diagnosticLogger);
-        }
-
-        return fieldState?.PullLevels();
-    }
-
-    private void ThrowIfInsufficientFieldData(
-        RfDecodedSpan span,
-        IReadOnlyList<Pulse> rawPulses,
-        double line0Location,
-        double meanLineLength,
-        int processedLines)
-    {
-        if (_decodeType is null || meanLineLength <= 0.0)
-        {
-            return;
-        }
-
-        bool tape = string.Equals(_decodeType, "vhs", StringComparison.Ordinal);
-        double availableEnd = tape || _renderer.UseCvbsReceiver
-            ? span.AvailableSampleCountOverride ?? span.Input.Length
-            : rawPulses[^1].Start;
-        double lastLine = tape
-            ? ((availableEnd - line0Location) / meanLineLength) - 1.0
-            : (availableEnd - line0Location) / meanLineLength;
-        if (lastLine >= processedLines)
-        {
-            return;
-        }
-
-        if (_renderer.UseCvbsReceiver && _debug)
-        {
-            _diagnosticLogger?.Invoke("DEBUG", FormattableString.Invariant(
-                $"CVBS short field window at {span.StartSample}: line zero {line0Location:F1}, available samples {availableEnd:F0}, required lines {processedLines}, available lines {lastLine:F1}."));
-        }
-
-        if (tape && _previousVhsFieldNumber.HasValue)
-        {
-            _diagnosticLogger?.Invoke(
-                "INFO",
-                "lastline = " + PythonNamespaceFormatter.FormatValue(lastLine)
-                + ", proclines = " + processedLines
-                + ", meanlinelen = " + PythonNamespaceFormatter.FormatValue(meanLineLength)
-                + ", line0loc = " + PythonNamespaceFormatter.FormatValue(line0Location)
-                + ")");
-            _diagnosticLogger?.Invoke(
-                "INFO",
-                "Did not find the expected number of lines (lastline < proclines) , skipping a tiny bit");
-        }
-
-        double suggested = line0Location - (meanLineLength * 20.0);
-        if (!string.Equals(_decodeType, "ld", StringComparison.Ordinal))
-        {
-            suggested = Math.Max(suggested, _syncAnalyzer.NominalLineLength);
-        }
-        throw SyncRecovery.CreateFailure(
-            TbcFieldDecodeRecoveryKind.InsufficientData,
-            "Missing data at the end of the decoded field.",
-            suggested);
-    }
-
     private int LaserDiscLineOffset(bool? isFirstField)
         => LaserDiscLineTiming.FieldLineOffset(FormatCatalog.ParentSystem(_system) == "PAL", isFirstField);
-
-    private int LaserDiscProcessedLineCount(bool? isFirstField)
-    {
-        int palLookahead = FormatCatalog.ParentSystem(_system) == "PAL" ? 3 : 0;
-        return checked(
-            _renderer.FrameSpec.OutputLineCount
-            + LaserDiscLineOffset(isFirstField)
-            + LineLocationLookahead
-            + palLookahead);
-    }
-
-    internal static int NonLaserDiscProcessedLineCount(
-        string? decodeType,
-        string system,
-        int outputLineCount)
-    {
-        int palCvbsLookahead = string.Equals(decodeType, "cvbs", StringComparison.Ordinal)
-            && FormatCatalog.ParentSystem(system) == "PAL"
-                ? 3
-                : 0;
-        return checked(outputLineCount + LineLocationLookahead + palCvbsLookahead);
-    }
-
-    private readonly record struct LaserDiscRenderDropoutResult(
-        TbcRenderedField Rendered,
-        double? BlackToWhiteRfRatio,
-        TbcDropoutMap? Dropouts);
-
-    private LaserDiscRenderDropoutResult RenderWithLaserDiscDropoutOverlap(
-        RfDecodedSpan span,
-        IReadOnlyList<double> renderLineLocations,
-        LineLocationResult lineLocations,
-        SyncTiming timing,
-        int outputFirstLine,
-        int fieldNumber,
-        bool? isFirstField,
-        VideoOutputConverter? fieldConverter,
-        int? trackPhase)
-    {
-        VideoOutputConverter converter = fieldConverter ?? _videoOutput;
-        TbcDropoutMap? DetectCurrentDropouts()
-            => DetectDropouts(span, lineLocations, timing, isFirstField, converter);
-
-        Task<TbcDropoutMap?>? dropoutTask = null;
-        try
-        {
-            dropoutTask = Task.Run(DetectCurrentDropouts);
-        }
-        catch (TaskSchedulerException)
-        {
-            // If scheduling failed, run dropout detection at its original point.
-        }
-
-        try
-        {
-            TbcRenderedField rendered = dropoutTask is { IsCompleted: false }
-                ? _renderer.RenderDirectLaserDiscFieldWithWorkerLimit(
-                    span.Video, renderLineLocations, outputFirstLine, fieldConverter, maxWorkerThreads: 3)
-                : _renderer.RenderFieldPayload(
-                    span.Video, renderLineLocations, firstLine: outputFirstLine,
-                    fieldNumber: fieldNumber, converterOverride: fieldConverter, trackPhaseOverride: trackPhase);
-            double? ratio = _laserDiscFieldLevels.ComputeBlackToWhiteRfRatio(
-                span.Input, rendered.Samples, lineLocations.Locations, isFirstField == true, converter);
-            TbcDropoutMap? dropouts = dropoutTask is null
-                ? DetectCurrentDropouts()
-                : dropoutTask.GetAwaiter().GetResult();
-            return new LaserDiscRenderDropoutResult(rendered, ratio, dropouts);
-        }
-        catch
-        {
-            if (dropoutTask is not null)
-            {
-                // Keep the RF span alive through interruptions of the producer's wait.
-                while (true)
-                {
-                    try
-                    {
-                        _ = dropoutTask.GetAwaiter().GetResult();
-                        break;
-                    }
-                    catch (ThreadInterruptedException) when (!dropoutTask.IsCompleted)
-                    {
-                        // The producer's wait was interrupted; the worker can still be reading.
-                    }
-                    catch
-                    {
-                        // Observe the worker fault without replacing the original failure.
-                        break;
-                    }
-                }
-            }
-
-            throw;
-        }
-    }
 
     private TbcDropoutMap? DetectDropouts(
         RfDecodedSpan span,
