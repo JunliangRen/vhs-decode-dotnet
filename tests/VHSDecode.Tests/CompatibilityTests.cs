@@ -11449,6 +11449,7 @@ public void TbcFieldDecodePipelineAppliesLdAgc()
 
     var span = new RfDecodedSpan(0, [], video, video, VideoLowPass: lowPass);
     TbcDecodedField noAgc = noAgcPipeline.Decode(span);
+    TbcFieldDecodeState beforeAgc = agcPipeline.CaptureState();
     TbcDecodedField agc = agcPipeline.Decode(span);
 
     AssertEqual<bool?>(true, agc.DetectedFirstField);
@@ -11461,6 +11462,9 @@ public void TbcFieldDecodePipelineAppliesLdAgc()
     AssertTrue(noAgc.MedianBurstIre.HasValue);
     AssertTrue(agc.MedianBurstIre.HasValue);
     AssertTrue(agc.OutputConverter is not null);
+    AssertTrue(ReferenceEquals(agc.OutputConverter, agcPipeline.CaptureState().LaserDiscAgcConverter));
+    agcPipeline.RestoreStateForRetry(beforeAgc);
+    AssertTrue(ReferenceEquals(agc.OutputConverter, agcPipeline.CaptureState().LaserDiscAgcConverter));
     double noAgcMedianBurstIre = noAgc.MedianBurstIre
         ?? throw new InvalidOperationException("The non-AGC LD field did not report a burst level.");
     double agcMedianBurstIre = agc.MedianBurstIre
@@ -11473,15 +11477,9 @@ public void TbcFieldDecodePipelineAppliesLdAgc()
         1e-12);
 
     var diagnostics = new List<(string Level, string Message)>();
-    var warningPipeline = new TbcFieldDecodePipeline(
-        analyzer,
-        renderer,
-        converter,
-        "NTSC",
-        TbcDropoutDetectionOptions.Disabled,
-        laserDiscAgcOptions: agcOptions,
-        decodeLaserDiscVbi: true,
-        diagnosticLogger: (level, message) => diagnostics.Add((level, message)));
+    var levels = new LaserDiscFieldLevels(
+        new LaserDiscLineTiming(analyzer.SampleRateMHz, analyzer.NominalLineLength),
+        renderer.FrameSpec, "NTSC", agcOptions, rfMetricOptions: null);
     double[] malformedVideo = Enumerable.Repeat(1100.0, 2_400).ToArray();
     double[] malformedLowPass = Enumerable.Repeat(1100.0, malformedVideo.Length).ToArray();
     for (int line = 0; line < 23; line++)
@@ -11496,9 +11494,7 @@ public void TbcFieldDecodePipelineAppliesLdAgc()
     }
 
     double[] agcLineLocations = Enumerable.Range(0, 24).Select(line => line * 100.0).ToArray();
-    InvokePrivateMethod(
-        warningPipeline,
-        "ResolveLaserDiscAgcConverter",
+    var (_, adjusted) = levels.ResolveAgcConverter(
         new RfDecodedSpan(
             0,
             [],
@@ -11506,14 +11502,14 @@ public void TbcFieldDecodePipelineAppliesLdAgc()
             malformedVideo,
             VideoLowPass: malformedLowPass),
         agcLineLocations,
-        // v0.4.0 uses the nominal 100-sample rf.linelen here. A pulse-derived
-        // mean of 90 would reject every line if it leaked into detectLevels.
-        90.0,
-        true,
-        100,
-        converter,
-        0);
+        isFirstField: true,
+        initialSyncConfidence: 100,
+        baseConverter: converter,
+        previousConverter: null,
+        fieldNumber: 0,
+        diagnosticLogger: (level, message) => diagnostics.Add((level, message)));
 
+    AssertFalse(adjusted);
     AssertEqual(1, diagnostics.Count);
     AssertEqual("WARNING", diagnostics[0].Level);
     AssertEqual(
@@ -11663,53 +11659,18 @@ public void TbcFieldDecodePipelineRefinesLdPalPilotLineLocations()
         throw new Exception($"Expected PAL pilot refinement to move line 3; plain={plain.LineLocations.Locations[3]}, refined={refined.LineLocations.Locations[3]}.");
     }
 
-    double boundaryLineRate = (double)InvokePrivateMethod(
-        pipeline,
-        "LaserDiscLineSamplesPerUsec",
-        new double[] { 0.0, 100.0, 200.0, 300.0, 420.0, 500.0 },
-        4,
-        (int?)4)!;
+    var lineTiming = new LaserDiscLineTiming(analyzer.SampleRateMHz, analyzer.NominalLineLength);
+    double boundaryLineRate = lineTiming.SamplesPerMicrosecond(
+        [0.0, 100.0, 200.0, 300.0, 420.0, 500.0], line: 4, fieldLineBoundary: 4);
     AssertClose(1.2, boundaryLineRate, 1e-12);
 }
 
 [Fact(DisplayName = "LD line sample rate uses Release 4.0 rounded nominal line length")]
 public void LaserDiscLineSampleRateUsesRelease40RoundedNominalLineLength()
 {
-    var spec = new TbcFrameSpec(
-        "NTSC",
-        OutputLineLength: 4,
-        OutputLineCount: 4,
-        OutputSampleRateHz: 14_318_181.818181818,
-        ColourBurstStart: null,
-        ColourBurstEnd: null,
-        ActiveVideoStart: null,
-        ActiveVideoEnd: null);
-    var converter = new VideoOutputConverter(
-        ire0: 0.0,
-        hzIre: 1.0,
-        outputZero: 256,
-        vsyncIre: -40.0,
-        outputScale: 10.0);
-    var analyzer = new SyncAnalyzer(
-        sampleRateHz: 1_000_000.0,
-        linePeriodUs: 100.4,
-        hsyncPulseUs: 10.0,
-        equalizingPulseUs: 5.0,
-        vsyncPulseUs: 20.0);
-    var pipeline = new TbcFieldDecodePipeline(
-        analyzer,
-        new TbcFieldRenderer(spec, converter),
-        converter,
-        "NTSC",
-        TbcDropoutDetectionOptions.Disabled,
-        decodeLaserDiscVbi: true);
-
-    double samplesPerUsec = (double)InvokePrivateMethod(
-        pipeline,
-        "LaserDiscLineSamplesPerUsec",
-        new double[] { 0.0, 120.0, 240.0 },
-        0,
-        (int?)2)!;
+    var lineTiming = new LaserDiscLineTiming(SampleRateMHz: 1.0, NominalLineLength: 100.4);
+    double samplesPerUsec = lineTiming.SamplesPerMicrosecond(
+        [0.0, 120.0, 240.0], line: 0, fieldLineBoundary: 2);
 
     AssertClose(1.2, samplesPerUsec, 1e-12);
 }
@@ -11782,14 +11743,8 @@ public void TbcFieldDecodeDeterminesPalBurstPhaseTransactionally()
 
     RfDecodedSpan firstSpan = BuildBurstSpan(regularLineOrigin: 8, fscMHz);
     RfDecodedSpan secondSpan = BuildBurstSpan(regularLineOrigin: 9, fscMHz);
-    int? Analyze(RfDecodedSpan span, bool firstField) => (int?)InvokePrivateMethod(
-        pipeline,
-        "DetermineLaserDiscPalFieldPhase",
-        span,
-        locations,
-        (bool?)firstField,
-        (double?)9.0,
-        converter);
+    int? Analyze(RfDecodedSpan span, bool firstField)
+        => pipeline.DetermineLaserDiscPalFieldPhase(span, locations, firstField, medianBurstIre: 9.0, converter);
 
     AssertEqual<int?>(7, Analyze(firstSpan, firstField: true));
     TbcFieldDecodeState afterFirst = pipeline.CaptureState();
@@ -11899,11 +11854,8 @@ public void TbcFieldDecodePipelineRefinesLdNtscBurstLineLocations()
     AssertEqual(0, refined.DetectedFirstFieldConfidence);
     AssertEqual<int?>(1, refined.FieldPhaseId);
     var probeLocations = new LineLocationResult([10.0, 20.0], [false, false]);
-    var shiftedProbe = (LineLocationResult)InvokePrivateMethod(
-        CreatePipeline(),
-        "ApplyNtscFscPhaseShiftCore",
-        probeLocations,
-        fscMHz)!;
+    LineLocationResult shiftedProbe = LaserDiscNtscBurstRefiner.ShiftFscPhase(
+        probeLocations, fscMHz, analyzer.SampleRateMHz);
     AssertSequence(
         [10.0 - expectedFscPhaseShift, 20.0 - expectedFscPhaseShift],
         shiftedProbe.Locations);
@@ -11955,7 +11907,7 @@ public void LaserDiscNtscBurstSearchMatchesRelease40ZeroCrossingLimit()
     }
 
     double[] video = burst.ToArray();
-    bool found = pipeline.TryComputeLaserDiscLineBurst(
+    bool found = pipeline.BurstAnalyzer.TryComputeLine(
         video,
         burst,
         [0.0, 100.0, 200.0],

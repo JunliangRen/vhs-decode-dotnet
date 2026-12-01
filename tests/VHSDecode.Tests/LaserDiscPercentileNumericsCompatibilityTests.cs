@@ -25,7 +25,7 @@ public sealed class LaserDiscPercentileNumericsCompatibilityTests
             values[i] = 7_000_000.0 + ((state >> 32) % 1_000_001UL);
         }
 
-        double percentile = TbcFieldDecodePipeline.Percentile(values, requestedPercentile);
+        double percentile = LaserDiscFieldLevels.Percentile(values, requestedPercentile);
 
         Assert.Equal(expectedBits, BitConverter.DoubleToUInt64Bits(percentile));
     }
@@ -39,7 +39,7 @@ public sealed class LaserDiscPercentileNumericsCompatibilityTests
         Array.Fill(values, left, 0, 142);
         Array.Fill(values, right, 142, values.Length - 142);
 
-        double percentile = TbcFieldDecodePipeline.Percentile(values, 85.0);
+        double percentile = LaserDiscFieldLevels.Percentile(values, 85.0);
 
         Assert.Equal(0x415F8019A0000000UL, BitConverter.DoubleToUInt64Bits(percentile));
     }
@@ -47,7 +47,7 @@ public sealed class LaserDiscPercentileNumericsCompatibilityTests
     [Fact(DisplayName = "LD AGC percentile propagates NumPy NaN inputs")]
     public void LaserDiscAgcPercentilePropagatesNumpyNanInputs()
     {
-        double percentile = TbcFieldDecodePipeline.Percentile([1.0, 2.0, double.NaN], 85.0);
+        double percentile = LaserDiscFieldLevels.Percentile([1.0, 2.0, double.NaN], 85.0);
 
         Assert.True(double.IsNaN(percentile));
     }

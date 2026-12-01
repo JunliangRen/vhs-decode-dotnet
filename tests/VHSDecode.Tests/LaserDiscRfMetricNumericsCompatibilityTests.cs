@@ -91,24 +91,17 @@ public sealed class LaserDiscRfMetricNumericsCompatibilityTests
             outputZero: 1_024,
             vsyncIre: -40.0,
             outputScale: 358.4);
-        var analyzer = new SyncAnalyzer(
-            sampleRateHz: 1_000_000.0,
-            linePeriodUs: 1_000.0,
-            hsyncPulseUs: 10.0,
-            equalizingPulseUs: 5.0,
-            vsyncPulseUs: 20.0);
         var metricOptions = new LaserDiscRfMetricOptions(
             WhiteSlices: [new LaserDiscVitsLevelSlice(Line: 2, StartUsec: 0.0, LengthUsec: 114.0, Percentile: 50.0)],
             BlackSlice: new LaserDiscVitsLevelSlice(Line: 3, StartUsec: 0.0, LengthUsec: 114.0, Percentile: 50.0),
             VideoWhiteDelaySamples: 0,
             VideoSyncDelaySamples: 0);
-        var pipeline = new TbcFieldDecodePipeline(
-            analyzer,
-            new TbcFieldRenderer(spec, converter),
-            converter,
+        var levels = new LaserDiscFieldLevels(
+            new LaserDiscLineTiming(SampleRateMHz: 1.0, NominalLineLength: 1_000.0),
+            spec,
             "NTSC",
-            TbcDropoutDetectionOptions.Disabled,
-            laserDiscRfMetricOptions: metricOptions);
+            agcOptions: null,
+            metricOptions);
 
         var output = new ushort[spec.FieldSampleCount];
         ulong state = 30;
@@ -136,7 +129,7 @@ public sealed class LaserDiscRfMetricNumericsCompatibilityTests
         }
 
         double[] lineLocations = [0.0, 1_000.0, 2_000.0, 3_000.0, 4_000.0];
-        double? ratio = pipeline.ComputeLaserDiscBlackToWhiteRfRatio(
+        double? ratio = levels.ComputeBlackToWhiteRfRatio(
             raw,
             output,
             lineLocations,
