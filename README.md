@@ -317,7 +317,7 @@ when Accelerate is available. Native Linux and Windows ARM64 prefer `armpl-fast`
 when the Arm Performance Libraries runtime is available. On x64, VHS and LaserDisc file decode and
 quadrature VHS/8mm HiFi prefer `ipp-fast` when IPP is available. These automatic
 selections fall back to `exact`. CVBS, Betamax HiFi, and Hilbert HiFi default to
-`exact`.
+`exact`. On x64, CVBS file decode can explicitly select `ipp-fast` for real FFTs.
 An explicit request for `ipp-fast`, `vdsp-fast`, or `armpl-fast` requires its native runtime.
 Install the serial LP64 [Arm Performance Libraries](https://learn.arm.com/install-guides/armpl/)
 for ArmPL acceleration. The standard installation is detected automatically.

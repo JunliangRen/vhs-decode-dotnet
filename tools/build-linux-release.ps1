@@ -851,6 +851,14 @@ function Invoke-FinalTarSmoke {
         }
     }
 
+    if ($includeIpp) {
+        $ippOutputBase = Join-Path $smokeRoot 'cvbs-ipp-smoke'
+        Invoke-Native (Join-Path $packageRoot 'cvbs-decode') @(
+            '--pal', '--length', '1', '--overwrite', '--dsp-backend', 'ipp-fast',
+            $inputPath, $ippOutputBase)
+        Assert-Sha256 "$ippOutputBase.tbc" $expectedSmokeHashes.Tbc
+    }
+
     Write-Host (
         "Final tar smoke hashes: TBC=$($hashesByRun[1].Tbc); " +
         "SQLite schema=$($hashesByRun[1].DatabaseSchema); " +

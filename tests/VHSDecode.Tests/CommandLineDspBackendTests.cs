@@ -319,7 +319,7 @@ public sealed class CommandLineDspBackendTests
     }
 
     [Theory(DisplayName = "IPP fast rejects commands whose accelerated kernels are not implemented")]
-    [InlineData("cvbs")]
+    [InlineData("unknown")]
     public void IppFastRejectsCommandsWithoutAcceleratedKernels(string commandName)
     {
         NotSupportedException exception = Assert.Throws<NotSupportedException>(
@@ -334,6 +334,7 @@ public sealed class CommandLineDspBackendTests
     [InlineData("vhs")]
     [InlineData("ld")]
     [InlineData("hifi")]
+    [InlineData("cvbs")]
     public void IppFastSupportsImplementedRfPaths(string commandName)
         => DspBackendSupport.EnsureCommandSupported(DspBackend.IppFast, commandName);
 
