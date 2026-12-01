@@ -1,34 +1,58 @@
-name: Intel macOS Realtime paired diagnosis
+name: Intel macOS exact NuGet paired diagnosis
 
 on:
   push:
     branches: [codex/native-realtime-intel-ab]
+  workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 env:
+  PRODUCT_RUN_ID: '46765342666'
+  PRODUCT_COMMIT: '079f5388362c5aed8bf887472997e87d99abcd5d'
   BASELINE_COMMIT: '2e959c1'
+  EXPECTED_CANDIDATE_SHA256: '161ca910f63e64c471991bb59bbffdfd8b3e26d0096cdd2b392f03f5d14282c3'
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
 
 jobs:
-  intel-ab:
-    name: Paired Realtime on one Intel macOS runner
+  intel-package-ab:
+    name: Pair the actual NuGet consumer on one Intel Mac
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.PRODUCT_COMMIT }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - name: Record runner and build provenance
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-nuget
+          path: feed
+          run-id: ${{ env.PRODUCT_RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-pal-vhs-input
+          path: fixture
+          run-id: ${{ env.PRODUCT_RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-native-osx-x64
+          path: shipped-native
+          run-id: ${{ env.PRODUCT_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Record runner provenance
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/intel-ab-results"
+          mkdir -p "$RUNNER_TEMP/intel-exact-package-results"
           {
             test "$(uname -m)" = x86_64
             uname -a
@@ -37,8 +61,11 @@ jobs:
             xcodebuild -version
             clang --version
             dotnet --info
+            printf 'Product workflow run %s\n' "$PRODUCT_RUN_ID"
             git rev-parse HEAD "$BASELINE_COMMIT"
-          } | tee "$RUNNER_TEMP/intel-ab-results/environment.txt"
+          } | tee "$RUNNER_TEMP/intel-exact-package-results/environment.txt"
+      # Reuse the product toolchain and static FFmpeg. This also builds the
+      # fresh-native arm on the same runner as the baseline-native arm.
       - uses: ./.github/actions/build-realtime
         with:
           architecture: x64
@@ -46,162 +73,184 @@ jobs:
       - name: Build the baseline with the same Clang and static FFmpeg
         shell: bash
         run: |
-          baseline="$RUNNER_TEMP/intel-ab-baseline"
-          results="$RUNNER_TEMP/intel-ab-results"
+          baseline="$RUNNER_TEMP/intel-exact-package-baseline"
+          results="$RUNNER_TEMP/intel-exact-package-results"
           mkdir -p "$baseline"
           git archive "$BASELINE_COMMIT" | tar -xf - -C "$baseline"
           pwsh -NoLogo -NoProfile -File "$baseline/tools/build-realtime-preview-native.ps1" \
             -Compiler clang -FfmpegPrefix "$GITHUB_WORKSPACE/build-deps/prefix" \
             2>&1 | tee "$results/baseline-build.log"
-          for library in \
-            "$baseline/artifacts/native/Release/osx-x64/libvhsdecode_realtime_preview.dylib" \
-            "$GITHUB_WORKSPACE/artifacts/native/Release/osx-x64/libvhsdecode_realtime_preview.dylib"; do
-            test "$(lipo -archs "$library")" = x86_64
-            shasum -a 256 "$library"
-            otool -L "$library"
-          done | tee "$results/native-provenance.txt"
           shasum -a 256 build-deps/prefix/lib/libavcodec.a build-deps/prefix/lib/libavutil.a \
             | tee "$results/ffmpeg-provenance.txt"
-      - name: Build a minimal host for the unchanged sustained smoke
+      - name: Publish the unmodified NuGet consumer
+        shell: pwsh
+        run: |
+          $hostDir = Join-Path $env:RUNNER_TEMP 'intel-exact-package-consumer'
+          $results = Join-Path $env:RUNNER_TEMP 'intel-exact-package-results'
+          Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
+          Copy-Item global.json $hostDir
+          $feed = (Resolve-Path feed).Path
+          $packages = @(Get-ChildItem -LiteralPath $feed -Filter 'VHSDecode.Preview.Realtime.*.nupkg' -File)
+          if ($packages.Count -ne 1) { throw "Expected exactly one Realtime NuGet package, found $($packages.Count)." }
+          $version = $packages[0].BaseName.Substring('VHSDecode.Preview.Realtime.'.Length)
+          Set-Content -LiteralPath (Join-Path $results 'nuget-path.txt') -Value $packages[0].FullName
+          Push-Location $hostDir
+          try {
+            dotnet restore --source $feed --packages ./cache -p:RuntimeIdentifier=osx-x64 -p:SelfContained=false "-p:PreviewPackageVersion=$version"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            dotnet publish -c Release --no-restore -o published -p:RuntimeIdentifier=osx-x64 -p:SelfContained=false "-p:PreviewPackageVersion=$version"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+      - name: Verify the packaged asset and substitute only the diagnostic dylibs
         shell: bash
         run: |
-          baseline="$RUNNER_TEMP/intel-ab-baseline"
-          work="$RUNNER_TEMP/intel-ab-host"
-          results="$RUNNER_TEMP/intel-ab-results"
-          mkdir -p "$work"
-          cp tools/RealtimePackageSmoke/RealtimeSustainedPalSmoke.cs "$work/"
-          cat > "$work/Program.cs" <<'CS'
-          using System.Runtime.InteropServices;
-          if (!OperatingSystem.IsMacOSVersionAtLeast(15) || RuntimeInformation.ProcessArchitecture != Architecture.X64
-              || RuntimeInformation.OSArchitecture != Architecture.X64)
-              throw new InvalidOperationException("Expected native Intel macOS 15 or later.");
-          try
-          {
-              RealtimeSustainedPalSmoke.Verify(args[0], args[1]);
-              return 0;
-          }
-          catch (InvalidDataException exception) when (File.Exists(args[1])
-              && exception.Message.EndsWith("S/s could not sustain realtime preview.", StringComparison.Ordinal))
-          {
-              Console.Error.WriteLine(exception.Message);
-              return 42;
-          }
-          CS
-          cat > "$work/IntelSmoke.csproj" <<'XML'
-          <Project Sdk="Microsoft.NET.Sdk">
-            <PropertyGroup>
-              <OutputType>Exe</OutputType>
-              <TargetFramework>net11.0</TargetFramework>
-              <ImplicitUsings>enable</ImplicitUsings>
-            </PropertyGroup>
-            <ItemGroup>
-              <Reference Include="VHSDecode.Preview.Realtime" HintPath="$(PreviewAssembly)" />
-            </ItemGroup>
-          </Project>
-          XML
+          host="$RUNNER_TEMP/intel-exact-package-consumer"
+          baseline="$RUNNER_TEMP/intel-exact-package-baseline"
+          results="$RUNNER_TEMP/intel-exact-package-results"
+          library=libvhsdecode_realtime_preview.dylib
+          package="$(tr -d '\r\n' < "$results/nuget-path.txt")"
+          bundled="runtimes/osx-x64/native/$library"
+          unzip -p "$package" "$bundled" > "$results/nuget-native.dylib"
+          actual="$(shasum -a 256 "$results/nuget-native.dylib" | awk '{print $1}')"
+          test "$actual" = "$EXPECTED_CANDIDATE_SHA256"
+          cmp "$results/nuget-native.dylib" "shipped-native/$library"
+          cmp "$results/nuget-native.dylib" "$host/published/$library"
+          cp -R "$host/published" "$host/baseline-native"
+          cp -R "$host/published" "$host/fresh-native"
+          cp "$baseline/artifacts/native/Release/osx-x64/$library" "$host/baseline-native/$library"
+          cp "$GITHUB_WORKSPACE/artifacts/native/Release/osx-x64/$library" "$host/fresh-native/$library"
+          python3 -B - "$host" "$library" <<'PY'
+          from pathlib import Path
+          import filecmp
+          import sys
+          host, library = Path(sys.argv[1]), sys.argv[2]
+          candidate = host / "published"
 
-          project=src/VHSDecode.Preview.Realtime/VHSDecode.Preview.Realtime.csproj
-          dotnet build "$baseline/$project" -c Release -o "$work/managed-baseline" 2>&1 | tee "$results/managed-baseline.log"
-          dotnet build "$GITHUB_WORKSPACE/$project" -c Release -o "$work/managed-candidate" 2>&1 | tee "$results/managed-candidate.log"
-          dotnet build "$work/IntelSmoke.csproj" -c Release -o "$work/baseline" \
-            "-p:PreviewAssembly=$work/managed-baseline/VHSDecode.Preview.Realtime.dll" 2>&1 | tee "$results/host-build.log"
-          cp -R "$work/baseline" "$work/candidate"
-          cp "$work/managed-candidate/VHSDecode.Preview.Realtime.dll" "$work/candidate/"
-          cp "$baseline/artifacts/native/Release/osx-x64/libvhsdecode_realtime_preview.dylib" "$work/baseline/"
-          cp "$GITHUB_WORKSPACE/artifacts/native/Release/osx-x64/libvhsdecode_realtime_preview.dylib" "$work/candidate/"
-          shasum -a 256 "$work/"{baseline,candidate}/VHSDecode.Preview.Realtime.dll \
-            | tee "$results/managed-provenance.txt"
-          python3 -B tools/generate-realtime-pal-rf.py "$work/pal-vhs-40msps.s16" | tee "$results/fixture.txt"
-      - name: Run three interleaved baseline and candidate pairs
+          def paths(root):
+              return {path.relative_to(root) for path in root.rglob("*") if path.is_file()}
+
+          expected = paths(candidate)
+          for name in ("baseline-native", "fresh-native"):
+              variant = host / name
+              if expected != paths(variant):
+                  raise SystemExit(f"{name}: the apphost directory contains different files.")
+              different = {str(path) for path in expected if not filecmp.cmp(candidate / path, variant / path, shallow=False)}
+              if different - {library} or (name == "baseline-native" and not different):
+                  raise SystemExit(f"{name}: expected only the native Realtime library to differ: {different}")
+          PY
+          {
+            shasum -a 256 "$package" fixture/pal-vhs-40msps.s16
+            shasum -a 256 "$results/nuget-native.dylib" "shipped-native/$library"
+            for variant in published baseline-native fresh-native; do
+              test "$(lipo -archs "$host/$variant/$library")" = x86_64
+              shasum -a 256 "$host/$variant/"{RealtimePackageSmoke,RealtimePackageSmoke.dll,VHSDecode.Preview.Realtime.dll,"$library"}
+              otool -L "$host/$variant/$library"
+            done
+          } | tee "$results/asset-provenance.txt"
+          rm "$results/nuget-native.dylib"
+      - name: Run three interleaved rounds of full package consumers
         shell: bash
         run: |
-          work="$RUNNER_TEMP/intel-ab-host"
-          results="$RUNNER_TEMP/intel-ab-results"
+          host="$RUNNER_TEMP/intel-exact-package-consumer"
+          results="$RUNNER_TEMP/intel-exact-package-results"
+          fixture="$GITHUB_WORKSPACE/fixture/pal-vhs-40msps.s16"
+          ulimit -c 0
+          # A = exact NuGet candidate, B = same app with baseline native code,
+          # F = same app with a fresh candidate dylib, built on this runner.
           for repeat in 1 2 3; do
-            if [ "$repeat" = 2 ]; then
-              set -- candidate baseline
-            else
-              set -- baseline candidate
-            fi
+            case "$repeat" in
+              1) set -- candidate baseline-native fresh-native ;;
+              2) set -- fresh-native baseline-native candidate ;;
+              3) set -- baseline-native candidate fresh-native ;;
+            esac
             for version in "$@"; do
+              app="$version"
+              if [ "$version" = candidate ]; then app=published; fi
               run="$results/$version-$repeat"
               echo "Starting $version $repeat"
               status=0
-              (cd "$work/$version"; dotnet IntelSmoke.dll "$work/pal-vhs-40msps.s16" "$run.json") > "$run.log" 2>&1 \
+              (cd "$host"; "./$app/RealtimePackageSmoke" osx-x64 "$fixture" "$run.json") > "$run.log" 2>&1 \
                 || status=$?
               printf '%s\n' "$status" > "$run.status"
               cat "$run.log"
               echo "$version $repeat exit $status"
             done
           done
-      - name: Compare repeatability, output and paired performance
+      - name: Summarize throughput and distinguish expected gate failures
         shell: bash
         run: |
-          python3 -B - "$RUNNER_TEMP/intel-ab-results" <<'PY'
+          python3 -B - "$RUNNER_TEMP/intel-exact-package-results" <<'PY'
           import json
           import math
           from pathlib import Path
-          import re
           import statistics
           import sys
 
           results = Path(sys.argv[1])
           rates = (20_000_000, 40_000_000)
-          runs = {}
-          fixtures = set()
-          errors = []
-          for repeat in (1, 2, 3):
-              for version in ("baseline", "candidate"):
+          metrics = ("RealtimeFactor", "SlowestWindowFactor")
+          versions = ("baseline-native", "candidate", "fresh-native")
+          errors, fixtures, outcomes, runs = [], set(), {}, {}
+
+          for repeat in range(1, 4):
+              for version in versions:
                   name = f"{version}-{repeat}"
-                  status = int((results / f"{name}.status").read_text())
-                  if status not in (0, 42):
-                      errors.append(f"{name}: unexpected exit {status}")
-                      continue
                   try:
+                      status = int((results / f"{name}.status").read_text())
+                      log = (results / f"{name}.log").read_text(errors="replace")
                       report = json.loads((results / f"{name}.json").read_bytes())
-                      if report["Architecture"] != "X64" or not re.fullmatch(r"[0-9a-f]{64}", report["InputSha256"]):
-                          raise ValueError("invalid architecture or fixture fingerprint")
+                      if report["Architecture"] != "X64":
+                          raise ValueError("unexpected process architecture")
                       fixtures.add(report["InputSha256"])
-                      measurements = {rate["SampleRate"]: rate for rate in report["Rates"]}
-                      if len(report["Rates"]) != len(rates) or set(measurements) != set(rates):
+                      values = {item["SampleRate"]: item for item in report["Rates"]}
+                      if len(report["Rates"]) != len(rates) or set(values) != set(rates):
                           raise ValueError("unexpected sample-rate matrix")
-                      for rate, item in measurements.items():
+                      for rate, item in values.items():
                           if (item["InputSeconds"] != 12 or item["Fields"] < 598 or not item["Locked"]
-                              or not 19.5 <= item["MinimumFieldIntervalMs"] <= item["MaximumFieldIntervalMs"] <= 20.5
-                              or not re.fullmatch(r"[0-9a-f]{64}", item["WarmupBgraSha256"])):
-                              errors.append(f"{name}: cadence, lock or warmup hash invalid at {rate} S/s")
-                          for metric in ("RealtimeFactor", "SlowestWindowFactor"):
-                              if not math.isfinite(item[metric]) or item[metric] <= 0:
-                                  raise ValueError(f"invalid {metric} at {rate} S/s")
-                      runs[(version, repeat)] = measurements
-                  except (ValueError, TypeError, KeyError, OSError) as exception:
-                      errors.append(f"{name}: {exception}")
+                              or not 19.5 <= item["MinimumFieldIntervalMs"] <= item["MaximumFieldIntervalMs"] <= 20.5):
+                              raise ValueError(f"cadence or lock failed at {rate} S/s")
+                          if any(not math.isfinite(item[metric]) or item[metric] <= 0 for metric in metrics):
+                              raise ValueError(f"invalid throughput metric at {rate} S/s")
+                      below = [rate for rate in rates if any(values[rate][metric] < 1.0 for metric in metrics)]
+                      if below:
+                          message = f"{below[0]} S/s could not sustain realtime preview."
+                          if not status or message not in log:
+                              raise ValueError(f"performance threshold failed but the expected gate exit was not observed ({status})")
+                          outcomes[name] = {"exit": status, "performance_gate_failed_at": below}
+                      else:
+                          if status:
+                              raise ValueError(f"unexpected process exit {status}")
+                          outcomes[name] = {"exit": 0, "performance_gate_failed_at": []}
+                      runs[version, repeat] = values
+                  except (OSError, ValueError, TypeError, KeyError) as error:
+                      errors.append(f"{name}: {error}")
 
           summaries = {}
           if len(fixtures) != 1:
-              errors.append("All six runs must report the same input fingerprint.")
-          if len(runs) == 6:
+              errors.append("Every measured consumer must report the same RF fixture fingerprint.")
+          if len(runs) == 9:
               for rate in rates:
-                  counts_and_hashes = {(item[rate]["Fields"], item[rate]["WarmupBgraSha256"]) for item in runs.values()}
-                  if len(counts_and_hashes) != 1:
-                      errors.append(f"Field count or warmup BGRA mismatch at {rate} S/s.")
-                  metrics = {}
-                  for name in ("RealtimeFactor", "SlowestWindowFactor"):
-                      before = [runs[("baseline", repeat)][rate][name] for repeat in (1, 2, 3)]
-                      after = [runs[("candidate", repeat)][rate][name] for repeat in (1, 2, 3)]
-                      baseline_median = statistics.median(before)
-                      candidate_median = statistics.median(after)
-                      metrics[name] = {
-                          "baseline": before,
+                  witness = {(item[rate]["Fields"], item[rate]["WarmupBgraSha256"]) for item in runs.values()}
+                  if len(witness) != 1:
+                      errors.append(f"Field count or warmup BGRA changed at {rate} S/s.")
+                  measurements = {}
+                  for metric in metrics:
+                      before = [runs["baseline-native", repeat][rate][metric] for repeat in range(1, 4)]
+                      after = [runs["candidate", repeat][rate][metric] for repeat in range(1, 4)]
+                      fresh = [runs["fresh-native", repeat][rate][metric] for repeat in range(1, 4)]
+                      measurements[metric] = {
+                          "baseline_native": before,
                           "candidate": after,
-                          "baseline_median": baseline_median,
-                          "candidate_median": candidate_median,
-                          "candidate_vs_baseline_median_percent": 100 * (candidate_median / baseline_median - 1),
-                          "median_paired_percent": 100 * (statistics.median(a / b for a, b in zip(after, before)) - 1),
+                          "fresh_native": fresh,
+                          "candidate_vs_baseline_median_paired_percent": 100 * (statistics.median(a / b for a, b in zip(after, before)) - 1),
+                          "fresh_vs_baseline_median_paired_percent": 100 * (statistics.median(f / b for f, b in zip(fresh, before)) - 1),
+                          "candidate_vs_fresh_median_paired_percent": 100 * (statistics.median(a / f for a, f in zip(after, fresh)) - 1),
                       }
-                  summaries[str(rate)] = {"field_count_and_warmup_hashes": sorted(counts_and_hashes), "metrics": metrics}
+                  summaries[str(rate)] = {"output_witnesses": sorted(witness), "throughput": measurements}
 
-          summary = {"fixture_sha256": sorted(fixtures), "rates": summaries, "errors": errors}
+          summary = {"fixture_sha256": sorted(fixtures), "runs": outcomes, "rates": summaries, "errors": errors}
           formatted = json.dumps(summary, indent=2)
           (results / "summary.json").write_text(formatted + "\n", encoding="utf-8")
           print(formatted)
@@ -210,6 +259,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: intel-macos-realtime-ab
-          path: ${{ runner.temp }}/intel-ab-results/
+          name: intel-macos-exact-nuget-ab
+          path: ${{ runner.temp }}/intel-exact-package-results/
           if-no-files-found: error
