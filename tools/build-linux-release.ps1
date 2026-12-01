@@ -475,7 +475,9 @@ function Assert-NativeSidecar {
 
     Assert-ReleaseElf $Path
     Assert-Exports $Path $Exports
-    [string[]]$needed = Assert-DynamicDependencies $Path @('libm.so.6', 'libc.so.6')
+    $systemLibraries = @('libm.so.6', 'libc.so.6')
+    if ($architecture -eq 'Arm64') { $systemLibraries += 'ld-linux-aarch64.so.1' }
+    [string[]]$needed = Assert-DynamicDependencies $Path $systemLibraries
     $maximumGlibc = Get-MaximumGlibcSymbolVersion $Path
     if (-not $AllowNewerGlibc -and $maximumGlibc -gt $maximumReleaseGlibc) {
         throw "$Path requires GLIBC_$maximumGlibc, newer than the release ceiling GLIBC_$maximumReleaseGlibc."

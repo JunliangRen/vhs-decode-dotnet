@@ -57,7 +57,7 @@ def verify(cli, fixture, work, backend):
             for window in windows:
                 prefix = f"hls/window/{window}"
                 segment_path = prefix + "/segment/0.m4s"
-                if segment_path not in manifest:
+                if segment_path.removeprefix("hls/") not in manifest:
                     raise ValueError(f"Missing preview window in manifest: {segment_path}")
                 media = work / f"window-{window}.mp4"
                 media.write_bytes(get(opener, base, prefix + "/init.mp4") + get(opener, base, segment_path))
