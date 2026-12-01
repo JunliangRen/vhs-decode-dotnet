@@ -1913,9 +1913,8 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "outbase"
     ]));
 
-    object? ntscPilot = PrivateFieldValue(ntsc.TbcFieldDecoder, "_laserDiscPilotRefineOptions");
     object? ntscBurst = PrivateFieldValue(ntsc.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions");
-    AssertTrue(ntscPilot is null);
+    AssertTrue(ntsc.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz is null);
     if (ntscBurst is not LaserDiscNtscBurstRefineOptions ntscBurstOptions)
     {
         throw new Exception($"Expected LD NTSC burst refine options, got {ntscBurst?.GetType().Name ?? "null"}.");
@@ -1931,22 +1930,18 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "outbase"
     ]));
 
-    object? palPilot = PrivateFieldValue(pal.TbcFieldDecoder, "_laserDiscPilotRefineOptions");
     object? palBurst = PrivateFieldValue(pal.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions");
     AssertTrue(palBurst is null);
-    if (palPilot is not LaserDiscPilotRefineOptions palPilotOptions)
-    {
-        throw new Exception($"Expected LD PAL pilot refine options, got {palPilot?.GetType().Name ?? "null"}.");
-    }
-
-    AssertClose(JsonDouble(pal.Parameters.SysParams, "pilot_mhz"), palPilotOptions.PilotMHz, 1e-12);
+    double palPilotFrequencyMHz = pal.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz
+        ?? throw new Exception("Expected the LD PAL pilot refiner.");
+    AssertClose(JsonDouble(pal.Parameters.SysParams, "pilot_mhz"), palPilotFrequencyMHz, 1e-12);
 
     DecodeSession cvbsNtsc = DecodeSessionFactory.Create(Parse(CliSpecs.Cvbs, [
         "--ntsc",
         "input.s16",
         "outbase"
     ]));
-    AssertTrue(PrivateFieldValue(cvbsNtsc.TbcFieldDecoder, "_laserDiscPilotRefineOptions") is null);
+    AssertTrue(cvbsNtsc.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz is null);
     AssertType<LaserDiscNtscBurstRefineOptions>(
         PrivateFieldValue(cvbsNtsc.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions")!);
     AssertTrue(cvbsNtsc.Filters.CvbsVideoBurst is not null);
@@ -1956,7 +1951,7 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "input.s16",
         "outbase"
     ]));
-    AssertTrue(PrivateFieldValue(cvbsPal.TbcFieldDecoder, "_laserDiscPilotRefineOptions") is null);
+    AssertTrue(cvbsPal.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz is null);
     AssertTrue(PrivateFieldValue(cvbsPal.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions") is null);
     AssertTrue(cvbsPal.Filters.CvbsVideoBurst is not null);
 
@@ -11675,18 +11670,6 @@ public void TbcFieldDecodePipelineRefinesLdPalPilotLineLocations()
         4,
         (int?)4)!;
     AssertClose(1.2, boundaryLineRate, 1e-12);
-}
-
-[Fact(DisplayName = "LD PAL pilot slice uses nominal input frequency")]
-public void LaserDiscPalPilotSliceUsesNominalInputFrequency()
-{
-    (int start, int length, double lineOffset) = TbcFieldDecodePipeline.LaserDiscPilotSliceBounds(
-        lineStart: 100.25,
-        sampleRateMHz: 1.0,
-        sourceLength: 1_000);
-    AssertEqual(100, start);
-    AssertEqual(7, length);
-    AssertClose(0.25, lineOffset, 1e-12);
 }
 
 [Fact(DisplayName = "LD line sample rate uses Release 4.0 rounded nominal line length")]

@@ -5,6 +5,17 @@ namespace VHSDecode.Tests;
 
 public sealed class LaserDiscPilotNumericsCompatibilityTests
 {
+    [Fact(DisplayName = "LD PAL pilot slice uses nominal input frequency")]
+    public void LaserDiscPalPilotSliceUsesNominalInputFrequency()
+    {
+        var (start, length, lineOffset) = LaserDiscPalPilotRefiner.SliceBounds(
+            lineStart: 100.25, sampleRateMHz: 1.0, sourceLength: 1_000);
+
+        Assert.Equal(100, start);
+        Assert.Equal(7, length);
+        Assert.Equal(0.25, lineOffset);
+    }
+
     [Theory(DisplayName = "PAL LD pilot circular mean matches NumPy complex128 bits")]
     [InlineData(1, 0x3FBFFCB923A29C78UL)]
     [InlineData(2, 0x3FBFFDEF8487B99DUL)]
@@ -25,7 +36,7 @@ public sealed class LaserDiscPilotNumericsCompatibilityTests
             .Select(index => 0.125 + ((((index * 37) % 101) - 50) * 1e-6))
             .ToArray();
 
-        double average = TbcFieldDecodePipeline.CircularAverageUnitPhase(phases);
+        double average = LaserDiscPalPilotRefiner.CircularAverageUnitPhase(phases);
 
         Assert.Equal(expectedBits, BitConverter.DoubleToUInt64Bits(average));
     }
