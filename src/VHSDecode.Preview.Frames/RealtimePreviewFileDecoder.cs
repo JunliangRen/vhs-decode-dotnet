@@ -13,7 +13,7 @@ internal static class RealtimePreviewFileDecoder
             throw new NotSupportedException("Realtime video requires 20 or 40 MSPS input.");
         if (options.IncludeTbcSamples)
             throw new NotSupportedException("Realtime preview does not produce 16-bit TBC planes.");
-        if (options.Backend != DspBackend.Exact)
+        if (options.Backend is not (null or DspBackend.Exact))
             throw new NotSupportedException("The Backend option applies only to TBC preview.");
 
         var streamOptions = new RealtimePreviewOptions(options.SourceFormat, options.Standard, (int)options.InputSampleRateHz)

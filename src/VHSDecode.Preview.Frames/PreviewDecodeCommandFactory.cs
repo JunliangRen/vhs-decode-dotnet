@@ -9,9 +9,7 @@ internal static class PreviewDecodeCommandFactory
 {
     internal const string DecodeAt20MspsOption = CliSpecs.DecodeAt20MspsDestination;
 
-    internal static FileDecodeRequest CreateFastTemplate(
-        FileDecodeRequest request,
-        DspBackend? automaticBackend = null)
+    internal static FileDecodeRequest CreateFastTemplate(FileDecodeRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         ParsedCommand command = request.Options;
@@ -28,11 +26,7 @@ internal static class PreviewDecodeCommandFactory
             throw new ArgumentException("Preview mode requires exactly one RF input file.");
         }
 
-        DspBackend selectedBackend = command.GetSource("dsp_backend") == ParsedOptionSource.Default
-            ? automaticBackend ?? (IppRuntime.TryProbe(out _)
-                ? DspBackend.IppFast
-                : DspBackend.Exact)
-            : request.Backend;
+        DspBackend selectedBackend = request.ResolveBackend();
         bool cudaFast = selectedBackend == DspBackend.CudaFast;
         if (cudaFast && command.Spec.Name != "vhs")
         {

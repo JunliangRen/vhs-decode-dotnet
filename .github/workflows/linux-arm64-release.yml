@@ -115,6 +115,7 @@ jobs:
           package="$PWD/vhs-decode-dotnet-linux-arm64"
           python3 -B tools/verify-linux-arm64-release.py "$package" rf-results --expected-backend armpl-fast
           python3 -B tools/verify-preview-pal-rf.py "$package/decode" rf-results/pal-vhs.s16 preview-results --expected-backend armpl-fast
+          python3 -B tools/verify-preview-pal-rf.py "$package/decode" rf-results/pal-vhs.s16 preview-explicit --expected-backend armpl-fast --explicit-backend
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -122,3 +123,4 @@ jobs:
           path: |
             rf-results/report.json
             preview-results/
+            preview-explicit/

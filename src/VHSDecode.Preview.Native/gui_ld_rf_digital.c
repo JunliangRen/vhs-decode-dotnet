@@ -125,6 +125,7 @@ static uint8_t ld_gf_mul(const gui_ld_rf_digital_t *d, uint8_t a, uint8_t b) {
  * symbol magnitudes. Verify unused equations before committing a repair. */
 static bool ld_rs_repair(const gui_ld_rf_digital_t *d, uint8_t *data, unsigned length,
                          const uint8_t syndrome[4], const unsigned *positions, unsigned count) {
+    if (count > 4) return false;
     uint8_t matrix[4][5];
     for (unsigned row = 0; row < 4; ++row) {
         for (unsigned col = 0; col < count; ++col)

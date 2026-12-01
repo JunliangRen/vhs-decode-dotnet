@@ -11,6 +11,11 @@ internal sealed record FileDecodeRequest(ParsedCommand Options)
 
     internal DspBackend Backend => DspBackendParser.Parse(Options.Get<string>("dsp_backend"));
 
+    internal DspBackend ResolveBackend()
+        => Options.GetSource("dsp_backend") == ParsedOptionSource.Default
+            ? DspBackendSupport.SelectAutomaticCpuBackend(Options.Spec.Name)
+            : Backend;
+
     internal double PreviewSourceRateMHz
     {
         get
@@ -24,7 +29,7 @@ internal sealed record FileDecodeRequest(ParsedCommand Options)
 
     internal static FileDecodeRequest ForPreviewFile(
         DecodeCommandSpec spec, string inputFile, bool pal, double inputSampleRateHz,
-        DspBackend backend, int? threads)
+        DspBackend? backend, int? threads)
     {
         var (values, sources) = spec.CreateDefaults();
         void Set(string name, object value, ParsedOptionSource source)
@@ -38,7 +43,10 @@ internal sealed record FileDecodeRequest(ParsedCommand Options)
         // The file API historically supplied a numeric MHz option to the CLI.
         double frequencyMHz = inputSampleRateHz / 1_000_000.0;
         Set("inputfreq", FrequencyParser.ToMHz(frequencyMHz, 1_000_000.0), ParsedOptionSource.ExplicitValue);
-        Set("dsp_backend", DspBackendParser.ToCommandLineValue(backend), ParsedOptionSource.ExplicitValue);
+        if (backend is DspBackend selected)
+        {
+            Set("dsp_backend", DspBackendParser.ToCommandLineValue(selected), ParsedOptionSource.ExplicitValue);
+        }
         if (threads is int workers)
         {
             Set("threads", workers, ParsedOptionSource.ExplicitValue);

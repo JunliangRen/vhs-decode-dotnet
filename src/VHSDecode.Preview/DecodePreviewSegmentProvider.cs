@@ -105,32 +105,8 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         {
             throw new NotSupportedException("Full-raster preview requires a CPU decode backend.");
         }
-        TextWriter output = diagnosticOutput ?? TextWriter.Null;
-        return await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, token) => CreateForBackendAsync(
-                command,
-                options,
-                backend,
-                output,
-                token),
-            output,
-            cancellationToken,
-            allowAutomaticCuda: options.Region != PreviewRegion.FullRaster).ConfigureAwait(false);
-    }
-
-    private static async Task<DecodePreviewSegmentProvider> CreateForBackendAsync(
-        ParsedCommand command,
-        PreviewServerOptions options,
-        DspBackend backend,
-        TextWriter diagnosticOutput,
-        CancellationToken cancellationToken)
-    {
-        bool automaticCuda = command.GetSource("dsp_backend") == ParsedOptionSource.Default
-            && backend == DspBackend.CudaFast;
-        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(
-            new FileDecodeRequest(command),
-            backend);
+        cancellationToken.ThrowIfCancellationRequested();
+        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(command));
 
         using DecodeSession session = DecodeSessionFactory.Create(template);
         double framesPerSecond = session.Parameters.SysParams.GetProperty("FPS").GetDouble();
@@ -194,34 +170,21 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
                     command.InputFile,
                     out long totalSourceSamples))
             {
-                string message =
-                    $"CUDA-fast preview cannot determine the RF sample count for '{command.InputFile}'.";
-                if (automaticCuda)
-                {
-                    throw new AutomaticCudaPreviewUnavailableException(message);
-                }
-
-                throw new NotSupportedException(message);
+                throw new NotSupportedException(
+                    $"CUDA-fast preview cannot determine the RF sample count for '{command.InputFile}'.");
             }
-            try
-            {
-                cudaSession = CudaFastPreviewDecodeSession.Create(
-                    command.InputFile,
-                    totalSourceSamples,
-                    session.System,
-                    command.Get<string>("tape_speed"),
-                    width,
-                    height,
-                    framesPerSecond * 2.0,
-                    options.Crf,
-                    checked(timeline.FramesPerSegment * 2),
-                    diagnosticOutput,
-                    cancellationToken);
-            }
-            catch (Exception ex) when (automaticCuda && IsCudaStartupFailure(ex))
-            {
-                throw new AutomaticCudaPreviewUnavailableException(ex.Message, ex);
-            }
+            cudaSession = CudaFastPreviewDecodeSession.Create(
+                command.InputFile,
+                totalSourceSamples,
+                session.System,
+                command.Get<string>("tape_speed"),
+                width,
+                height,
+                framesPerSecond * 2.0,
+                options.Crf,
+                checked(timeline.FramesPerSegment * 2),
+                diagnosticOutput ?? TextWriter.Null,
+                cancellationToken);
         }
         string backendValue = DspBackendParser.ToCommandLineValue(
             session.ExecutionOptions.DspBackend);
@@ -270,15 +233,6 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
             approxProviderSelection,
             inputSampleRateHz);
     }
-
-    private static bool IsCudaStartupFailure(Exception exception)
-        => exception is DllNotFoundException
-            or BadImageFormatException
-            or EntryPointNotFoundException
-            or InvalidOperationException
-            or NotSupportedException
-            or IOException
-            or UnauthorizedAccessException;
 
     public async Task<PreviewSegmentWindow> GenerateWindowAsync(
         int windowIndex,

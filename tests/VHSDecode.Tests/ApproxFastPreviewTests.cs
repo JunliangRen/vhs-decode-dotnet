@@ -35,34 +35,6 @@ public sealed class ApproxFastPreviewTests
         Assert.Equal(ParsedOptionSource.ExplicitValue, window.Options.GetSource("approx_provider"));
     }
 
-    [Fact(DisplayName = "Preview backend selection pins explicit Approx without CPU or CUDA fallback")]
-    public async Task BackendSelectionPinsExplicitApprox()
-    {
-        ParsedCommand command = Parse(
-            "--preview-server",
-            "--dsp-backend",
-            "approx-fast",
-            "input.ldf");
-        var attempted = new List<DspBackend>();
-
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, _) =>
-            {
-                attempted.Add(backend);
-                return Task.FromResult(backend);
-            },
-            TextWriter.Null,
-            CancellationToken.None,
-            cudaPreflight: () => throw new InvalidOperationException(
-                "Explicit Approx must not probe CUDA."),
-            ippProbe: () => throw new InvalidOperationException(
-                "Provider selection belongs to DecodeSessionFactory."));
-
-        Assert.Equal(DspBackend.ApproxFast, selected);
-        Assert.Equal([DspBackend.ApproxFast], attempted);
-    }
-
     [Fact(DisplayName = "Preview window sessions reuse the initially resolved Approx provider selection")]
     public void WindowSessionReusesResolvedProviderSelection()
     {

@@ -96,14 +96,22 @@ public sealed class RealtimePreviewSession : IDisposable
             throw new ArgumentException("Audiovisual preview requires both a field sink and an audio sink.");
         if (options.AudioTrack == PreviewAudioTrack.None && (fieldSink is null || audioSink is not null))
             throw new ArgumentException("Video preview requires only a field sink.");
-        if (!OperatingSystem.IsWindows()
-            || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
-            throw new PlatformNotSupportedException("Realtime preview requires a Windows x64 or ARM64 process.");
+        if (NativeLibraryFileName is null)
+            throw new PlatformNotSupportedException("Realtime preview requires Windows x64 or ARM64, or Linux x64 with glibc.");
 
         _state = new CallbackState(options, fieldSink, audioSink);
         _decoder = Open(options);
         _state.Decoder = _decoder;
     }
+
+    internal static string? NativeLibraryFileName => RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.X64 when OperatingSystem.IsLinux()
+            && !RuntimeInformation.RuntimeIdentifier.StartsWith("linux-musl-", StringComparison.Ordinal)
+            => "libvhsdecode_realtime_preview.so",
+        Architecture.X64 or Architecture.Arm64 when OperatingSystem.IsWindows() => "vhsdecode_realtime_preview.dll",
+        _ => null
+    };
 
     /// <summary>Consumes signed 16-bit mono RF. A discontinuous source position resets decoder history.</summary>
     public void Process(ReadOnlySpan<short> samples, long firstSourceSample, CancellationToken cancellationToken = default)
@@ -258,7 +266,7 @@ public sealed class RealtimePreviewSession : IDisposable
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
             throw new NotSupportedException(
-                "Realtime preview requires an up-to-date vhsdecode_realtime_preview.dll. Build it with tools/build-realtime-preview-native.ps1.", ex);
+                "Realtime preview requires an up-to-date native library. Build it with tools/build-realtime-preview-native.ps1.", ex);
         }
 
         try

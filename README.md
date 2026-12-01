@@ -97,7 +97,7 @@ IPP 2021.9.1 build, and macOS 15 and 26 validation workflow.
 
 ### Embedded RF file preview
 
-For live Windows x64 or ARM64 input, reference the `VHSDecode.Preview.Realtime` NuGet package
+For live Windows x64, Windows ARM64, or Linux x64 (glibc) input, reference the `VHSDecode.Preview.Realtime` NuGet package
 from a .NET 11 host. See the [streaming API example](src/VHSDecode.Preview.Realtime/README.md).
 The Realtime preview NuGet workflow packs and tests an isolated published consumer.
 Publishing a GitHub release uploads the tested prerelease package to the repository
@@ -119,10 +119,11 @@ that need to reserve CPU for capture and display.
 Set `PreviewFileOptions.Region` to `FullRaster` to keep the full decoded
 raster. Full YUV420 frames can include edge padding for encoder alignment.
 Run the synchronous APIs on a worker thread with a cancellation token.
-Embedded TBC preview defaults to Exact and can explicitly use IPP-fast.
+Embedded TBC preview and `--preview-server` share the file decoder's automatic
+CPU backend policy. Set `Backend` or `--dsp-backend` to request an explicit backend.
 
 Set `PreviewFieldOptions.DecodeMode` to `PreviewDecodeMode.Realtime` for the
-reduced-bandwidth file preview. On Windows x64 it accepts PAL/NTSC baseband CVBS, PAL/NTSC VHS,
+reduced-bandwidth file preview. It accepts PAL/NTSC baseband CVBS, PAL/NTSC VHS,
 PAL/NTSC S-VHS and Betamax, SECAM/MESECAM VHS, or PAL/NTSC LaserDisc video at 20 or 40 MSPS from signed 16-bit RF or FLAC (FFmpeg required
 for FLAC). NTSC Betamax includes SuperBeta and ED Beta. It returns owned, interlaced BGRA fields with optional signal-domain Y/U/V samples. Use `DecodeThreads` on either
 `RealtimePreviewOptions` or `PreviewFieldOptions` to set the session's total
@@ -316,7 +317,7 @@ The strict compatibility oracle is Python v0.4.0 commit `g4315520` with
 `--threads 0`. Python output hashes are not stable across its worker counts, so
 multithreaded Python runs are used for speed measurements only.
 
-On native macOS ARM64, VHS file decode and CPU file preview prefer `vdsp-fast`
+On native macOS ARM64, VHS file decode and TBC file preview prefer `vdsp-fast`
 when Accelerate is available. Native Linux and Windows ARM64 prefer `armpl-fast`
 when the Arm Performance Libraries runtime is available. On x64, VHS and LaserDisc file decode and
 quadrature VHS/8mm HiFi prefer `ipp-fast` when IPP is available. These automatic
@@ -411,14 +412,12 @@ benchmark the intended capture and run length before selecting it for full
 decode.
 
 The default Windows release includes the small CUDA-fast bridge but does not
-embed the 271 MiB cuFFT DLL. An explicit `--dsp-backend cuda-fast` request, or
-an eligible automatic VHS preview after its lightweight driver/device preflight
-passes, searches for a compatible CUDA 13/cuFFT 12 installation. If none is available,
+embed the 271 MiB cuFFT DLL. An explicit `--dsp-backend cuda-fast` request in
+file decode or a supported VHS preview searches for a compatible CUDA 13/cuFFT
+12 installation. If none is available,
 it verifies the NVIDIA driver first, downloads the pinned 202.2 MiB NVIDIA
 redistributable, validates both the archive and DLL with SHA-256, and installs
-it once under `%LOCALAPPDATA%\vhs-decode-dotnet\cuda\cufft`. A failed lightweight
-preflight never enters the resolver or accesses the network. Exact, IPP, and
-preview inputs outside the automatic CUDA support surface also remain offline.
+it once under `%LOCALAPPDATA%\vhs-decode-dotnet\cuda\cufft`.
 Set `VHSDECODE_CUDA_RUNTIME_PATH` for an
 offline/system runtime, `VHSDECODE_CUDA_CACHE_PATH` for a different cache root,
 or `VHSDECODE_CUDA_AUTO_DOWNLOAD=0` to disable automatic downloads.

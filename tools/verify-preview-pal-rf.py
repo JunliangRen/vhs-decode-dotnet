@@ -17,7 +17,7 @@ def get(opener, base, path):
         return response.read()
 
 
-def verify(cli, fixture, work, backend, environment=None):
+def verify(cli, fixture, work, backend, environment=None, *, explicit_backend=False):
     work.mkdir(parents=True)
     preview_input = work / "preview.s16"
     # Use whole pairs of the fixture's 313-line fields and span three HLS windows.
@@ -28,11 +28,12 @@ def verify(cli, fixture, work, backend, environment=None):
         for _ in range(110):
             stream.write(pair)
     command = ["dotnet", str(cli)] if cli.suffix == ".dll" else [str(cli)]
+    backend_args = ["--dsp-backend", backend] if explicit_backend else []
     log = work / "console.txt"
     opener = build_opener(ProxyHandler({}))
     with log.open("wb") as console:
         process = subprocess.Popen(
-            [*command, "vhs", "--pal", "--preview-server", "--preview-port", "0",
+            [*command, "vhs", "--pal", "--preview-server", "--preview-port", "0", *backend_args,
              "--threads", "2", "--compat-version", "v0.4.0", str(preview_input)],
             stdout=console, stderr=subprocess.STDOUT, cwd=work, env=environment)
         try:
@@ -89,8 +90,11 @@ def main():
     for name in ("cli", "fixture", "work"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--expected-backend", required=True)
+    parser.add_argument("--explicit-backend", action="store_true",
+                        help="Pass the expected backend explicitly to the preview command.")
     args = parser.parse_args()
-    verify(args.cli.resolve(), args.fixture.resolve(), args.work.resolve(), args.expected_backend)
+    verify(args.cli.resolve(), args.fixture.resolve(), args.work.resolve(), args.expected_backend,
+           explicit_backend=args.explicit_backend)
 
 
 if __name__ == "__main__":
