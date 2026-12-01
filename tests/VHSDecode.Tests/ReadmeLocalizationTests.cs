@@ -1880,7 +1880,7 @@ public sealed partial class ReadmeLocalizationTests
         string linuxBuildScript = File.ReadAllText(Path.Combine(
             RepositoryRoot(),
             "tools",
-            "build-linux-x64-release.ps1"));
+            "build-linux-release.ps1"));
         string linuxReadme = File.ReadAllText(Path.Combine(
             RepositoryRoot(),
             "docs",

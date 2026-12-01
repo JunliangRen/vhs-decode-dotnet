@@ -151,6 +151,26 @@ jobs:
           python -B tools/verify-accelerated-pal-rf.py
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll
           fixture/pal-vhs.s16 rf-output accelerated-rf --platform ${{ matrix.rid }}
+      - name: Install FFmpeg for macOS ARM64 preview
+        if: matrix.rid == 'osx-arm64'
+        run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
+      - name: Install native FFmpeg for Windows ARM64 preview
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-winarm64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip' -OutFile $zip
+          $destination = Join-Path $env:RUNNER_TEMP 'ffmpeg-winarm64'
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          $ffmpeg = Get-ChildItem -LiteralPath $destination -Filter ffmpeg.exe -Recurse | Select-Object -First 1
+          if (!$ffmpeg -or !(Test-Path (Join-Path $ffmpeg.DirectoryName 'ffprobe.exe'))) { throw 'Missing ARM64 FFmpeg or FFprobe.' }
+          $ffmpeg.DirectoryName >> $env:GITHUB_PATH
+      - name: Play and seek file preview through the accelerated backend
+        if: matrix.rid == 'osx-arm64' || matrix.rid == 'win-arm64'
+        run: >-
+          python -B tools/verify-preview-pal-rf.py
+          src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll fixture/pal-vhs.s16
+          accelerated-rf/preview --expected-backend ${{ matrix.rid == 'osx-arm64' && 'vdsp-fast' || 'armpl-fast' }}
       - name: Save native acceleration comparison and performance evidence
         if: always() && endsWith(matrix.rid, '-arm64')
         uses: actions/upload-artifact@v7
