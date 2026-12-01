@@ -11,6 +11,8 @@ var json = new JsonSerializerOptions
     WriteIndented = true,
     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     PropertyNameCaseInsensitive = true,
+    RespectRequiredConstructorParameters = true,
+    RespectNullableAnnotations = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     Converters = { new JsonStringEnumConverter() },
 };
@@ -40,7 +42,8 @@ void Record(string manifestPath, string libraryPath, string reportPath)
 {
     var manifest = JsonSerializer.Deserialize<RealtimeTraceManifest>(File.ReadAllBytes(manifestPath), json);
     if (manifest?.Cases is not { Length: > 0 } cases
-        || cases.Any(static item => string.IsNullOrWhiteSpace(item.Name) || item.Operations is not { Length: > 0 })
+        || cases.Any(static item => item is null || string.IsNullOrWhiteSpace(item.Name)
+            || item.Operations is not { Length: > 0 } || item.Operations.Any(static operation => operation is null))
         || cases.Select(static item => item.Name).Distinct(StringComparer.Ordinal).Count() != cases.Length)
         throw new InvalidDataException("The manifest needs named, unique cases with at least one operation.");
 
@@ -73,13 +76,8 @@ void Record(string manifestPath, string libraryPath, string reportPath)
 
 bool Compare(string before, string after)
 {
-    var readOptions = new JsonSerializerOptions(json)
-    {
-        RespectRequiredConstructorParameters = true,
-        RespectNullableAnnotations = true,
-    };
-    (JsonObject left, int caseCount) = RealtimeTraceReport.ReadForComparison(before, readOptions);
-    (JsonObject right, _) = RealtimeTraceReport.ReadForComparison(after, readOptions);
+    (JsonObject left, int caseCount) = RealtimeTraceReport.ReadForComparison(before, json);
+    (JsonObject right, _) = RealtimeTraceReport.ReadForComparison(after, json);
 
     // The assemblies under comparison can differ. Require equal host, input,
     // options, operations and observable behavior for the rest of the report.
