@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/VHSDecode.Preview.Realtime/**'
       - 'src/VHSDecode.Preview.Native/**'
+      - 'src/VHSDecode.Core/VHSDecode.Core.csproj'
+      - 'src/VHSDecode.Preview.Frames/VHSDecode.Preview.Frames.csproj'
+      - 'src/VHSDecode.Preview/VHSDecode.Preview.csproj'
       - '.github/actions/build-realtime/**'
       - 'tools/RealtimePackageSmoke/**'
       - 'tools/build-realtime-preview-native.ps1'
@@ -158,6 +161,20 @@ jobs:
             if (($native -join ',') -ne ($expected -join ',')) { throw "Unexpected native package assets: $native" }
           }
           finally { $package.Dispose() }
+      - name: Verify cross-published project references stage Linux native code
+        shell: pwsh
+        run: |
+          dotnet publish src/VHSDecode.Preview/VHSDecode.Preview.csproj -c Release -p:RuntimeIdentifier=linux-x64 -p:SelfContained=false -o cross-publish
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $library = 'libvhsdecode_realtime_preview.so'
+          $built = (Get-FileHash "artifacts/native/Release/linux-x64/$library").Hash
+          $published = (Get-FileHash "cross-publish/$library").Hash
+          $windowsSidecars = Get-ChildItem cross-publish -File | Where-Object {
+            $_.Name -in @('vhsdecode_realtime_preview.dll', 'sndfile.dll', 'soxr.dll', 'vhsdecode_ipp.dll', 'vhsdecode_cuda_fast.dll')
+          }
+          if ($published -ne $built -or $windowsSidecars) {
+            throw 'Cross-publishing the preview projects selected incorrect Realtime assets.'
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: realtime-nuget

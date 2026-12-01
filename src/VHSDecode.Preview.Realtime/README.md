@@ -1,6 +1,6 @@
 # VHSDecode.Preview.Realtime
 
-Streaming RF preview for .NET 11 on Windows x64, Windows ARM64, and Linux x64 with glibc. Reference the same NuGet package and publish your host for `win-x64`, `win-arm64`, or `linux-x64`. The Linux native library is built and tested on Ubuntu 22.04. Install the corresponding .NET 11 runtime when using framework-dependent publishing. Each native decoder statically links FFmpeg DCA and liba52.
+Streaming RF preview for .NET 11 on Windows x64, Windows ARM64, and Linux x64 with glibc 2.35 or later. Reference the same NuGet package and publish your host for `win-x64`, `win-arm64`, or `linux-x64`. The Linux native library is built and tested on Ubuntu 22.04. Install the corresponding .NET 11 runtime when using framework-dependent publishing. Each native decoder statically links FFmpeg DCA and liba52.
 
 ```csharp
 using VHSDecode.Preview;

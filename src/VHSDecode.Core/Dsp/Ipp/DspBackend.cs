@@ -2,6 +2,8 @@ namespace VHSDecode.Core.Dsp;
 
 public enum DspBackend
 {
+    /// <summary>Selects the backend at the TBC file preview entry point.</summary>
+    Automatic = -1,
     Exact = 0,
     IppFast = 1,
     CudaFast = 2,
@@ -114,7 +116,7 @@ public static class DspBackendSupport
     public static void EnsureCommandSupported(DspBackend backend, string commandName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandName);
-        if (!Enum.IsDefined(backend))
+        if (backend == DspBackend.Automatic || !Enum.IsDefined(backend))
         {
             throw new ArgumentOutOfRangeException(nameof(backend));
         }

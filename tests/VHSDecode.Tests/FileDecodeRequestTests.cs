@@ -11,20 +11,22 @@ namespace VHSDecode.Tests;
 public sealed class FileDecodeRequestTests
 {
     [Theory]
-    [InlineData(true, null)]
-    [InlineData(true, 5)]
-    [InlineData(false, null)]
-    [InlineData(false, 4)]
-    public void FilePreviewMatchesParsedValuesAndOptionSources(bool vhs, int? threads)
+    [InlineData(true, null, DspBackend.Exact)]
+    [InlineData(true, 5, DspBackend.Exact)]
+    [InlineData(false, null, DspBackend.IppFast)]
+    [InlineData(false, 4, DspBackend.IppFast)]
+    [InlineData(true, null, DspBackend.Automatic)]
+    [InlineData(false, null, DspBackend.Automatic)]
+    public void FilePreviewMatchesParsedValuesAndOptionSources(bool vhs, int? threads, DspBackend backend)
     {
         DecodeCommandSpec spec = vhs ? CliSpecs.Vhs : CliSpecs.LaserDisc;
         string path = Path.GetFullPath("--capture with spaces.s16");
-        DspBackend backend = vhs ? DspBackend.Exact : DspBackend.IppFast;
         var arguments = new List<string>
         {
-            "--preview-server", vhs ? "--pal" : "--ntsc", "--frequency", "40",
-            "--dsp-backend", vhs ? "exact" : "ipp-fast"
+            "--preview-server", vhs ? "--pal" : "--ntsc", "--frequency", "40"
         };
+        if (backend != DspBackend.Automatic)
+            arguments.AddRange(["--dsp-backend", DspBackendParser.ToCommandLineValue(backend)]);
         if (threads is int count)
         {
             arguments.Add("--threads");
@@ -44,6 +46,19 @@ public sealed class FileDecodeRequestTests
             Assert.Equal(value, file.Values[key]);
             Assert.Equal(cli.GetSource(key), file.GetSource(key));
         }
+    }
+
+    [Fact]
+    public void OmittedFilePreviewBackendIsAutomaticAndExplicitExactIsPreserved()
+    {
+        var frames = new PreviewFileOptions("capture.s16", PreviewSourceFormat.Vhs, PreviewVideoStandard.Pal);
+        var fields = new PreviewFieldOptions("capture.s16", PreviewSourceFormat.Vhs, PreviewVideoStandard.Pal,
+            Backend: DspBackend.Exact);
+
+        DspBackend frameBackend = frames.Backend;
+        DspBackend fieldBackend = fields.Backend;
+        Assert.Equal(DspBackend.Automatic, frameBackend);
+        Assert.Equal(DspBackend.Exact, fieldBackend);
     }
 
     [Theory]

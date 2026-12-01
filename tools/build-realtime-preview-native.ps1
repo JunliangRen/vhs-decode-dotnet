@@ -13,6 +13,7 @@ $libraryName = 'vhsdecode_realtime_preview.dll'
 $testName = 'preview_fp_state_test.exe'
 $systemLinkOptions = @()
 $testThreadOptions = @()
+$sharedLinkOptions = @()
 if ($target -match '^x86_64-.*mingw') {
     $rid = 'win-x64'
     $compilerOptions = @('-flto=auto', '-static-libgcc')
@@ -29,7 +30,8 @@ elseif ($target -match '^x86_64-.*linux-gnu$') {
     $rid = 'linux-x64'
     $libraryName = 'libvhsdecode_realtime_preview.so'
     $testName = 'preview_fp_state_test'
-    $compilerOptions = @('-flto=auto', '-fPIC', '-fvisibility=hidden', '-pthread', '-Wl,-z,defs')
+    $compilerOptions = @('-flto=auto', '-fPIC', '-fvisibility=hidden', '-pthread')
+    $sharedLinkOptions = @('-Wl,-z,defs')
     $ffmpegLinkOptions = @('-Wl,--exclude-libs,ALL')
     $testThreadOptions = @('-pthread')
 }
@@ -38,39 +40,60 @@ else {
 }
 $output = Join-Path $root "artifacts/native/Release/$rid"
 $null = New-Item -ItemType Directory -Path $output -Force
-$arguments = @(
-    '-shared', '-std=c11', '-O3', '-ffast-math', '-funroll-loops'
-) + $compilerOptions + @(
-    '-o', (Join-Path $output $libraryName),
+$library = Join-Path $output $libraryName
+$compileOptions = @('-std=c11', '-O3', '-ffast-math', '-funroll-loops') + $compilerOptions
+$sources = @(
     (Join-Path $source 'preview_worker.c'),
     (Join-Path $source 'gui_rf_preview.c'), (Join-Path $source 'gui_ld_rf_demod.c'),
     (Join-Path $source 'cvbs_frontend.c'),
     (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_vhs_hifi.c'),
     (Join-Path $source 'gui_beta_hifi.c'), (Join-Path $source 'gui_ld_rf_analog.c'),
     (Join-Path $source 'gui_ld_efm_frontend.c'), (Join-Path $source 'gui_ld_rf_digital.c'),
-    (Join-Path $source 'gui_ld_dts.c'), '-lm'
+    (Join-Path $source 'gui_ld_dts.c')
 )
 $a52 = Join-Path $source 'liba52'
-$arguments += "-I$a52"
+$compileOptions += "-I$a52"
 foreach ($name in 'gui_ld_ac3_rf.c', 'gui_ld_ac3_frames.c', 'gui_ld_ac3_codec.c', 'gui_ld_rf_ac3.c') {
-    $arguments += Join-Path $source $name
+    $sources += Join-Path $source $name
 }
 foreach ($name in 'bit_allocate.c', 'bitstream.c', 'imdct.c', 'parse.c', 'downmix.c') {
-    $arguments += Join-Path $a52 $name
+    $sources += Join-Path $a52 $name
 }
+$libraries = @()
 if ($FfmpegPrefix) {
     $prefix = (Resolve-Path -LiteralPath $FfmpegPrefix).Path
-    $arguments += @('-DMISRC_HAVE_LD_DTS=1', "-I$prefix/include",
-        "$prefix/lib/libavcodec.a", "$prefix/lib/libavutil.a", '-lm') +
+    $compileOptions += @('-DMISRC_HAVE_LD_DTS=1', "-I$prefix/include")
+    $libraries += @("$prefix/lib/libavcodec.a", "$prefix/lib/libavutil.a") +
         $ffmpegLinkOptions + $systemLinkOptions
 }
-& $compilerPath @arguments
+$libraries += '-lm'
+if ($rid -eq 'linux-x64') {
+    # Passing -ffast-math to GCC at link time can add a library constructor that changes the caller's MXCSR.
+    $objectDirectory = Join-Path $output 'obj'
+    $null = New-Item -ItemType Directory -Path $objectDirectory -Force
+    $objects = foreach ($file in $sources) {
+        $object = Join-Path $objectDirectory ([IO.Path]::GetFileNameWithoutExtension($file) + '.o')
+        & $compilerPath @compileOptions '-c' $file '-o' $object
+        if ($LASTEXITCODE -ne 0) { throw "Native Realtime preview compilation failed for $file." }
+        $object
+    }
+    & $compilerPath '-shared' '-O3' '-funroll-loops' @compilerOptions @sharedLinkOptions '-o' $library @objects @libraries
+}
+else {
+    & $compilerPath '-shared' @compileOptions '-o' $library @sources @libraries
+}
 if ($LASTEXITCODE -ne 0) { throw "Native Realtime preview build failed for $rid." }
 if ($RunTests) {
     $test = Join-Path $output $testName
-    & $compilerPath '-std=c11' '-O2' @testThreadOptions '-o' $test (Join-Path $source 'tests/preview_fp_state_test.c') (Join-Path $source 'preview_worker.c') '-lm'
+    $testLibraries = @('-lm')
+    $testArguments = @()
+    if ($rid -eq 'linux-x64') {
+        $testLibraries += '-ldl'
+        $testArguments += $library
+    }
+    & $compilerPath '-std=c11' '-O2' @testThreadOptions '-o' $test (Join-Path $source 'tests/preview_fp_state_test.c') (Join-Path $source 'preview_worker.c') @testLibraries
     if ($LASTEXITCODE -ne 0) { throw "Realtime floating-point state test build failed for $rid." }
-    & $test
+    & $test @testArguments
     if ($LASTEXITCODE -ne 0) { throw "Realtime floating-point state test failed for $rid with status $LASTEXITCODE." }
     Write-Host "Realtime floating-point state test passed on $rid."
 }

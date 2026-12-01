@@ -237,7 +237,7 @@ public sealed class PreviewServerTests
         DspBackend expected = decode.ResolveBackend();
         Assert.Equal(expected, PreviewDecodeCommandFactory.CreateFastTemplate(preview).Backend);
         Assert.Equal(expected, PreviewDecodeCommandFactory.CreateFastTemplate(
-            FileDecodeRequest.ForPreviewFile(spec, "capture.s16", true, 40_000_000, null, null)).Backend);
+            FileDecodeRequest.ForPreviewFile(spec, "capture.s16", true, 40_000_000, DspBackend.Automatic, null)).Backend);
     }
 
     [Theory]

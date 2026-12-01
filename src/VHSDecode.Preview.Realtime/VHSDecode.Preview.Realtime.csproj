@@ -4,6 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsRidAgnostic>false</IsRidAgnostic>
     <PackageId>VHSDecode.Preview.Realtime</PackageId>
     <PackageVersion Condition="'$(PackageVersion)' == ''">$(Version)-preview.1</PackageVersion>
     <Authors>JunliangRen and contributors</Authors>

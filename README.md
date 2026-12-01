@@ -120,7 +120,8 @@ Set `PreviewFileOptions.Region` to `FullRaster` to keep the full decoded
 raster. Full YUV420 frames can include edge padding for encoder alignment.
 Run the synchronous APIs on a worker thread with a cancellation token.
 Embedded TBC preview and `--preview-server` share the file decoder's automatic
-CPU backend policy. Set `Backend` or `--dsp-backend` to request an explicit backend.
+CPU backend policy. The embedded API defaults to `DspBackend.Automatic`.
+Set `Backend` or `--dsp-backend` to request an explicit backend.
 
 Set `PreviewFieldOptions.DecodeMode` to `PreviewDecodeMode.Realtime` for the
 reduced-bandwidth file preview. It accepts PAL/NTSC baseband CVBS, PAL/NTSC VHS,

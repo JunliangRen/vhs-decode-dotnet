@@ -181,20 +181,20 @@ public sealed class VhsRealFftPlanTests
     private static void AssertPreviewSelection(DspBackend automaticBackend)
     {
         var parser = new CommandLineParser();
-        foreach (DspBackend? explicitBackend in new DspBackend?[] { null, automaticBackend, DspBackend.Exact })
+        foreach (DspBackend backend in new[] { DspBackend.Automatic, automaticBackend, DspBackend.Exact })
         {
-            string[] flags = explicitBackend is DspBackend backend
-                ? ["--dsp-backend", DspBackendParser.ToCommandLineValue(backend)] : [];
+            string[] flags = backend == DspBackend.Automatic
+                ? [] : ["--dsp-backend", DspBackendParser.ToCommandLineValue(backend)];
             ParsedCommand command = parser.Parse(CliSpecs.Vhs, ["--preview-server", .. flags, "capture.s16"]);
             var cliPreview = new FileDecodeRequest(command);
             FileDecodeRequest embeddedPreview = FileDecodeRequest.ForPreviewFile(
-                CliSpecs.Vhs, "capture.s16", true, 40_000_000, explicitBackend, null);
+                CliSpecs.Vhs, "capture.s16", true, 40_000_000, backend, null);
 
             foreach (FileDecodeRequest request in new[] { cliPreview, embeddedPreview })
             {
                 using DecodeSession session = DecodeSessionFactory.Create(
                     PreviewDecodeCommandFactory.CreateFastTemplate(request));
-                Assert.Equal(explicitBackend ?? automaticBackend, session.ExecutionOptions.DspBackend);
+                Assert.Equal(backend == DspBackend.Automatic ? automaticBackend : backend, session.ExecutionOptions.DspBackend);
             }
         }
     }
