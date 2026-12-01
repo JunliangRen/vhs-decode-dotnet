@@ -8,6 +8,8 @@ if (args is [string rid, _, _])
         "win-x64" => OperatingSystem.IsWindows() && IsNative(Architecture.X64),
         "win-arm64" => OperatingSystem.IsWindows() && IsNative(Architecture.Arm64),
         "linux-x64" => OperatingSystem.IsLinux() && IsNative(Architecture.X64),
+        "osx-x64" => OperatingSystem.IsMacOSVersionAtLeast(15) && IsNative(Architecture.X64),
+        "osx-arm64" => OperatingSystem.IsMacOSVersionAtLeast(15) && IsNative(Architecture.Arm64),
         _ => false
     };
     if (!native)

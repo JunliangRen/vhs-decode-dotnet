@@ -14,6 +14,8 @@ $testName = 'preview_fp_state_test.exe'
 $systemLinkOptions = @()
 $testThreadOptions = @()
 $sharedLinkOptions = @()
+$sharedLibraryOption = '-shared'
+$splitCompileAndLink = $false
 if ($target -match '^x86_64-.*mingw') {
     $rid = 'win-x64'
     $compilerOptions = @('-flto=auto', '-static-libgcc')
@@ -34,9 +36,21 @@ elseif ($target -match '^x86_64-.*linux-gnu$') {
     $sharedLinkOptions = @('-Wl,-z,defs')
     $ffmpegLinkOptions = @('-Wl,--exclude-libs,ALL')
     $testThreadOptions = @('-pthread')
+    $splitCompileAndLink = $true
+}
+elseif ($target -match '^(arm64|aarch64|x86_64)-apple-darwin') {
+    $rid = if ($Matches[1] -eq 'x86_64') { 'osx-x64' } else { 'osx-arm64' }
+    $libraryName = 'libvhsdecode_realtime_preview.dylib'
+    $testName = 'preview_fp_state_test'
+    $compilerOptions = @('-flto=thin', '-fPIC', '-fvisibility=hidden', '-pthread', '-mmacosx-version-min=15.0')
+    $sharedLibraryOption = '-dynamiclib'
+    $sharedLinkOptions = @("-Wl,-install_name,@rpath/$libraryName", '-Wl,-exported_symbol,_realtime_*')
+    $ffmpegLinkOptions = @()
+    $testThreadOptions = @('-pthread', '-mmacosx-version-min=15.0')
+    $splitCompileAndLink = $true
 }
 else {
-    throw "Unsupported compiler target '$target'. Use MinGW-w64 GCC for Windows x64, Clang for Windows ARM64, or GCC for Linux x64 (glibc)."
+    throw "Unsupported compiler target '$target'. Use MinGW-w64 GCC for Windows x64, Clang for Windows ARM64, GCC for Linux x64 (glibc), or Apple Clang for macOS."
 }
 $output = Join-Path $root "artifacts/native/Release/$rid"
 $null = New-Item -ItemType Directory -Path $output -Force
@@ -67,8 +81,8 @@ if ($FfmpegPrefix) {
         $ffmpegLinkOptions + $systemLinkOptions
 }
 $libraries += '-lm'
-if ($rid -eq 'linux-x64') {
-    # Passing -ffast-math to GCC at link time can add a library constructor that changes the caller's MXCSR.
+if ($splitCompileAndLink) {
+    # Keep fast-math in the DSP objects. At link time it can add a constructor that changes the caller's MXCSR.
     $objectDirectory = Join-Path $output 'obj'
     $null = New-Item -ItemType Directory -Path $objectDirectory -Force
     $objects = foreach ($file in $sources) {
@@ -77,10 +91,10 @@ if ($rid -eq 'linux-x64') {
         if ($LASTEXITCODE -ne 0) { throw "Native Realtime preview compilation failed for $file." }
         $object
     }
-    & $compilerPath '-shared' '-O3' '-funroll-loops' @compilerOptions @sharedLinkOptions '-o' $library @objects @libraries
+    & $compilerPath $sharedLibraryOption '-O3' '-funroll-loops' @compilerOptions @sharedLinkOptions '-o' $library @objects @libraries
 }
 else {
-    & $compilerPath '-shared' @compileOptions '-o' $library @sources @libraries
+    & $compilerPath $sharedLibraryOption @compileOptions '-o' $library @sources @libraries
 }
 if ($LASTEXITCODE -ne 0) { throw "Native Realtime preview build failed for $rid." }
 if ($RunTests) {
@@ -89,6 +103,8 @@ if ($RunTests) {
     $testArguments = @()
     if ($rid -eq 'linux-x64') {
         $testLibraries += '-ldl'
+    }
+    if ($splitCompileAndLink) {
         $testArguments += $library
     }
     & $compilerPath '-std=c11' '-O2' @testThreadOptions '-o' $test (Join-Path $source 'tests/preview_fp_state_test.c') (Join-Path $source 'preview_worker.c') @testLibraries
