@@ -449,6 +449,17 @@ jobs:
         shell: pwsh
         run: ./tools/build-linux-x64-release.ps1
 
+      - name: Play and seek the packaged IPP preview in automatic and explicit mode
+        run: |
+          work="$RUNNER_TEMP/linux-x64-preview"
+          reports="$PWD/artifacts/test-results/linux-x64/preview"
+          mkdir -p "$work" "$reports"
+          tar -xzf artifacts/release/vhs-decode-dotnet-linux-x64.tar.gz -C "$work"
+          cli="$work/vhs-decode-dotnet-linux-x64/decode"
+          python3 -B tools/verify-pal-rf.py generate "$work/pal-vhs.s16"
+          python3 -B tools/verify-preview-pal-rf.py "$cli" "$work/pal-vhs.s16" "$reports/automatic" --expected-backend ipp-fast
+          python3 -B tools/verify-preview-pal-rf.py "$cli" "$work/pal-vhs.s16" "$reports/explicit" --expected-backend ipp-fast --explicit-backend
+
       - name: Test Linux ELF audit and RF smoke tooling
         run: python3 -B -m unittest discover -s tools/tests -v
 

@@ -3175,13 +3175,25 @@ static bool rf_reserve_lane_buffer(gui_rf_decoder_t *d,size_t samples) {
  * when GCC vectorizes adjacent delay states under -ffast-math. */
 static inline float rf_beta_filter(rf_biquad_t *f, float x) {
     float y = f->b0*x + f->z1;
-    f->z1 = __builtin_assoc_barrier(f->b1*x + f->z2) - f->a1*y;
+    float z = f->b1*x + f->z2;
+#if __has_builtin(__builtin_assoc_barrier)
+    z = __builtin_assoc_barrier(z);
+#else
+    /* Older GCC and Clang can keep the rounded intermediate in an XMM register. */
+    __asm__("" : "+x"(z));
+#endif
+    f->z1 = z - f->a1*y;
     f->z2 = f->b2*x - f->a2*y;
     return y;
 }
 static inline __m128 rf_beta_filter4(rf_biquad4_t *f, __m128 x) {
     __m128 y = _mm_mul_ps(_mm_loadu_ps(f->b0), x) + _mm_loadu_ps(f->z1);
-    __m128 z = __builtin_assoc_barrier(_mm_loadu_ps(f->b1)*x + _mm_loadu_ps(f->z2));
+    __m128 z = _mm_loadu_ps(f->b1)*x + _mm_loadu_ps(f->z2);
+#if __has_builtin(__builtin_assoc_barrier)
+    z = __builtin_assoc_barrier(z);
+#else
+    __asm__("" : "+x"(z));
+#endif
     _mm_storeu_ps(f->z1, z - _mm_loadu_ps(f->a1)*y);
     _mm_storeu_ps(f->z2, _mm_loadu_ps(f->b2)*x - _mm_loadu_ps(f->a2)*y);
     return y;
@@ -3471,24 +3483,13 @@ void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t co
     if (!rf_preview_beta(d)) rf_acquire_beta_levels(d);
 }
 
-#include <windows.h>
-#include "preview_fp_state.h"
+#include "preview_worker.h"
 #include "gui_rf_resampler.h"
 #include "gui_vhs_hifi.h"
 #include "gui_ld_rf_analog.h"
 #include "gui_ld_rf_digital.h"
 #include "gui_ld_dts.h"
 #include "gui_ld_rf_ac3.h"
-
-typedef struct {
-    bool busy;
-    preview_fp_state fp_state;
-    HANDLE job_ready;
-    HANDLE job_done;
-    HANDLE thread;
-    void (*job)(void *);
-    void *argument;
-} preview_lane;
 
 typedef struct {
     size_t frames;
@@ -3523,44 +3524,7 @@ typedef struct {
     float resampled[32768];
 } preview_handle;
 
-static DWORD WINAPI preview_run_lane(LPVOID context) {
-    preview_lane *lane = context;
-    while (WaitForSingleObject(lane->job_ready, INFINITE) == WAIT_OBJECT_0) {
-        if (!lane->job) break;
-        preview_fp_set(lane->fp_state);
-        lane->job(lane->argument);
-        SetEvent(lane->job_done);
-    }
-    return 0;
-}
-
-static void preview_start_lane(void *context, void (*job)(void *), void *argument) {
-    preview_lane *lane = context;
-    lane->busy=true;
-    lane->fp_state=preview_fp_get();
-    lane->job = job;
-    lane->argument = argument;
-    SetEvent(lane->job_ready);
-}
-
-static void preview_wait_lane(void *context) {
-    preview_lane *lane = context;
-    WaitForSingleObject(lane->job_done, INFINITE);
-    lane->busy=false;
-}
-
-static void preview_stop_lane(preview_lane *lane) {
-    if (lane->thread) {
-        lane->job = NULL;
-        SetEvent(lane->job_ready);
-        WaitForSingleObject(lane->thread, INFINITE);
-        CloseHandle(lane->thread);
-    }
-    if (lane->job_ready) CloseHandle(lane->job_ready);
-    if (lane->job_done) CloseHandle(lane->job_done);
-}
-
-__declspec(dllexport) int realtime_has_dts(void) {
+PREVIEW_EXPORT int realtime_has_dts(void) {
     return gui_ld_dts_available();
 }
 
@@ -3623,32 +3587,32 @@ static preview_handle *preview_open(int source, int pal, int full, uint32_t inpu
     return handle;
 }
 
-__declspec(dllexport) preview_handle *realtime_open_v8(int source, int pal, int full,
+PREVIEW_EXPORT preview_handle *realtime_open_v8(int source, int pal, int full,
                                                     uint32_t input_rate, int audio_track) {
     return preview_open(source,pal,full,input_rate,audio_track,0);
 }
 
 /* A new entry point prevents an older DLL from interpreting an extended source as VHS. */
-__declspec(dllexport) preview_handle *realtime_open_v9(int source, int pal, int full,
+PREVIEW_EXPORT preview_handle *realtime_open_v9(int source, int pal, int full,
                                                      uint32_t rate, int audio_track) {
     if (source < 0 || source > 10 || (source == 10 && (!pal || (audio_track != 0 && audio_track != 3 && audio_track != 4)))) return NULL;
     return preview_open(source,pal,full,rate,audio_track,0);
 }
 
 /* Direct baseband reuses the composite field renderer and bypasses all RF demodulation. */
-__declspec(dllexport) preview_handle *realtime_open_cvbs(int pal, int full, uint32_t rate, int restore) {
+PREVIEW_EXPORT preview_handle *realtime_open_cvbs(int pal, int full, uint32_t rate, int restore) {
     if (rate!=20000000 && rate!=40000000) return NULL;
     return preview_open(0,pal,full,rate,0,restore ? 2 : 1);
 }
 
-__declspec(dllexport) int realtime_enable_signal(preview_handle *h) {
+PREVIEW_EXPORT int realtime_enable_signal(preview_handle *h) {
     if (!h || !h->core) return 0;
     if (!h->core->signal)
         h->core->signal=calloc((size_t)GUI_RF_FRAME_MAX_WIDTH*((GUI_RF_FRAME_MAX_HEIGHT+1)/2)*3,sizeof(int16_t));
     return h->core->signal!=NULL;
 }
 
-__declspec(dllexport) const int16_t *realtime_signal(preview_handle *h) {
+PREVIEW_EXPORT const int16_t *realtime_signal(preview_handle *h) {
     return h->core->signal;
 }
 
@@ -3672,9 +3636,7 @@ static void preview_parallel_ranges(void *context,gui_rf_range_fn work,void *job
     if (h->parallel_carriers) {
         /* A completed audio job has also joined its carrier helper. Both
          * lanes can render while the caller retains the pending PCM. */
-        preview_lane *audio=&h->lanes[h->lane_count-1];
-        if(audio->busy && WaitForSingleObject(audio->job_done,0)==WAIT_OBJECT_0)
-            audio->busy=false;
+        preview_poll_lane(&h->lanes[h->lane_count-1]);
     }
     int first=h->lanes[0].busy ? 1 : 0;
     int workers=h->lane_count-first;
@@ -3694,18 +3656,19 @@ static void preview_parallel_ranges(void *context,gui_rf_range_fn work,void *job
     for (int i=0;i<workers;i++) preview_wait_lane(&h->lanes[first+i]);
 }
 
-__declspec(dllexport) int realtime_set_threads(preview_handle *handle,int threads) {
+PREVIEW_EXPORT int realtime_set_threads(preview_handle *handle,int threads) {
     if (threads<2 || threads>PREVIEW_MAX_THREADS || handle->lanes) return 0;
     handle->lanes=calloc(threads-1,sizeof(*handle->lanes));
     if (!handle->lanes) return 0;
-    handle->lane_count=threads-1;
-    for (int i=0;i<handle->lane_count;i++) {
-        preview_lane *lane=&handle->lanes[i];
-        lane->job_ready=CreateEventW(NULL,FALSE,FALSE,NULL);
-        lane->job_done=CreateEventW(NULL,FALSE,FALSE,NULL);
-        if (!lane->job_ready || !lane->job_done) return 0;
-        lane->thread=CreateThread(NULL,0,preview_run_lane,lane,0,NULL);
-        if (!lane->thread) return 0;
+    while (handle->lane_count<threads-1) {
+        if (!preview_init_lane(&handle->lanes[handle->lane_count])) {
+            while (handle->lane_count>0)
+                preview_stop_lane(&handle->lanes[--handle->lane_count]);
+            free(handle->lanes);
+            handle->lanes=NULL;
+            return 0;
+        }
+        handle->lane_count++;
     }
     if (handle->audio) return gui_vhs_hifi_set_parallel(handle->audio,preview_parallel_ranges,handle);
     gui_rf_lane_runner_t runner={preview_start_lane,preview_wait_lane,handle->lanes};
@@ -3721,7 +3684,7 @@ __declspec(dllexport) int realtime_set_threads(preview_handle *handle,int thread
     return 1;
 }
 
-__declspec(dllexport) void realtime_close(preview_handle *handle) {
+PREVIEW_EXPORT void realtime_close(preview_handle *handle) {
     for (int i=0;i<handle->lane_count;i++) preview_stop_lane(&handle->lanes[i]);
     free(handle->lanes);
     free(handle->buffered_audio.samples);
@@ -3737,7 +3700,7 @@ __declspec(dllexport) void realtime_close(preview_handle *handle) {
 }
 
 /* Read only at a block boundary after all DSP workers have joined. */
-__declspec(dllexport) int realtime_lock_flags(const preview_handle *handle) {
+PREVIEW_EXPORT int realtime_lock_flags(const preview_handle *handle) {
     int flags = 0;
     if (handle->core) {
         const gui_rf_decode_status_t *s = &handle->core->status;
@@ -3759,7 +3722,7 @@ __declspec(dllexport) int realtime_lock_flags(const preview_handle *handle) {
     return flags | (audio ? 8 : 0);
 }
 
-__declspec(dllexport) void realtime_reset(preview_handle *handle) {
+PREVIEW_EXPORT void realtime_reset(preview_handle *handle) {
     handle->have_source_sample = false;
     gui_ld_rf_digital_reset(handle->ld_digital);
     gui_ld_rf_ac3_reset(handle->ld_ac3);
@@ -3795,7 +3758,7 @@ static void preview_send_digital_pcm(void *context, const float *pcm, size_t fra
     output->sink(output->context, pcm, frames, end, 1);
 }
 
-__declspec(dllexport) void realtime_finish(preview_handle *handle, preview_pcm_fn sink, void *context) {
+PREVIEW_EXPORT void realtime_finish(preview_handle *handle, preview_pcm_fn sink, void *context) {
     preview_pcm_context output = {sink, context};
     if (handle->ld_ac3)
         gui_ld_rf_ac3_finish(handle->ld_ac3, preview_send_digital_pcm, &output);
@@ -3904,7 +3867,7 @@ static void preview_field_in_host_mode(void *context, const uint8_t *rgba, int w
     preview_fp_set(dsp_mode);
 }
 
-__declspec(dllexport) int realtime_process(preview_handle *handle, const int16_t *input,
+PREVIEW_EXPORT int realtime_process(preview_handle *handle, const int16_t *input,
     size_t count, uint64_t first_sample, preview_field_fn sink, preview_pcm_fn audio_sink,
     void *context) {
     if (count > sizeof(handle->input) / sizeof(handle->input[0])) return 0;

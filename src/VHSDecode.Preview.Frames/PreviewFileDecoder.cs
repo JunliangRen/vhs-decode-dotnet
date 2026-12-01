@@ -15,7 +15,7 @@ public sealed record PreviewFileOptions(
     double InputSampleRateHz = 40_000_000,
     TimeSpan Start = default,
     int FrameCount = 1,
-    DspBackend Backend = DspBackend.Exact)
+    DspBackend Backend = DspBackend.Automatic)
 {
     public PreviewRegion Region { get; init; } = PreviewRegion.ActiveVideo;
     public int? DecodeThreads { get; init; }
@@ -28,7 +28,7 @@ public sealed record PreviewFieldOptions(
     double InputSampleRateHz = 40_000_000,
     TimeSpan Start = default,
     int FieldCount = 1,
-    DspBackend Backend = DspBackend.Exact,
+    DspBackend Backend = DspBackend.Automatic,
     bool IncludeTbcSamples = false)
 {
     /// <summary>Selects the field decoding pipeline.</summary>
@@ -162,7 +162,7 @@ public static class PreviewFileDecoder
         if (!double.IsFinite(options.InputSampleRateHz) || options.InputSampleRateHz <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.InputSampleRateHz));
 
-        if (options.Backend is not (DspBackend.Exact or DspBackend.IppFast or DspBackend.VdspFast or DspBackend.ArmPlFast))
+        if (options.Backend is not (DspBackend.Automatic or DspBackend.Exact or DspBackend.IppFast or DspBackend.VdspFast or DspBackend.ArmPlFast))
             throw new ArgumentOutOfRangeException(nameof(options.Backend));
         DecodeCommandSpec spec = options.SourceFormat switch
         {

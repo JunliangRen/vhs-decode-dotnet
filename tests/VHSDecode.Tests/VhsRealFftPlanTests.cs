@@ -165,33 +165,37 @@ public sealed class VhsRealFftPlanTests
     }
 
     [Fact]
-    public async Task VdspIsTheNativeVhsPreviewDefault()
+    public void VdspIsTheNativeVhsPreviewDefault()
     {
         Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
-        await AssertPreviewSelection(DspBackend.VdspFast);
+        AssertPreviewSelection(DspBackend.VdspFast);
     }
 
     [Fact]
-    public async Task ArmPlIsTheNativeVhsPreviewDefault()
+    public void ArmPlIsTheNativeVhsPreviewDefault()
     {
         Assert.SkipUnless(ArmPlVhsRealFftPlan.IsAvailable(), "ArmPL is unavailable.");
-        await AssertPreviewSelection(DspBackend.ArmPlFast);
+        AssertPreviewSelection(DspBackend.ArmPlFast);
     }
 
-    private static async Task AssertPreviewSelection(DspBackend automaticBackend)
+    private static void AssertPreviewSelection(DspBackend automaticBackend)
     {
         var parser = new CommandLineParser();
-        CancellationToken cancellation = TestContext.Current.CancellationToken;
-        foreach ((string[] flags, DspBackend expected) in new (string[], DspBackend)[]
+        foreach (DspBackend backend in new[] { DspBackend.Automatic, automaticBackend, DspBackend.Exact })
         {
-            ([], automaticBackend),
-            (["--dsp-backend", "exact"], DspBackend.Exact)
-        })
-        {
+            string[] flags = backend == DspBackend.Automatic
+                ? [] : ["--dsp-backend", DspBackendParser.ToCommandLineValue(backend)];
             ParsedCommand command = parser.Parse(CliSpecs.Vhs, ["--preview-server", .. flags, "capture.s16"]);
-            DspBackend backend = await PreviewBackendSelector.SelectAsync(
-                command, (selected, _) => Task.FromResult(selected), TextWriter.Null, cancellation);
-            Assert.Equal(expected, backend);
+            var cliPreview = new FileDecodeRequest(command);
+            FileDecodeRequest embeddedPreview = FileDecodeRequest.ForPreviewFile(
+                CliSpecs.Vhs, "capture.s16", true, 40_000_000, backend, null);
+
+            foreach (FileDecodeRequest request in new[] { cliPreview, embeddedPreview })
+            {
+                using DecodeSession session = DecodeSessionFactory.Create(
+                    PreviewDecodeCommandFactory.CreateFastTemplate(request));
+                Assert.Equal(backend == DspBackend.Automatic ? automaticBackend : backend, session.ExecutionOptions.DspBackend);
+            }
         }
     }
 

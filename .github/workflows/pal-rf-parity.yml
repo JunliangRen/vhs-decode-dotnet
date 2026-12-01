@@ -174,6 +174,13 @@ jobs:
           python -B tools/verify-preview-pal-rf.py
           src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll fixture/pal-vhs.s16
           accelerated-rf/preview --expected-backend ${{ matrix.rid == 'osx-arm64' && 'vdsp-fast' || 'armpl-fast' }}
+      - name: Play and seek file preview with an explicit accelerated backend
+        if: matrix.rid == 'osx-arm64' || matrix.rid == 'win-arm64'
+        run: >-
+          python -B tools/verify-preview-pal-rf.py
+          src/VHSDecode.Cli/bin/Release/net11.0/${{ matrix.rid }}/decode.dll fixture/pal-vhs.s16
+          accelerated-rf/preview-explicit --expected-backend ${{ matrix.rid == 'osx-arm64' && 'vdsp-fast' || 'armpl-fast' }}
+          --explicit-backend
       - name: Save native acceleration comparison and performance evidence
         if: always() && endsWith(matrix.rid, '-arm64')
         uses: actions/upload-artifact@v7

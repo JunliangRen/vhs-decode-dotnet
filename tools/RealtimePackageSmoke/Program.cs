@@ -1,15 +1,23 @@
 using System.Runtime.InteropServices;
 using VHSDecode.Preview;
 
-if (args is [string architecture, _, _])
+if (args is [string rid, _, _])
 {
-    if (!Enum.TryParse(architecture, ignoreCase: true, out Architecture expected)
-        || !OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != expected
-        || RuntimeInformation.ProcessArchitecture != expected)
-        throw new InvalidOperationException($"Expected native Windows {architecture}, found {RuntimeInformation.OSArchitecture}/{RuntimeInformation.ProcessArchitecture}.");
+    bool native = rid switch
+    {
+        "win-x64" => OperatingSystem.IsWindows() && IsNative(Architecture.X64),
+        "win-arm64" => OperatingSystem.IsWindows() && IsNative(Architecture.Arm64),
+        "linux-x64" => OperatingSystem.IsLinux() && IsNative(Architecture.X64),
+        _ => false
+    };
+    if (!native)
+        throw new InvalidOperationException($"Expected native {rid}, found {RuntimeInformation.RuntimeIdentifier} ({RuntimeInformation.OSArchitecture}/{RuntimeInformation.ProcessArchitecture}).");
 }
 else if (args.Length != 0)
-    throw new ArgumentException("Expected architecture, PAL VHS RF path and report path.");
+    throw new ArgumentException("Expected runtime identifier, PAL VHS RF path and report path.");
+
+static bool IsNative(Architecture expected)
+    => RuntimeInformation.OSArchitecture == expected && RuntimeInformation.ProcessArchitecture == expected;
 
 foreach (int threads in new[] { 4, 8 })
 {

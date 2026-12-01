@@ -19,11 +19,11 @@ cd vhs-decode-dotnet-osx-x64
 The same `--dsp-backend ipp-fast` option selects IPP on Intel macOS, Linux
 x64 and Windows x64. Intel macOS uses IPP 2021.9.1, the Intel release with
 downloadable x64 macOS headers and static libraries. Automatic VHS and
-LaserDisc file decode and CPU VHS file preview use IPP when its bridge loads.
+LaserDisc file decode and TBC file preview use IPP when its bridge loads.
 When the bridge is unavailable, automatic selection uses Exact. An explicit
 IPP request reports the failure. HiFi selects IPP for supported quadrature
-decodes. CVBS IPP is opt-in. The Realtime streaming preview package and
-CUDA-fast target Windows x64.
+decodes. CVBS IPP is opt-in. For Intel macOS preview, use the seekable TBC
+file preview through `--preview-server` or the embedded file API.
 
 ## Build and verify
 

@@ -224,195 +224,35 @@ public sealed class PreviewServerTests
         Assert.Contains("no CPU preview fallback", exception.Message, StringComparison.Ordinal);
     }
 
-    private static void RequireAutomaticCudaProbe()
-        => Assert.SkipWhen(VdspVhsRealFftPlan.IsSupported || ArmPlVhsRealFftPlan.IsSupported,
-            "Native ARM64 preview uses the CPU backend selection path.");
-
-    [Fact(DisplayName = "Default VHS preview preflights CUDA before full initialization")]
-    public async Task DefaultPreviewPreflightsCudaBeforeInitialization()
-    {
-        RequireAutomaticCudaProbe();
-        ParsedCommand command = new CommandLineParser().Parse(
-            CliSpecs.Vhs,
-            ["--preview-server", "--pal", "capture.ldf"]);
-        var attempted = new List<DspBackend>();
-        int preflightCalls = 0;
-        int ippProbeCalls = 0;
-
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, _) =>
-            {
-                attempted.Add(backend);
-                return Task.FromResult(backend);
-            },
-            TextWriter.Null,
-            CancellationToken.None,
-            () =>
-            {
-                preflightCalls++;
-                return new(true, "test CUDA device 8.9");
-            },
-            () =>
-            {
-                ippProbeCalls++;
-                return true;
-            });
-
-        Assert.Equal(DspBackend.CudaFast, selected);
-        Assert.Equal([DspBackend.CudaFast], attempted);
-        Assert.Equal(1, preflightCalls);
-        Assert.Equal(0, ippProbeCalls);
-
-        ParsedCommand compatibilityPinned = new CommandLineParser().Parse(
-            CliSpecs.Vhs,
-            ["--preview-server", "--compat-version", "current", "capture.ldf"]);
-        Assert.False(PreviewBackendSelector.IsAutomaticCudaCandidate(compatibilityPinned));
-    }
-
-    [Fact(DisplayName = "Default VHS preview falls back to IPP after lightweight CUDA rejection")]
-    public async Task DefaultPreviewFallsBackToIppAfterPreflightRejection()
-    {
-        RequireAutomaticCudaProbe();
-        ParsedCommand command = new CommandLineParser().Parse(
-            CliSpecs.Vhs,
-            ["--preview-server", "--ntsc", "capture.ldf"]);
-        var attempted = new List<DspBackend>();
-        using var output = new StringWriter();
-
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, _) =>
-            {
-                attempted.Add(backend);
-                return Task.FromResult(backend);
-            },
-            output,
-            CancellationToken.None,
-            () => new(false, "no compatible CUDA device"),
-            () => true);
-
-        Assert.Equal(DspBackend.IppFast, selected);
-        Assert.Equal([DspBackend.IppFast], attempted);
-        Assert.Contains("preflight unavailable", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("falling back to IPP-fast", output.ToString(), StringComparison.Ordinal);
-    }
-
-    [Fact(DisplayName = "Default VHS preview falls back after CUDA full initialization failure")]
-    public async Task DefaultPreviewFallsBackAfterCudaInitializationFailure()
-    {
-        RequireAutomaticCudaProbe();
-        ParsedCommand command = new CommandLineParser().Parse(
-            CliSpecs.Vhs,
-            ["--preview-server", "--pal", "capture.ldf"]);
-        var attempted = new List<DspBackend>();
-        using var output = new StringWriter();
-
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, _) =>
-            {
-                attempted.Add(backend);
-                return backend == DspBackend.CudaFast
-                    ? Task.FromException<DspBackend>(
-                        new AutomaticCudaPreviewUnavailableException("NVENC unavailable"))
-                    : Task.FromResult(backend);
-            },
-            output,
-            CancellationToken.None,
-            () => new(true, "test CUDA device 8.9"),
-            () => true);
-
-        Assert.Equal(DspBackend.IppFast, selected);
-        Assert.Equal([DspBackend.CudaFast, DspBackend.IppFast], attempted);
-        Assert.Contains("initialization was unavailable", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("NVENC unavailable", output.ToString(), StringComparison.Ordinal);
-    }
-
-    [Fact(DisplayName = "Default VHS preview falls back to Exact when IPP is unavailable")]
-    public async Task DefaultPreviewFallsBackToExactWhenIppIsUnavailable()
-    {
-        RequireAutomaticCudaProbe();
-        ParsedCommand command = new CommandLineParser().Parse(
-            CliSpecs.Vhs,
-            ["--preview-server", "--pal", "capture.ldf"]);
-
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, _) => Task.FromResult(backend),
-            TextWriter.Null,
-            CancellationToken.None,
-            () => new(false, "no CUDA device"),
-            () => false);
-
-        Assert.Equal(DspBackend.Exact, selected);
-    }
-
-    [Fact(DisplayName = "Explicit CUDA preview remains fail-closed without fallback")]
-    public async Task ExplicitCudaPreviewRemainsFailClosed()
-    {
-        ParsedCommand command = new CommandLineParser().Parse(
-            CliSpecs.Vhs,
-            ["--preview-server", "--dsp-backend", "cuda-fast", "capture.ldf"]);
-        int preflightCalls = 0;
-        int ippProbeCalls = 0;
-
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => PreviewBackendSelector.SelectAsync(
-                command,
-                (backend, _) => Task.FromException<DspBackend>(
-                    new InvalidOperationException($"{backend} failed")),
-                TextWriter.Null,
-                CancellationToken.None,
-                () =>
-                {
-                    preflightCalls++;
-                    return new(true, "unused");
-                },
-                () =>
-                {
-                    ippProbeCalls++;
-                    return true;
-                }));
-
-        Assert.Contains("CudaFast failed", exception.Message, StringComparison.Ordinal);
-        Assert.Equal(0, preflightCalls);
-        Assert.Equal(0, ippProbeCalls);
-    }
-
-    [Theory(DisplayName = "Automatic CUDA preview ignores unsupported command surfaces")]
-    [InlineData("ld", "VHS", "40")]
-    [InlineData("vhs", "SVHS", "40")]
-    [InlineData("vhs", "VHS", "20")]
-    public async Task AutomaticCudaPreviewIgnoresUnsupportedSurfaces(
-        string commandName,
-        string tapeFormat,
-        string inputRate)
+    [Theory]
+    [InlineData("vhs")]
+    [InlineData("ld")]
+    public void DefaultPreviewBackendMatchesFileDecode(string commandName)
     {
         DecodeCommandSpec spec = commandName == "vhs" ? CliSpecs.Vhs : CliSpecs.LaserDisc;
-        var arguments = new List<string> { "--preview-server" };
-        if (commandName == "vhs")
-        {
-            arguments.AddRange(["--tape_format", tapeFormat, "--frequency", inputRate]);
-        }
-        arguments.Add("capture.ldf");
-        ParsedCommand command = new CommandLineParser().Parse(spec, arguments);
-        int preflightCalls = 0;
+        var parser = new CommandLineParser();
+        var decode = new FileDecodeRequest(parser.Parse(spec, ["--pal", "capture.s16", "output"]));
+        var preview = new FileDecodeRequest(parser.Parse(spec, ["--preview-server", "--pal", "capture.s16"]));
 
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            command,
-            (backend, _) => Task.FromResult(backend),
-            TextWriter.Null,
-            CancellationToken.None,
-            () =>
-            {
-                preflightCalls++;
-                return new(true, "unused");
-            },
-            () => true);
+        DspBackend expected = decode.ResolveBackend();
+        Assert.Equal(expected, PreviewDecodeCommandFactory.CreateFastTemplate(preview).Backend);
+        Assert.Equal(expected, PreviewDecodeCommandFactory.CreateFastTemplate(
+            FileDecodeRequest.ForPreviewFile(spec, "capture.s16", true, 40_000_000, DspBackend.Automatic, null)).Backend);
+    }
 
-        Assert.Equal(DspBackend.IppFast, selected);
-        Assert.Equal(0, preflightCalls);
+    [Theory]
+    [InlineData("exact", DspBackend.Exact)]
+    [InlineData("ipp-fast", DspBackend.IppFast)]
+    [InlineData("vdsp-fast", DspBackend.VdspFast)]
+    [InlineData("armpl-fast", DspBackend.ArmPlFast)]
+    public void PreviewPreservesExplicitCpuBackend(string option, DspBackend expected)
+    {
+        ParsedCommand command = new CommandLineParser().Parse(
+            CliSpecs.Vhs, ["--preview-server", "--pal", "--dsp-backend", option, "capture.s16"]);
+
+        Assert.Equal(expected, PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(command)).Backend);
+        Assert.Equal(expected, PreviewDecodeCommandFactory.CreateFastTemplate(
+            FileDecodeRequest.ForPreviewFile(CliSpecs.Vhs, "capture.s16", true, 40_000_000, expected, null)).Backend);
     }
 
     [Fact(DisplayName = "Preview template forces 20 MSPS decode for supported VHS RF")]

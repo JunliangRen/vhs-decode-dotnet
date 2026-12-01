@@ -451,20 +451,17 @@ Exact parity や cross-GPU guarantee ではありません。synthetic NTSC nati
 は pass していますが、real NTSC capture quality は未認証です。
 
 binary release は約 1.2 MiB の CUDA-fast bridge を保持しますが、271 MiB の
-`cufft64_12.dll` は埋め込みません。最初の明示的な `cuda-fast`、または対象 default
-preview が軽量 preflight を通過した場合だけ、
+`cufft64_12.dll` は埋め込みません。最初の明示的な `cuda-fast` リクエストで、
 指定 runtime path、bridge directory、CUDA 13 Toolkit、process `PATH`、versioned user
 cache の順に compatible cuFFT 12 を検索します。見つからない場合は CUDA 13 driver と
 device を先に確認し、NVIDIA の pinned 12.0.0.15 Windows redistributable（202.2 MiB）を
 download します。archive と抽出 DLL の両方を固定 SHA-256 で検証し、
 `%LOCALAPPDATA%\vhs-decode-dotnet\cuda\cufft\12.0.0.15` へ atomic に install します。
-cross-process lock により同時の初回実行でも download は 1 回だけです。軽量 preflight
-失敗時は resolver に入らず network access しません。Exact、IPP、および自動 CUDA
-support surface 外の preview input も offline のままです。offline deployment は
+cross-process lock により同時の初回実行でも download は 1 回だけです。offline deployment は
 `VHSDECODE_CUDA_RUNTIME_PATH`、cache root の変更は `VHSDECODE_CUDA_CACHE_PATH`、
 automatic download の無効化は `VHSDECODE_CUDA_AUTO_DOWNLOAD=0` を使用できます。
-明示 CUDA request の download/load failure は報告して fallback せず、default 自動 preview
-は startup failure を報告した後に IPP または Exact へ fallback します。
+明示的な CUDA リクエストでは download/load failure を報告します。preview の既定値は
+file decode と同じ CPU backend 選択ルールに従います。
 
 この backend は独自の numerical contract を持ち、`v0.4.0` または `current` の hash
 compatibility を主張しません。以前の same-session interleaved

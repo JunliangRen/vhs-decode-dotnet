@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/VHSDecode.Preview.Realtime/**'
       - 'src/VHSDecode.Preview.Native/**'
+      - 'src/VHSDecode.Core/VHSDecode.Core.csproj'
+      - 'src/VHSDecode.Preview.Frames/VHSDecode.Preview.Frames.csproj'
+      - 'src/VHSDecode.Preview/VHSDecode.Preview.csproj'
       - '.github/actions/build-realtime/**'
       - 'tools/RealtimePackageSmoke/**'
       - 'tools/build-realtime-preview-native.ps1'
@@ -47,15 +50,23 @@ jobs:
           if-no-files-found: error
 
   native:
-    name: Native engine and unit tests on Windows ${{ matrix.arch }}
+    name: Native engine and unit tests on ${{ matrix.rid }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
+            rid: win-x64
             runner: windows-latest
+            library: vhsdecode_realtime_preview.dll
           - arch: arm64
+            rid: win-arm64
             runner: windows-11-arm
+            library: vhsdecode_realtime_preview.dll
+          - arch: x64
+            rid: linux-x64
+            runner: ubuntu-22.04
+            library: libvhsdecode_realtime_preview.so
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
@@ -76,11 +87,21 @@ jobs:
         with:
           architecture: ${{ matrix.arch }}
           run-tests: 'true'
+      - name: Stage Linux dependencies for the shared test project
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libsndfile1 libsoxr0
+          libraries="/usr/lib/$(gcc -print-multiarch)"
+          stage=artifacts/native/Release/linux-x64
+          cp -L "$libraries/libsndfile.so.1" "$stage/libsndfile.so"
+          cp -L "$libraries/libsoxr.so.0" "$stage/libsoxr.so"
       - name: Run native Realtime field and audio unit tests
         shell: pwsh
         env:
           VHSDECODE_REQUIRE_REALTIME: '1'
-          REALTIME_RID: win-${{ matrix.arch }}
+          REALTIME_RID: ${{ matrix.rid }}
         run: |
           dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r $env:REALTIME_RID `
             --filter-class VHSDecode.Tests.PreviewFrameTests --minimum-expected-tests 35 --timeout 10m `
@@ -88,17 +109,17 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: realtime-unit-tests-win-${{ matrix.arch }}
+          name: realtime-unit-tests-${{ matrix.rid }}
           path: realtime-results/**/*.trx
           if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
-          name: realtime-native-win-${{ matrix.arch }}
-          path: artifacts/native/Release/win-${{ matrix.arch }}/vhsdecode_realtime_preview.dll
+          name: realtime-native-${{ matrix.rid }}
+          path: artifacts/native/Release/${{ matrix.rid }}/${{ matrix.library }}
           if-no-files-found: error
 
   pack:
-    name: Pack one NuGet with both native engines
+    name: Pack one NuGet with all native engines
     needs: native
     runs-on: windows-latest
     outputs:
@@ -116,6 +137,10 @@ jobs:
         with:
           name: realtime-native-win-arm64
           path: artifacts/native/Release/win-arm64
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-native-linux-x64
+          path: artifacts/native/Release/linux-x64
       - name: Pack native and managed assets
         id: pack
         shell: pwsh
@@ -127,11 +152,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $package = [IO.Compression.ZipFile]::OpenRead((Get-Item "feed/VHSDecode.Preview.Realtime.$version.nupkg").FullName)
           try {
-            $native = @($package.Entries.FullName | Where-Object { $_ -like 'runtimes/*/native/*.dll' } | Sort-Object)
-            $expected = @('runtimes/win-arm64/native/vhsdecode_realtime_preview.dll', 'runtimes/win-x64/native/vhsdecode_realtime_preview.dll')
+            $native = @($package.Entries.FullName | Where-Object { $_ -like 'runtimes/*/native/*' } | Sort-Object)
+            $expected = @(
+              'runtimes/linux-x64/native/libvhsdecode_realtime_preview.so'
+              'runtimes/win-arm64/native/vhsdecode_realtime_preview.dll'
+              'runtimes/win-x64/native/vhsdecode_realtime_preview.dll'
+            )
             if (($native -join ',') -ne ($expected -join ',')) { throw "Unexpected native package assets: $native" }
           }
           finally { $package.Dispose() }
+      - name: Verify cross-published project references stage Linux native code
+        shell: pwsh
+        run: |
+          dotnet publish src/VHSDecode.Preview/VHSDecode.Preview.csproj -c Release -p:RuntimeIdentifier=linux-x64 -p:SelfContained=false -o cross-publish
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $library = 'libvhsdecode_realtime_preview.so'
+          $built = (Get-FileHash "artifacts/native/Release/linux-x64/$library").Hash
+          $published = (Get-FileHash "cross-publish/$library").Hash
+          $windowsSidecars = Get-ChildItem cross-publish -File | Where-Object {
+            $_.Name -in @('vhsdecode_realtime_preview.dll', 'sndfile.dll', 'soxr.dll', 'vhsdecode_ipp.dll', 'vhsdecode_cuda_fast.dll')
+          }
+          if ($published -ne $built -or $windowsSidecars) {
+            throw 'Cross-publishing the preview projects selected incorrect Realtime assets.'
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: realtime-nuget
@@ -139,16 +182,18 @@ jobs:
           if-no-files-found: error
 
   consumer:
-    name: NuGet consumer and sustained RF on Windows ${{ matrix.arch }}
+    name: NuGet consumer and sustained RF on ${{ matrix.rid }}
     needs: [pack, fixture]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
+          - rid: win-x64
             runner: windows-latest
-          - arch: arm64
+          - rid: win-arm64
             runner: windows-11-arm
+          - rid: linux-x64
+            runner: ubuntu-22.04
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -168,7 +213,7 @@ jobs:
         shell: pwsh
         env:
           PREVIEW_VERSION: ${{ needs.pack.outputs.version }}
-          REALTIME_ARCHITECTURE: ${{ matrix.arch }}
+          REALTIME_RID: ${{ matrix.rid }}
         run: |
           $hostDir = Join-Path $env:RUNNER_TEMP 'consumer'
           Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
@@ -176,17 +221,19 @@ jobs:
           $feed = (Resolve-Path feed).Path
           $fixture = (Resolve-Path fixture/pal-vhs-40msps.s16).Path
           $report = Join-Path $PWD 'realtime-pal-report.json'
-          $rid = "win-$env:REALTIME_ARCHITECTURE"
+          $rid = $env:REALTIME_RID
           Push-Location $hostDir
           dotnet restore --source $feed --packages ./cache "-p:RuntimeIdentifier=$rid" -p:SelfContained=false "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish -c Release --no-restore -o published "-p:RuntimeIdentifier=$rid" -p:SelfContained=false "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./published/RealtimePackageSmoke.exe $env:REALTIME_ARCHITECTURE $fixture $report
+          $app = if ($IsWindows) { './published/RealtimePackageSmoke.exe' } else { './published/RealtimePackageSmoke' }
+          & $app $rid $fixture $report
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: realtime-sustained-win-${{ matrix.arch }}
+          name: realtime-sustained-${{ matrix.rid }}
           path: realtime-pal-report.json
           if-no-files-found: warn
 

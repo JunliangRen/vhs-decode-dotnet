@@ -1,4 +1,3 @@
-using System.IO;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
@@ -41,25 +40,17 @@ public sealed class IppBackendSelectionTests
         Assert.False(session.ExecutionOptions.ApproxProviderFellBackFromIpp);
     }
 
-    [Fact]
-    public async Task AutomaticCpuPreviewUsesRealInstalledIpp()
+    [Theory]
+    [InlineData(null, DspBackend.IppFast)]
+    [InlineData("exact", DspBackend.Exact)]
+    [InlineData("ipp-fast", DspBackend.IppFast)]
+    public void PreviewBackendWithRealInstalledIpp(string? option, DspBackend expected)
     {
         if (!IppTestRuntime.TryProbe(out _)) return;
-        // write_db excludes automatic CUDA selection and exercises the actual CPU probe.
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            Parse(["--preview-server", "--write_db"]),
-            (backend, _) => Task.FromResult(backend), TextWriter.Null, CancellationToken.None);
-        Assert.Equal(DspBackend.IppFast, selected);
-    }
-
-    [Fact]
-    public async Task ExplicitExactPreviewIsRespectedWithRealIpp()
-    {
-        if (!IppTestRuntime.TryProbe(out _)) return;
-        DspBackend selected = await PreviewBackendSelector.SelectAsync(
-            Parse(["--preview-server", "--dsp-backend", "exact"]),
-            (backend, _) => Task.FromResult(backend), TextWriter.Null, CancellationToken.None);
-        Assert.Equal(DspBackend.Exact, selected);
+        string[] flags = option is null ? [] : ["--dsp-backend", option];
+        var preview = new FileDecodeRequest(Parse(["--preview-server", .. flags]));
+        using DecodeSession session = DecodeSessionFactory.Create(PreviewDecodeCommandFactory.CreateFastTemplate(preview));
+        Assert.Equal(expected, session.ExecutionOptions.DspBackend);
     }
 
     [Theory]

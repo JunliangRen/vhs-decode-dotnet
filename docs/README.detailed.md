@@ -482,8 +482,7 @@ capture quality remains uncertified, although the synthetic NTSC native
 pipeline passes.
 
 Binary releases keep the approximately 1.2 MiB CUDA-fast bridge but no longer
-embed the 271 MiB `cufft64_12.dll`. The first explicit `cuda-fast` request, or
-an eligible automatic preview after the lightweight preflight passes, searches
+embed the 271 MiB `cufft64_12.dll`. The first explicit `cuda-fast` request searches
 the configured runtime path, bridge directory, CUDA 13 Toolkit
 locations, process `PATH`, and the versioned user cache. If no compatible
 cuFFT 12 runtime is found, it first requires a working CUDA 13 driver/device,
@@ -491,13 +490,11 @@ then downloads NVIDIA's pinned 12.0.0.15 Windows redistributable (202.2 MiB),
 validates the archive and extracted DLL against fixed SHA-256 values, and
 atomically installs it under
 `%LOCALAPPDATA%\vhs-decode-dotnet\cuda\cufft\12.0.0.15`. A cross-process lock
-prevents duplicate first-use downloads. A failed lightweight preflight never
-enters this resolver or accesses the network. Exact, IPP, and preview inputs
-outside the automatic CUDA support surface also remain offline. Offline deployments can
+prevents duplicate first-use downloads. Offline deployments can
 set `VHSDECODE_CUDA_RUNTIME_PATH`; `VHSDECODE_CUDA_CACHE_PATH` changes the cache
-root, and `VHSDECODE_CUDA_AUTO_DOWNLOAD=0` disables downloading. A download or
-load failure remains explicit for explicit CUDA requests; automatic default
-preview reports the startup failure and falls back to IPP or Exact.
+root, and `VHSDECODE_CUDA_AUTO_DOWNLOAD=0` disables downloading. An explicit CUDA
+request reports download or load failures. By default the preview uses the same
+CPU backend policy as file decode.
 
 This backend has its own numerical contract; neither `v0.4.0` nor `current`
 hash compatibility is claimed. An earlier same-session

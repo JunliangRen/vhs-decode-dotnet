@@ -609,7 +609,7 @@ public sealed class DecodeRunner
             return command;
         }
 
-        DspBackend backend = DspBackendSupport.SelectAutomaticCpuBackend(command.Spec.Name);
+        DspBackend backend = new FileDecodeRequest(command).ResolveBackend();
         return backend == DspBackend.Exact
             ? command
             : WithDspBackend(command, DspBackendParser.ToCommandLineValue(backend));

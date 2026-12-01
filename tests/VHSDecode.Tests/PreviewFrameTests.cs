@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Tbc;
@@ -11,10 +10,9 @@ public sealed class PreviewFrameTests
 {
     private static void RequireNativeRealtime()
     {
-        bool available = OperatingSystem.IsWindows()
-            && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
-            && File.Exists(Path.Combine(AppContext.BaseDirectory, "vhsdecode_realtime_preview.dll"));
-        const string message = "The native Windows Realtime preview library was not staged.";
+        bool available = RealtimePreviewSession.NativeLibraryFileName is string library
+            && File.Exists(Path.Combine(AppContext.BaseDirectory, library));
+        const string message = "The native Realtime preview library was not staged for this host.";
         if (Environment.GetEnvironmentVariable("VHSDECODE_REQUIRE_REALTIME") == "1")
             Assert.True(available, message);
         else
