@@ -310,6 +310,7 @@ jobs:
           if ($status -ne 1 -or $diagnostic -notmatch 'missing required propert.*kind') {
             throw "Expected the trace recorder to reject the missing operation kind (exit $status). $diagnostic"
           }
+          exit 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
