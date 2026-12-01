@@ -3175,13 +3175,25 @@ static bool rf_reserve_lane_buffer(gui_rf_decoder_t *d,size_t samples) {
  * when GCC vectorizes adjacent delay states under -ffast-math. */
 static inline float rf_beta_filter(rf_biquad_t *f, float x) {
     float y = f->b0*x + f->z1;
-    f->z1 = __builtin_assoc_barrier(f->b1*x + f->z2) - f->a1*y;
+    float z = f->b1*x + f->z2;
+#if __has_builtin(__builtin_assoc_barrier)
+    z = __builtin_assoc_barrier(z);
+#else
+    /* Older GCC and Clang can keep the rounded intermediate in an XMM register. */
+    __asm__("" : "+x"(z));
+#endif
+    f->z1 = z - f->a1*y;
     f->z2 = f->b2*x - f->a2*y;
     return y;
 }
 static inline __m128 rf_beta_filter4(rf_biquad4_t *f, __m128 x) {
     __m128 y = _mm_mul_ps(_mm_loadu_ps(f->b0), x) + _mm_loadu_ps(f->z1);
-    __m128 z = __builtin_assoc_barrier(_mm_loadu_ps(f->b1)*x + _mm_loadu_ps(f->z2));
+    __m128 z = _mm_loadu_ps(f->b1)*x + _mm_loadu_ps(f->z2);
+#if __has_builtin(__builtin_assoc_barrier)
+    z = __builtin_assoc_barrier(z);
+#else
+    __asm__("" : "+x"(z));
+#endif
     _mm_storeu_ps(f->z1, z - _mm_loadu_ps(f->a1)*y);
     _mm_storeu_ps(f->z2, _mm_loadu_ps(f->b2)*x - _mm_loadu_ps(f->a2)*y);
     return y;
