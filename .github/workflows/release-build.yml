@@ -496,7 +496,10 @@ jobs:
         include:
           - image: ubuntu:22.04
             id: ubuntu-22
-            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 binutils libicu70 libssl3 libstdc++6 libgssapi-krb5-2 zlib1g
+            install: >-
+              sed -i -E 's@http://(archive|security)\.ubuntu\.com/ubuntu@https://azure.archive.ubuntu.com/ubuntu@g' /etc/apt/sources.list
+              && apt-get -o Acquire::https::CAInfo=/tmp/runner-ca-certificates.crt -o Acquire::https::Timeout=20 -o Acquire::Retries=3 update --error-on=any
+              && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::https::CAInfo=/tmp/runner-ca-certificates.crt -o Acquire::https::Timeout=20 -o Acquire::Retries=3 install -y python3 binutils libicu70 libssl3 libstdc++6 libgssapi-krb5-2 zlib1g
           - image: debian:12
             id: debian-12
             install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 binutils libicu72 libssl3 libstdc++6 libgssapi-krb5-2 zlib1g
@@ -531,6 +534,7 @@ jobs:
           docker run --rm \
             -v "$PWD:/repo:ro" \
             -v "$PWD/artifacts/distribution-results:/report" \
+            --mount type=bind,src=/etc/ssl/certs/ca-certificates.crt,dst=/tmp/runner-ca-certificates.crt,readonly \
             "$IMAGE" bash -lc "$INSTALL_COMMAND && \
               cd /tmp && \
               tar -xzf /repo/artifacts/distribution-input/vhs-decode-dotnet-linux-x64.tar.gz && \
