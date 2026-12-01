@@ -1122,19 +1122,25 @@ Invoke-Native dotnet @('--info')
 
 $previousIppRequirement = $env:VHSDECODE_REQUIRE_IPP
 $env:VHSDECODE_REQUIRE_IPP = if ($includeIpp) { '1' } else { $null }
-$solutionRuntime = @()
-if (-not $includeIpp) { $solutionRuntime = @('--runtime', $RuntimeIdentifier) }
+$testTarget = $solutionPath
+$testTargetOption = '--solution'
+$testRuntime = @()
+if (-not $includeIpp) {
+    $testTarget = Join-Path $repositoryRoot 'tests/VHSDecode.Tests/VHSDecode.Tests.csproj'
+    $testTargetOption = '--project'
+    $testRuntime = @('--runtime', $RuntimeIdentifier)
+}
 try {
-Invoke-Native dotnet (@('restore', $solutionPath, '--artifacts-path', $dotnetArtifactsRoot) + $solutionRuntime)
+Invoke-Native dotnet (@('restore', $testTarget, '--artifacts-path', $dotnetArtifactsRoot) + $testRuntime)
 Invoke-Native dotnet (@(
-    'build', $solutionPath,
+    'build', $testTarget,
     '--configuration', 'Release',
     '--no-restore',
-    '--artifacts-path', $dotnetArtifactsRoot) + $solutionRuntime)
+    '--artifacts-path', $dotnetArtifactsRoot) + $testRuntime)
 if (-not $SkipTests) {
     [string[]]$testArguments = @(
         'test',
-        '--solution', $solutionPath,
+        $testTargetOption, $testTarget,
         '--configuration', 'Release',
         '--no-build',
         '--no-restore',
@@ -1142,7 +1148,7 @@ if (-not $SkipTests) {
         '--timeout', '15m',
         '--results-directory', (Join-Path $artifactsRoot "test-results\$RuntimeIdentifier"),
         '--results-directory-layout', 'per-module',
-        '--report-trx') + $solutionRuntime
+        '--report-trx') + $testRuntime
     foreach ($method in $windowsFrozenBitOracleMethods) {
         $testArguments += @('--filter-not-method', "*$method*")
     }
@@ -1164,6 +1170,7 @@ finally {
 Invoke-Native dotnet @(
     'restore', $cliProjectPath,
     '--runtime', $RuntimeIdentifier,
+    '-p:SelfContained=true',
     '--artifacts-path', $dotnetArtifactsRoot)
 $publishRoot = Reset-Directory $publishRoot
 Invoke-Native dotnet @(
