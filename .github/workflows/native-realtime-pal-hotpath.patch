@@ -1,0 +1,76 @@
+diff --git a/src/VHSDecode.Preview.Native/gui_rf_preview_internal.h b/src/VHSDecode.Preview.Native/gui_rf_preview_internal.h
+--- a/src/VHSDecode.Preview.Native/gui_rf_preview_internal.h
++++ b/src/VHSDecode.Preview.Native/gui_rf_preview_internal.h
+@@ -249,8 +249,32 @@
+ void rf_reject_field(gui_rf_decoder_t *d, rf_reject_t cause, const char *reason);
+ void rf_cvbs_check_vertical(gui_rf_decoder_t *d, uint64_t now,
+                             gui_rf_frame_callback_t callback, void *context);
+-void rf_pal_check_vertical(gui_rf_decoder_t *d, uint64_t now,
+-                           gui_rf_frame_callback_t callback, void *context);
++void rf_pal_recover_buffered_vertical(gui_rf_decoder_t *d, double expected, double nominal,
++                                       gui_rf_frame_callback_t callback, void *context);
++
++static inline bool rf_pal_has_field_reference(const gui_rf_decoder_t *d) {
++    return !d->cvbs_mode && d->profile==GUI_RF_PROFILE_PAL_VHS
++        && d->have_field && d->status.h_locked && d->status.fields_decoded
++        && fabs((double)d->last_level_field-d->field_start)<d->p.line_us*5.0;
++}
++
++static inline double rf_pal_expected_boundary(const gui_rf_decoder_t *d, double nominal) {
++    return d->field_start+(d->field_parity==0 ? 312.0 : 313.0)*nominal;
++}
++
++/* The 5 MHz sample path checks this gate once every 64 samples. */
++static inline void rf_pal_check_vertical(gui_rf_decoder_t *d, uint64_t now,
++                                         gui_rf_frame_callback_t callback, void *context) {
++    if (!rf_pal_has_field_reference(d) || d->pal_checked_field_start==d->field_start) return;
++    double nominal=d->p.line_us*5.0;
++    double expected=rf_pal_expected_boundary(d,nominal);
++    /* Include the last post-EQ slot and its porch before reading the ring. */
++    if ((double)now<expected+8.75*nominal) return;
++    d->pal_checked_field_start=d->field_start;
++    if ((double)now>expected+9.25*nominal) return;
++    rf_pal_recover_buffered_vertical(d, expected, nominal, callback, context);
++}
++
+ void rf_commit_pulse(gui_rf_decoder_t *d, double start, double end,
+                      gui_rf_frame_callback_t callback, void *context);
+ float rf_level_quantile(float *values, int count, int target);
+diff --git a/src/VHSDecode.Preview.Native/gui_rf_preview_sync.c b/src/VHSDecode.Preview.Native/gui_rf_preview_sync.c
+--- a/src/VHSDecode.Preview.Native/gui_rf_preview_sync.c
++++ b/src/VHSDecode.Preview.Native/gui_rf_preview_sync.c
+@@ -165,16 +165,6 @@
+         d->field_parity=parity;
+         d->status.vsync_count++;
+     }
+-}
+-
+-static bool rf_pal_has_field_reference(const gui_rf_decoder_t *d) {
+-    return !d->cvbs_mode && d->profile==GUI_RF_PROFILE_PAL_VHS
+-        && d->have_field && d->status.h_locked && d->status.fields_decoded
+-        && fabs((double)d->last_level_field-d->field_start)<d->p.line_us*5.0;
+-}
+-
+-static double rf_pal_expected_boundary(const gui_rf_decoder_t *d, double nominal) {
+-    return d->field_start+(d->field_parity==0 ? 312.0 : 313.0)*nominal;
+ }
+ 
+ static bool rf_pal_pending_vertical(const gui_rf_decoder_t *d, double pulse) {
+@@ -234,15 +224,8 @@
+     return best_score>0;
+ }
+ 
+-void rf_pal_check_vertical(gui_rf_decoder_t *d, uint64_t now,
+-                                  gui_rf_frame_callback_t callback, void *context) {
+-    if (!rf_pal_has_field_reference(d) || d->pal_checked_field_start==d->field_start) return;
+-    double nominal=d->p.line_us*5.0;
+-    double expected=rf_pal_expected_boundary(d,nominal);
+-    /* Include the last post-EQ slot and its porch before reading the ring. */
+-    if ((double)now<expected+8.75*nominal) return;
+-    d->pal_checked_field_start=d->field_start;
+-    if ((double)now>expected+9.25*nominal) return;
++void rf_pal_recover_buffered_vertical(gui_rf_decoder_t *d, double expected, double nominal,
++                                       gui_rf_frame_callback_t callback, void *context) {
+     double start;
+     int parity=1-d->field_parity;
+     if (rf_pal_buffered_boundary(d,expected,parity,nominal,&start)

@@ -1,4 +1,4 @@
-name: Intel macOS exact NuGet paired diagnosis
+name: Intel macOS Realtime LTO comparison
 
 on:
   push:
@@ -18,8 +18,8 @@ env:
   DOTNET_NOLOGO: '1'
 
 jobs:
-  intel-package-ab:
-    name: Pair the actual NuGet consumer on one Intel Mac
+  intel-lto:
+    name: Compare ThinLTO and full LTO with one NuGet consumer
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -27,6 +27,14 @@ jobs:
         with:
           ref: ${{ env.PRODUCT_COMMIT }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Inspect the diagnostic branch for an optional PAL hot-path patch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: diagnostic-source
+          sparse-checkout: .github/workflows/native-realtime-pal-hotpath.patch
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
@@ -52,7 +60,7 @@ jobs:
       - name: Record runner provenance
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/intel-exact-package-results"
+          mkdir -p "$RUNNER_TEMP/intel-lto-results"
           {
             test "$(uname -m)" = x86_64
             uname -a
@@ -63,30 +71,76 @@ jobs:
             dotnet --info
             printf 'Product workflow run %s\n' "$PRODUCT_RUN_ID"
             git rev-parse HEAD "$BASELINE_COMMIT"
-          } | tee "$RUNNER_TEMP/intel-exact-package-results/environment.txt"
-      # Reuse the product toolchain and static FFmpeg. This also builds the
-      # fresh-native arm on the same runner as the baseline-native arm.
+          } | tee "$RUNNER_TEMP/intel-lto-results/environment.txt"
+      # Reuse the product toolchain and static FFmpeg. The three measured
+      # libraries are built separately below.
       - uses: ./.github/actions/build-realtime
         with:
           architecture: x64
           run-tests: 'false'
-      - name: Build the baseline with the same Clang and static FFmpeg
+      - name: Build all native variants with one Clang and static FFmpeg
         shell: bash
         run: |
-          baseline="$RUNNER_TEMP/intel-exact-package-baseline"
-          results="$RUNNER_TEMP/intel-exact-package-results"
-          mkdir -p "$baseline"
+          baseline="$RUNNER_TEMP/intel-lto-baseline"
+          candidate="$RUNNER_TEMP/intel-lto-candidate"
+          results="$RUNNER_TEMP/intel-lto-results"
+          variants="$RUNNER_TEMP/intel-lto-native"
+          prefix="$GITHUB_WORKSPACE/build-deps/prefix"
+          relative="artifacts/native/Release/osx-x64/libvhsdecode_realtime_preview.dylib"
+          test "$(clang -dumpmachine | cut -d- -f1)" = x86_64
+          mkdir -p "$baseline" "$candidate" "$variants"
           git archive "$BASELINE_COMMIT" | tar -xf - -C "$baseline"
-          pwsh -NoLogo -NoProfile -File "$baseline/tools/build-realtime-preview-native.ps1" \
-            -Compiler clang -FfmpegPrefix "$GITHUB_WORKSPACE/build-deps/prefix" \
-            2>&1 | tee "$results/baseline-build.log"
-          shasum -a 256 build-deps/prefix/lib/libavcodec.a build-deps/prefix/lib/libavutil.a \
+          git archive HEAD | tar -xf - -C "$candidate"
+          script_relative=tools/build-realtime-preview-native.ps1
+          cp "$candidate/$script_relative" "$variants/candidate-thin.ps1"
+          printf '%s\n' baseline-thin candidate-thin candidate-full > "$results/variants.txt"
+          for mode in baseline-thin candidate-thin candidate-full; do
+            source="$candidate"
+            if [ "$mode" = baseline-thin ]; then source="$baseline"; fi
+            script="$source/$script_relative"
+            if [ "$mode" = candidate-full ]; then
+              # Run both candidate compiles in the same source directory.
+              # Change only the flag shared by compilation and linking.
+              python3 -B - "$script" <<'PY' | tee "$results/lto-flag-change.diff"
+          import difflib
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          old = path.read_bytes()
+          needle = b"@('-flto=thin', '-fPIC', '-fvisibility=hidden', '-pthread', '-mmacosx-version-min=15.0')"
+          if old.count(needle) != 1:
+              raise SystemExit("Expected exactly one Apple Clang LTO flag.")
+          new = old.replace(needle, needle.replace(b'-flto=thin', b'-flto=full'), 1)
+          path.write_bytes(new)
+          print(''.join(difflib.unified_diff(
+              old.decode().splitlines(True), new.decode().splitlines(True),
+              fromfile='candidate-thin', tofile='candidate-full')), end='')
+          PY
+            fi
+            pwsh -NoLogo -NoProfile -File "$script" -Compiler clang -FfmpegPrefix "$prefix" \
+              2>&1 | tee "$results/$mode-build.log"
+            cp "$source/$relative" "$variants/$mode.dylib"
+          done
+          patch="$GITHUB_WORKSPACE/diagnostic-source/.github/workflows/native-realtime-pal-hotpath.patch"
+          if [ -f "$patch" ]; then
+            cp "$variants/candidate-thin.ps1" "$candidate/$script_relative"
+            git -C "$candidate" apply --check "$patch"
+            git -C "$candidate" apply "$patch"
+            cmp "$variants/candidate-thin.ps1" "$candidate/$script_relative"
+            cp "$patch" "$results/pal-hotpath.patch"
+            pwsh -NoLogo -NoProfile -File "$candidate/$script_relative" -Compiler clang -FfmpegPrefix "$prefix" \
+              2>&1 | tee "$results/pal-hot-native-build.log"
+            cp "$candidate/$relative" "$variants/pal-hot-native.dylib"
+            printf '%s\n' pal-hot-native >> "$results/variants.txt"
+          fi
+          shasum -a 256 "$prefix/lib/libavcodec.a" "$prefix/lib/libavutil.a" \
             | tee "$results/ffmpeg-provenance.txt"
       - name: Publish the unmodified NuGet consumer
         shell: pwsh
         run: |
-          $hostDir = Join-Path $env:RUNNER_TEMP 'intel-exact-package-consumer'
-          $results = Join-Path $env:RUNNER_TEMP 'intel-exact-package-results'
+          $hostDir = Join-Path $env:RUNNER_TEMP 'intel-lto-consumer'
+          $results = Join-Path $env:RUNNER_TEMP 'intel-lto-results'
           Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
           Copy-Item global.json $hostDir
           $feed = (Resolve-Path feed).Path
@@ -103,12 +157,12 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Verify the packaged asset and substitute only the diagnostic dylibs
+      - name: Verify the NuGet asset and substitute only the diagnostic dylibs
         shell: bash
         run: |
-          host="$RUNNER_TEMP/intel-exact-package-consumer"
-          baseline="$RUNNER_TEMP/intel-exact-package-baseline"
-          results="$RUNNER_TEMP/intel-exact-package-results"
+          host="$RUNNER_TEMP/intel-lto-consumer"
+          variants="$RUNNER_TEMP/intel-lto-native"
+          results="$RUNNER_TEMP/intel-lto-results"
           library=libvhsdecode_realtime_preview.dylib
           package="$(tr -d '\r\n' < "$results/nuget-path.txt")"
           bundled="runtimes/osx-x64/native/$library"
@@ -117,11 +171,11 @@ jobs:
           test "$actual" = "$EXPECTED_CANDIDATE_SHA256"
           cmp "$results/nuget-native.dylib" "shipped-native/$library"
           cmp "$results/nuget-native.dylib" "$host/published/$library"
-          cp -R "$host/published" "$host/baseline-native"
-          cp -R "$host/published" "$host/fresh-native"
-          cp "$baseline/artifacts/native/Release/osx-x64/$library" "$host/baseline-native/$library"
-          cp "$GITHUB_WORKSPACE/artifacts/native/Release/osx-x64/$library" "$host/fresh-native/$library"
-          python3 -B - "$host" "$library" <<'PY'
+          while IFS= read -r variant; do
+            cp -R "$host/published" "$host/$variant"
+            cp "$variants/$variant.dylib" "$host/$variant/$library"
+          done < "$results/variants.txt"
+          python3 -B - "$host" "$library" "$results/variants.txt" <<'PY'
           from pathlib import Path
           import filecmp
           import sys
@@ -132,46 +186,50 @@ jobs:
               return {path.relative_to(root) for path in root.rglob("*") if path.is_file()}
 
           expected = paths(candidate)
-          for name in ("baseline-native", "fresh-native"):
+          for name in Path(sys.argv[3]).read_text().splitlines():
               variant = host / name
               if expected != paths(variant):
                   raise SystemExit(f"{name}: the apphost directory contains different files.")
               different = {str(path) for path in expected if not filecmp.cmp(candidate / path, variant / path, shallow=False)}
-              if different - {library} or (name == "baseline-native" and not different):
+              if different - {library} or (name == "baseline-thin" and not different):
                   raise SystemExit(f"{name}: expected only the native Realtime library to differ: {different}")
           PY
           {
             shasum -a 256 "$package" fixture/pal-vhs-40msps.s16
             shasum -a 256 "$results/nuget-native.dylib" "shipped-native/$library"
-            for variant in published baseline-native fresh-native; do
+            { printf '%s\n' published; cat "$results/variants.txt"; } | while IFS= read -r variant; do
               test "$(lipo -archs "$host/$variant/$library")" = x86_64
               shasum -a 256 "$host/$variant/"{RealtimePackageSmoke,RealtimePackageSmoke.dll,VHSDecode.Preview.Realtime.dll,"$library"}
               otool -L "$host/$variant/$library"
             done
           } | tee "$results/asset-provenance.txt"
           rm "$results/nuget-native.dylib"
-      - name: Run three interleaved rounds of full package consumers
+      - name: Run interleaved rounds of full package consumers
         shell: bash
         run: |
-          host="$RUNNER_TEMP/intel-exact-package-consumer"
-          results="$RUNNER_TEMP/intel-exact-package-results"
+          host="$RUNNER_TEMP/intel-lto-consumer"
+          results="$RUNNER_TEMP/intel-lto-results"
           fixture="$GITHUB_WORKSPACE/fixture/pal-vhs-40msps.s16"
           ulimit -c 0
-          # A = exact NuGet candidate, B = same app with baseline native code,
-          # F = same app with a fresh candidate dylib, built on this runner.
-          for repeat in 1 2 3; do
-            case "$repeat" in
-              1) set -- candidate baseline-native fresh-native ;;
-              2) set -- fresh-native baseline-native candidate ;;
-              3) set -- baseline-native candidate fresh-native ;;
+          # A = baseline ThinLTO, B = candidate ThinLTO, C = candidate full LTO,
+          # D = optional PAL hot path under the original ThinLTO flags.
+          rounds=3
+          if [ -d "$host/pal-hot-native" ]; then rounds=4; fi
+          for ((repeat=1; repeat<=rounds; ++repeat)); do
+            case "$rounds:$repeat" in
+              3:1) set -- baseline-thin candidate-thin candidate-full ;;
+              3:2) set -- candidate-thin candidate-full baseline-thin ;;
+              3:3) set -- candidate-full baseline-thin candidate-thin ;;
+              4:1) set -- baseline-thin candidate-thin pal-hot-native candidate-full ;;
+              4:2) set -- candidate-thin candidate-full baseline-thin pal-hot-native ;;
+              4:3) set -- candidate-full pal-hot-native candidate-thin baseline-thin ;;
+              4:4) set -- pal-hot-native baseline-thin candidate-full candidate-thin ;;
             esac
             for version in "$@"; do
-              app="$version"
-              if [ "$version" = candidate ]; then app=published; fi
               run="$results/$version-$repeat"
               echo "Starting $version $repeat"
               status=0
-              (cd "$host"; "./$app/RealtimePackageSmoke" osx-x64 "$fixture" "$run.json") > "$run.log" 2>&1 \
+              (cd "$host"; "./$version/RealtimePackageSmoke" osx-x64 "$fixture" "$run.json") > "$run.log" 2>&1 \
                 || status=$?
               printf '%s\n' "$status" > "$run.status"
               cat "$run.log"
@@ -181,7 +239,7 @@ jobs:
       - name: Summarize throughput and distinguish expected gate failures
         shell: bash
         run: |
-          python3 -B - "$RUNNER_TEMP/intel-exact-package-results" <<'PY'
+          python3 -B - "$RUNNER_TEMP/intel-lto-results" <<'PY'
           import json
           import math
           from pathlib import Path
@@ -191,10 +249,12 @@ jobs:
           results = Path(sys.argv[1])
           rates = (20_000_000, 40_000_000)
           metrics = ("RealtimeFactor", "SlowestWindowFactor")
-          versions = ("baseline-native", "candidate", "fresh-native")
+          versions = (results / "variants.txt").read_text().splitlines()
+          repeats = range(1, len(versions) + 1)
+          optional = "pal-hot-native" in versions
           errors, fixtures, outcomes, runs = [], set(), {}, {}
 
-          for repeat in range(1, 4):
+          for repeat in repeats:
               for version in versions:
                   name = f"{version}-{repeat}"
                   try:
@@ -230,24 +290,29 @@ jobs:
           summaries = {}
           if len(fixtures) != 1:
               errors.append("Every measured consumer must report the same RF fixture fingerprint.")
-          if len(runs) == 9:
+          if len(runs) == len(versions) * len(repeats):
               for rate in rates:
                   witness = {(item[rate]["Fields"], item[rate]["WarmupBgraSha256"]) for item in runs.values()}
                   if len(witness) != 1:
                       errors.append(f"Field count or warmup BGRA changed at {rate} S/s.")
                   measurements = {}
                   for metric in metrics:
-                      before = [runs["baseline-native", repeat][rate][metric] for repeat in range(1, 4)]
-                      after = [runs["candidate", repeat][rate][metric] for repeat in range(1, 4)]
-                      fresh = [runs["fresh-native", repeat][rate][metric] for repeat in range(1, 4)]
+                      baseline = [runs["baseline-thin", repeat][rate][metric] for repeat in repeats]
+                      thin = [runs["candidate-thin", repeat][rate][metric] for repeat in repeats]
+                      full = [runs["candidate-full", repeat][rate][metric] for repeat in repeats]
                       measurements[metric] = {
-                          "baseline_native": before,
-                          "candidate": after,
-                          "fresh_native": fresh,
-                          "candidate_vs_baseline_median_paired_percent": 100 * (statistics.median(a / b for a, b in zip(after, before)) - 1),
-                          "fresh_vs_baseline_median_paired_percent": 100 * (statistics.median(f / b for f, b in zip(fresh, before)) - 1),
-                          "candidate_vs_fresh_median_paired_percent": 100 * (statistics.median(a / f for a, f in zip(after, fresh)) - 1),
+                          "baseline_thin": baseline,
+                          "candidate_thin": thin,
+                          "candidate_full": full,
+                          "thin_vs_baseline_median_paired_percent": 100 * (statistics.median(t / b for t, b in zip(thin, baseline)) - 1),
+                          "full_vs_baseline_median_paired_percent": 100 * (statistics.median(f / b for f, b in zip(full, baseline)) - 1),
+                          "full_vs_thin_median_paired_percent": 100 * (statistics.median(f / t for f, t in zip(full, thin)) - 1),
                       }
+                      if optional:
+                          hot = [runs["pal-hot-native", repeat][rate][metric] for repeat in repeats]
+                          measurements[metric]["pal_hot_native"] = hot
+                          measurements[metric]["pal_hot_vs_thin_median_paired_percent"] = 100 * (
+                              statistics.median(h / t for h, t in zip(hot, thin)) - 1)
                   summaries[str(rate)] = {"output_witnesses": sorted(witness), "throughput": measurements}
 
           summary = {"fixture_sha256": sorted(fixtures), "runs": outcomes, "rates": summaries, "errors": errors}
@@ -259,6 +324,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: intel-macos-exact-nuget-ab
-          path: ${{ runner.temp }}/intel-exact-package-results/
+          name: intel-macos-realtime-lto
+          path: ${{ runner.temp }}/intel-lto-results/
           if-no-files-found: error
