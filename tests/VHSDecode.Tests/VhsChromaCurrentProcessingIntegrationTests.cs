@@ -82,6 +82,103 @@ public sealed class VhsChromaCurrentProcessingIntegrationTests
         Assert.False(legacy.UseCurrentChromaProcessing);
     }
 
+    [Theory(DisplayName = "Cached chroma phase and output buffer match single-shot decode")]
+    [InlineData("NTSC", false)]
+    [InlineData("NTSC", true)]
+    [InlineData("PAL", false)]
+    [InlineData("PAL", true)]
+    public void CachedChromaPhaseAndOutputBufferMatchSingleShotDecode(string system, bool useCurrentProcessing)
+    {
+        const int LineOffset = 1;
+        const double PreviousCarrierHz = 249_500.0;
+        const double PreviousPhaseRadians = 0.125;
+        var options = CreateOptions(ctiMix: useCurrentProcessing ? 0.75 : 0.0) with
+        {
+            ColorSystem = system,
+            UseCurrentChromaProcessing = useCurrentProcessing,
+            ChromaAfcTrackCarrier = true,
+            ChromaAfcLineFrequencyHz = 15_625.0,
+            ChromaAfcFineTuneStepHz = 100.0
+        };
+        double[] chroma = BuildInput(options.OutputLineLength * options.OutputLineCount);
+        double phaseStep = Math.Tau * options.ColorUnderCarrierHz / options.OutputSampleRateHz;
+        for (int index = 0; index < chroma.Length; index++)
+        {
+            chroma[index] += 2_000.0 * Math.Cos((phaseStep * index) + PreviousPhaseRadians);
+        }
+
+        double[] original = chroma.ToArray();
+        double[] lineLocations = Enumerable.Range(0, LineOffset + options.OutputLineCount + 1)
+            .Select(line => line * (double)options.OutputLineLength)
+            .ToArray();
+        int finalFilterInvocations = 0;
+
+        VhsChromaFieldResult expected = VhsChromaDecoder.DecodeField(
+            chroma, options, lineLocations, options.OutputLineLength,
+            isFirstField: false, fieldNumber: 3, lineOffset: LineOffset,
+            finalFilter: FinalFilter, previousChromaAfcCarrierHz: PreviousCarrierHz,
+            previousChromaAfcPhaseRadians: PreviousPhaseRadians);
+
+        var cache = new VhsChromaCarrierTableCache();
+        VhsChromaPhaseAnalysis analysis = VhsChromaDecoder.AnalyzeFieldPhaseWithWorkspace(
+            chroma, options, lineLocations, options.OutputLineLength, lineOffset: LineOffset,
+            previousChromaAfcCarrierHz: PreviousCarrierHz,
+            previousChromaAfcPhaseRadians: PreviousPhaseRadians, carrierTableCache: cache);
+        var destination = new ushort[chroma.Length];
+        VhsChromaFieldResult actual = VhsChromaDecoder.DecodeFieldWithPhase(
+            chroma, options, analysis, isFirstField: false, fieldNumber: 3, finalFilter: FinalFilter,
+            lineOffset: LineOffset, previousChromaAfcCarrierHz: PreviousCarrierHz,
+            previousChromaAfcPhaseRadians: PreviousPhaseRadians, outputDestination: destination);
+
+        Assert.Equal(2, finalFilterInvocations);
+        Assert.NotNull(expected.CarrierEstimate);
+        Assert.Equal(expected.CarrierEstimate, actual.CarrierEstimate);
+        Assert.Equal(expected.Phase.PhaseSequence, actual.Phase.PhaseSequence);
+        Assert.Equal(expected.BurstDetectedLine, actual.BurstDetectedLine);
+        Assert.Equal(expected.NextChromaRotationIndex, actual.NextChromaRotationIndex);
+        Assert.Equal(expected.FieldPhaseId, actual.FieldPhaseId);
+        Assert.Same(destination, actual.Samples);
+        Assert.Equal(expected.Samples, actual.Samples);
+        Assert.Equal(original, chroma);
+
+        double[] FinalFilter(double[] samples)
+        {
+            finalFilterInvocations++;
+            for (int index = 0; index < samples.Length; index++)
+            {
+                samples[index] *= 0.5;
+            }
+
+            return samples;
+        }
+    }
+
+    [Fact(DisplayName = "A prepared chroma field stays consumed after the final filter fails")]
+    public void PreparedChromaFieldStaysConsumedAfterFinalFilterFails()
+    {
+        VhsChromaFieldOptions options = CreateOptions(ctiMix: 0.0);
+        double[] chroma = BuildInput(options.OutputLineLength * options.OutputLineCount);
+        double[] lineLocations = Enumerable.Range(0, options.OutputLineCount + 1)
+            .Select(line => line * (double)options.OutputLineLength)
+            .ToArray();
+        VhsChromaPhaseAnalysis analysis = VhsChromaDecoder.AnalyzeFieldPhaseWithWorkspace(
+            chroma, options, lineLocations, options.OutputLineLength);
+        var expected = new InvalidOperationException("final chroma filter failed");
+        int finalFilterInvocations = 0;
+        VhsChromaDecoder.PreparedOwnedField prepared = VhsChromaDecoder.PrepareOwnedFieldWithPhase(
+            chroma, options, analysis, isFirstField: true, finalFilter: _ =>
+            {
+                finalFilterInvocations++;
+                throw expected;
+            });
+
+        Assert.Equal(0, finalFilterInvocations);
+        Assert.Same(expected, Assert.Throws<InvalidOperationException>(() => prepared.Complete()));
+        var completionError = Assert.Throws<InvalidOperationException>(() => prepared.Complete());
+        Assert.Equal("Prepared chroma field has already been completed.", completionError.Message);
+        Assert.Equal(1, finalFilterInvocations);
+    }
+
     [Theory(DisplayName = "Owned NTSC chroma storage matches copying decode bit-exactly")]
     [InlineData(false)]
     [InlineData(true)]
