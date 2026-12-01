@@ -29,6 +29,7 @@ RELEASE = ARTIFACTS / "release"
 PACKAGE_NAME = f"vhs-decode-dotnet-{RID}"
 ALIASES = ("decode", "vhs-decode", "ld-decode", "cvbs-decode", "hifi-decode")
 NATIVE_LIBRARIES = ("libsndfile.dylib", "libsoxr.dylib", "libvhsdecode_ipp.dylib")
+RUNTIME_PACKS = (f"Microsoft.NETCore.App.Runtime.{RID}", f"Microsoft.AspNetCore.App.Runtime.{RID}")
 
 
 def run(*arguments, env=None):
@@ -48,9 +49,16 @@ def require_intel_macos():
         raise ValueError("Use the x64 .NET SDK on the Intel macOS runner.")
 
 
-def check_hash(path, expected):
+def sha256(path):
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_hash(path, expected):
+    actual = sha256(path)
     if actual != expected:
         raise ValueError(f"{path.name}: SHA-256 {actual} differs from {expected}")
 
@@ -250,6 +258,26 @@ def build_native():
             source.replace(destination)
 
 
+def copy_runtime_notices(assets_path, licenses):
+    assets = json.loads(assets_path.read_text(encoding="utf-8-sig"))
+    resolved = {item["name"]: item["version"] for framework in assets["project"]["frameworks"].values()
+                for item in framework.get("downloadDependencies", [])}
+    for name in RUNTIME_PACKS:
+        version = re.fullmatch(r"\[([^,]+),\s*\1\]", resolved.get(name, ""))
+        if not version:
+            raise ValueError(f"Missing resolved runtime pack {name}")
+        identity = Path(name.lower()) / version.group(1)
+        pack = next((Path(folder) / identity for folder in assets["packageFolders"]
+                     if (Path(folder) / identity).is_dir()), None)
+        if pack is None:
+            raise ValueError(f"Missing restored runtime pack {identity}")
+        destination = licenses / "dotnet" / name
+        destination.mkdir(parents=True)
+        files = {path.name.lower(): path for path in pack.iterdir() if path.is_file()}
+        for filename in ("license.txt", "third-party-notices.txt"):
+            shutil.copy2(files[filename], destination / files[filename].name)
+
+
 def package():
     RELEASE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ARTIFACTS, prefix="macos-x64-package-") as temporary:
@@ -261,13 +289,23 @@ def package():
                 raise ValueError(f"Missing packaged file {filename}")
         for name in ALIASES:
             (root / name).chmod(0o755)
-        audit_binaries(root, [*ALIASES, *(path.name for path in root.glob("*.dylib"))])
+        native_files = [*ALIASES, *(path.name for path in root.glob("*.dylib"))]
+        if (root / "createdump").is_file():
+            native_files.append("createdump")
+        audit_binaries(root, native_files)
         for filename in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
             shutil.copy2(ROOT / filename, root / filename)
         shutil.copy2(ROOT / "docs/MACOS_X64.md", root / "README-OSX-X64.md")
         licenses = root / "licenses"
         licenses.mkdir(exist_ok=True)
         shutil.copytree(STAGE / "licenses", licenses, dirs_exist_ok=True)
+        copy_runtime_notices(ROOT / "src/VHSDecode.Cli/obj/project.assets.json", licenses)
+        managed = licenses / "managed-nuget"
+        managed.mkdir()
+        sources = json.loads(MANIFEST.read_text(encoding="utf-8"))["managedNotices"]
+        for source in sources:
+            archive = download(source)
+            shutil.copy2(archive, managed / archive.name)
         for name in ("libsndfile", "libsoxr", "licenses"):
             shutil.copytree(ROOT / "third_party" / name, licenses / name,
                             ignore=shutil.ignore_patterns("*.zip"))
@@ -276,8 +314,7 @@ def package():
             tar.add(root, arcname=PACKAGE_NAME)
         target = RELEASE / archive.name
         archive.replace(target)
-        with target.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = sha256(target)
         target.with_name(target.name + ".sha256").write_text(
             f"{digest}  {target.name}\n", encoding="utf-8", newline="\r\n")
         print(target)
@@ -297,5 +334,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Intel macOS build failed: {error}")

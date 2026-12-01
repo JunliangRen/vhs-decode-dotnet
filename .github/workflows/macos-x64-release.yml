@@ -106,7 +106,8 @@ jobs:
             --filter-class VHSDecode.Tests.VhsRealFftPlanTests \
             --filter-class VHSDecode.Tests.HiFiRunnerTests \
             --filter-class VHSDecode.Tests.CvbsReceiverTests \
-            --minimum-expected-tests 60 --timeout 12m \
+            --filter-class VHSDecode.Tests.LibsndfilePcm16SampleLoaderTests \
+            --minimum-expected-tests 120 --timeout 12m \
             --report-trx --results-directory "$PWD/results/decode"
       - name: Publish, extract, and verify the Intel macOS package
         run: |

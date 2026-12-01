@@ -1,5 +1,6 @@
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -50,6 +51,25 @@ class MachOAuditTests(unittest.TestCase):
 
 
 class IntelPackageTests(unittest.TestCase):
+    def test_copies_the_notices_from_each_resolved_dotnet_pack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / "project.assets.json"
+            dependencies = []
+            for name in build.RUNTIME_PACKS:
+                pack = root / name.lower() / "11.0.1"
+                pack.mkdir(parents=True)
+                (pack / "LICENSE.txt").write_text(name, encoding="utf-8")
+                (pack / "THIRD-PARTY-NOTICES.TXT").write_text(name, encoding="utf-8")
+                dependencies.append({"name": name, "version": "[11.0.1, 11.0.1]"})
+            assets.write_text(json.dumps({"packageFolders": {str(root): {}}, "project": {"frameworks": {
+                "net11.0": {"downloadDependencies": dependencies},
+            }}}), encoding="utf-8")
+            build.copy_runtime_notices(assets, root / "licenses")
+            for name in build.RUNTIME_PACKS:
+                notices = root / "licenses/dotnet" / name / "THIRD-PARTY-NOTICES.TXT"
+                self.assertEqual(notices.read_text(encoding="utf-8"), name)
+
     def test_hash_mismatch_fails_before_extraction(self):
         with tempfile.TemporaryDirectory() as directory:
             package = Path(directory) / "intel.whl"
