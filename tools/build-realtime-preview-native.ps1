@@ -42,7 +42,9 @@ elseif ($target -match '^(arm64|aarch64|x86_64)-apple-darwin') {
     $rid = if ($Matches[1] -eq 'x86_64') { 'osx-x64' } else { 'osx-arm64' }
     $libraryName = 'libvhsdecode_realtime_preview.dylib'
     $testName = 'preview_fp_state_test'
-    $compilerOptions = @('-flto=thin', '-fPIC', '-fvisibility=hidden', '-pthread', '-mmacosx-version-min=15.0')
+    # Intel Realtime benefits from full LTO across the RF decoder modules.
+    $lto = if ($rid -eq 'osx-x64') { '-flto=full' } else { '-flto=thin' }
+    $compilerOptions = @($lto, '-fPIC', '-fvisibility=hidden', '-pthread', '-mmacosx-version-min=15.0')
     $sharedLibraryOption = '-dynamiclib'
     $sharedLinkOptions = @("-Wl,-install_name,@rpath/$libraryName", '-Wl,-exported_symbol,_realtime_*')
     $ffmpegLinkOptions = @()
