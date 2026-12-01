@@ -119,6 +119,55 @@ public sealed class VhsRealFftPlanTests
     }
 
     [Fact]
+    public void DemodulatorCanRetryAfterAnInjectedFftPlanCreationFailure()
+    {
+        const int length = 128;
+        double[] input = Enumerable.Range(0, length)
+            .Select(index => Math.Sin(Math.Tau * index * 0.09))
+            .ToArray();
+        Complex[] filter = RfDemodulator.IdentityFilter(length);
+        using var reference = new RfDemodulator(SampleRateHz);
+        RfDemodulatedBlock expected = Decode(reference);
+        RecordingPlan? plan = null;
+        var thrown = new InvalidOperationException("Test FFT plan creation failed.");
+        int attempts = 0;
+        using var demodulator = new RfDemodulator(
+            SampleRateHz,
+            DspBackend.Exact,
+            parallelizeVhsInverseStaging: false,
+            vhsRealFftPlanFactory: size =>
+            {
+                Assert.Equal(length, size);
+                if (++attempts == 1)
+                {
+                    throw thrown;
+                }
+
+                return plan = new RecordingPlan(VhsRealFftPlans.CreateManaged(size));
+            });
+
+        Assert.Same(thrown, Assert.Throws<InvalidOperationException>(() => Decode(demodulator)));
+        RfDemodulatedBlock retried = Decode(demodulator);
+        Assert.Equal(expected.Video, retried.Video);
+        Assert.Equal(expected.VideoLowPass, retried.VideoLowPass);
+        Assert.Equal(expected.DemodRaw, retried.DemodRaw);
+        Assert.Equal(expected.Video, Decode(demodulator).Video);
+        Assert.Equal(2, attempts);
+        Assert.NotNull(plan);
+        Assert.True(plan.BorrowedForwards > 0);
+        Assert.True(plan.Inverses > 0);
+
+        demodulator.Dispose();
+        demodulator.Dispose();
+        Assert.Equal(1, plan.Disposals);
+        Assert.Throws<ObjectDisposedException>(() => Decode(demodulator));
+
+        RfDemodulatedBlock Decode(RfDemodulator rf) => rf.Demodulate(
+            input, filter, filter, [], filter, filter,
+            fmDemodulatorMode: RfFmDemodulatorMode.VhsRustApproximation);
+    }
+
+    [Fact]
     public void WorkspaceLeasesReusePlansAndKeepInFlightPlansAliveDuringShutdown()
     {
         var plans = new List<RecordingPlan>();
