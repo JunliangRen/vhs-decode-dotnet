@@ -3,7 +3,7 @@ param(
     [string]$FfmpegPrefix = $env:VHSDECODE_PREVIEW_FFMPEG_PREFIX,
     [switch]$RunTests)
 $ErrorActionPreference = 'Stop'
-$compilerPath = (Get-Command $Compiler -CommandType Application -ErrorAction Stop).Source
+$compilerPath = (Get-Command $Compiler -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 $env:Path = (Split-Path -Parent $compilerPath) + [IO.Path]::PathSeparator + $env:Path
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'src/VHSDecode.Preview.Native'

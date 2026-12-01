@@ -117,8 +117,7 @@ void preview_wait_lane(void *context) {
 }
 
 void preview_poll_lane(preview_lane *lane) {
-    if (!lane->busy) return;
-    pthread_mutex_lock(&lane->mutex);
+    if (!lane->busy || pthread_mutex_trylock(&lane->mutex) != 0) return;
     if (lane->done) {
         lane->done = false;
         lane->busy = false;
