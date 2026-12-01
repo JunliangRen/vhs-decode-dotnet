@@ -96,8 +96,9 @@ public sealed class RealtimePreviewSession : IDisposable
             throw new ArgumentException("Audiovisual preview requires both a field sink and an audio sink.");
         if (options.AudioTrack == PreviewAudioTrack.None && (fieldSink is null || audioSink is not null))
             throw new ArgumentException("Video preview requires only a field sink.");
-        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new PlatformNotSupportedException("The Realtime preview native library currently targets Windows x64.");
+        if (!OperatingSystem.IsWindows()
+            || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            throw new PlatformNotSupportedException("Realtime preview requires a Windows x64 or ARM64 process.");
 
         _state = new CallbackState(options, fieldSink, audioSink);
         _decoder = Open(options);

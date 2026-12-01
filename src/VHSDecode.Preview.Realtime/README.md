@@ -1,6 +1,6 @@
 # VHSDecode.Preview.Realtime
 
-Windows x64 streaming RF preview for .NET 11. Reference this package and publish your host for `win-x64`. Install the .NET 11 runtime on the host when using framework-dependent publishing. The package includes the native decoder, with FFmpeg DCA and liba52 statically linked. No FFmpeg executable is needed.
+Windows x64 and ARM64 streaming RF preview for .NET 11. Reference the same NuGet package and publish your host for `win-x64` or `win-arm64`. Install the corresponding .NET 11 runtime when using framework-dependent publishing. Each native decoder statically links FFmpeg DCA and liba52.
 
 ```csharp
 using VHSDecode.Preview;
@@ -43,7 +43,7 @@ Both standards accept 8, 8.192, 10, 20 and 40 MSPS and output 48 kHz stereo.
 Enumerate `RealtimePreviewCapabilities.SupportedCombinations` to populate a
 source selector, or call `RealtimePreviewCapabilities.IsSupported(options)`
 for a single configuration. These describe format support in the packaged
-win-x64 decoder; querying them does not open a decoder or probe the host.
+Windows decoder; querying them does not open a decoder or probe the host.
 
 For 625/50 native SECAM VHS or MESECAM VHS, select `SecamVhs` or `MesecamVhs`
 with `PreviewVideoStandard.Secam` at 20 or 40 MSPS. The explicit tape sources

@@ -97,7 +97,7 @@ IPP 2021.9.1 build, and macOS 15 and 26 validation workflow.
 
 ### Embedded RF file preview
 
-For live win-x64 input, reference the `VHSDecode.Preview.Realtime` NuGet package
+For live Windows x64 or ARM64 input, reference the `VHSDecode.Preview.Realtime` NuGet package
 from a .NET 11 host. See the [streaming API example](src/VHSDecode.Preview.Realtime/README.md).
 The Realtime preview NuGet workflow packs and tests an isolated published consumer.
 Publishing a GitHub release uploads the tested prerelease package to the repository
@@ -183,13 +183,14 @@ The same EFM/CIRC stage feeds the DTS core decoder. Audio callbacks deliver
 44.1 kHz interleaved stereo with RF timestamps. Incomplete packets are
 discarded across signal loss or reset. Enable DTS by passing `-FfmpegPrefix`
 (or setting `VHSDECODE_PREVIEW_FFMPEG_PREFIX`) to the build script. Use an
-x64 MinGW FFmpeg installation with static libavcodec and libavutil archives,
+matching Windows architecture's MinGW FFmpeg installation with static libavcodec and libavutil archives,
 public headers and the DCA decoder enabled.
 
 Build the native library before building an application that references the
-preview project. Run `./tools/build-realtime-preview-native.ps1` with x64
-MinGW-w64 GCC on PATH or pass its path using `-Compiler`. The project copies
-the staged DLL to the referencing app's output and publish directories.
+preview project. Pass the path to MinGW-w64 GCC for x64 or CLANGARM64 Clang for
+ARM64 to `./tools/build-realtime-preview-native.ps1 -Compiler`. The project
+copies the matching staged DLL to the referencing app's output and publish
+directories.
 
 Callers own the choice of weaving, deinterlacing, or displaying each field.
 The field and frame APIs are available from the same Frames project reference.

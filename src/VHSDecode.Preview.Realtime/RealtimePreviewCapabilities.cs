@@ -1,6 +1,6 @@
 namespace VHSDecode.Preview;
 
-/// <summary>A supported input and output combination in the packaged win-x64 decoder.</summary>
+/// <summary>A supported input and output combination in the packaged Windows decoder.</summary>
 public readonly record struct RealtimePreviewCombination(PreviewSourceFormat SourceFormat,
     PreviewVideoStandard Standard, int InputSampleRateHz, BetamaxVideoProfile BetamaxProfile,
     PreviewAudioTrack AudioTrack)

@@ -8,6 +8,11 @@ on:
       - '.github/actions/build-realtime/**'
       - 'tools/RealtimePackageSmoke/**'
       - 'tools/build-realtime-preview-native.ps1'
+      - 'tools/generate-realtime-pal-rf.py'
+      - 'tools/verify-linux-release.py'
+      - 'tools/linux-ipp-packages.json'
+      - 'tools/sqlite_compatibility.py'
+      - 'tests/VHSDecode.Tests/PreviewFrameTests.cs'
       - '.github/workflows/realtime-package.yml'
       - 'global.json'
       - 'Directory.Build.props'
@@ -23,8 +28,78 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
 jobs:
+  fixture:
+    name: Generate shared PAL VHS RF
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -B tools/generate-realtime-pal-rf.py fixture/pal-vhs-40msps.s16
+      - uses: actions/upload-artifact@v7
+        with:
+          name: realtime-pal-vhs-input
+          path: fixture/pal-vhs-40msps.s16
+          if-no-files-found: error
+
+  native:
+    name: Native engine and unit tests on Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Verify the native .NET host
+        shell: pwsh
+        env:
+          EXPECTED_ARCHITECTURE: ${{ matrix.arch }}
+        run: |
+          $info = dotnet --info | Out-String
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch "(?m)^\s*Architecture:\s+$env:EXPECTED_ARCHITECTURE\s*$") {
+            throw "Expected a native $env:EXPECTED_ARCHITECTURE .NET host.`n$info"
+          }
+      - uses: ./.github/actions/build-realtime
+        with:
+          architecture: ${{ matrix.arch }}
+          run-tests: 'true'
+      - name: Run native Realtime field and audio unit tests
+        shell: pwsh
+        env:
+          VHSDECODE_REQUIRE_REALTIME: '1'
+          REALTIME_RID: win-${{ matrix.arch }}
+        run: |
+          dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r $env:REALTIME_RID `
+            --filter-class VHSDecode.Tests.PreviewFrameTests --minimum-expected-tests 35 --timeout 10m `
+            --report-trx --results-directory "$PWD/realtime-results"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: realtime-unit-tests-win-${{ matrix.arch }}
+          path: realtime-results/**/*.trx
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: realtime-native-win-${{ matrix.arch }}
+          path: artifacts/native/Release/win-${{ matrix.arch }}/vhsdecode_realtime_preview.dll
+          if-no-files-found: error
+
   pack:
+    name: Pack one NuGet with both native engines
+    needs: native
     runs-on: windows-latest
     outputs:
       version: ${{ steps.pack.outputs.version }}
@@ -33,7 +108,14 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - uses: ./.github/actions/build-realtime
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-native-win-x64
+          path: artifacts/native/Release/win-x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-native-win-arm64
+          path: artifacts/native/Release/win-arm64
       - name: Pack native and managed assets
         id: pack
         shell: pwsh
@@ -41,30 +123,76 @@ jobs:
           $base = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
           $version = "$base-preview.ci.$env:GITHUB_RUN_NUMBER"
           "version=$version" >> $env:GITHUB_OUTPUT
-          "PREVIEW_VERSION=$version" >> $env:GITHUB_ENV
           dotnet pack src/VHSDecode.Preview.Realtime -c Release -o feed "-p:PackageVersion=$version"
-      - name: Publish and run an isolated package consumer
-        shell: pwsh
-        run: |
-          $hostDir = Join-Path $env:RUNNER_TEMP 'consumer'
-          Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
-          Copy-Item global.json $hostDir
-          $feed = (Resolve-Path feed).Path
-          Push-Location $hostDir
-          dotnet restore --source $feed --packages ./cache "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet publish -c Release --no-restore -o published "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./published/RealtimePackageSmoke.exe
-      - uses: actions/upload-artifact@v4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = [IO.Compression.ZipFile]::OpenRead((Get-Item "feed/VHSDecode.Preview.Realtime.$version.nupkg").FullName)
+          try {
+            $native = @($package.Entries.FullName | Where-Object { $_ -like 'runtimes/*/native/*.dll' } | Sort-Object)
+            $expected = @('runtimes/win-arm64/native/vhsdecode_realtime_preview.dll', 'runtimes/win-x64/native/vhsdecode_realtime_preview.dll')
+            if (($native -join ',') -ne ($expected -join ',')) { throw "Unexpected native package assets: $native" }
+          }
+          finally { $package.Dispose() }
+      - uses: actions/upload-artifact@v7
         with:
           name: realtime-nuget
           path: feed/*.nupkg
           if-no-files-found: error
 
+  consumer:
+    name: NuGet consumer and sustained RF on Windows ${{ matrix.arch }}
+    needs: [pack, fixture]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-nuget
+          path: feed
+      - uses: actions/download-artifact@v8
+        with:
+          name: realtime-pal-vhs-input
+          path: fixture
+      - name: Publish and run an isolated package consumer
+        shell: pwsh
+        env:
+          PREVIEW_VERSION: ${{ needs.pack.outputs.version }}
+          REALTIME_ARCHITECTURE: ${{ matrix.arch }}
+        run: |
+          $hostDir = Join-Path $env:RUNNER_TEMP 'consumer'
+          Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
+          Copy-Item global.json $hostDir
+          $feed = (Resolve-Path feed).Path
+          $fixture = (Resolve-Path fixture/pal-vhs-40msps.s16).Path
+          $report = Join-Path $PWD 'realtime-pal-report.json'
+          $rid = "win-$env:REALTIME_ARCHITECTURE"
+          Push-Location $hostDir
+          dotnet restore --source $feed --packages ./cache "-p:RuntimeIdentifier=$rid" -p:SelfContained=false "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish -c Release --no-restore -o published "-p:RuntimeIdentifier=$rid" -p:SelfContained=false "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./published/RealtimePackageSmoke.exe $env:REALTIME_ARCHITECTURE $fixture $report
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: realtime-sustained-win-${{ matrix.arch }}
+          path: realtime-pal-report.json
+          if-no-files-found: warn
+
   publish:
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_preview)
-    needs: pack
+    needs: [pack, consumer]
     runs-on: windows-latest
     permissions:
       contents: read
