@@ -158,8 +158,8 @@ public sealed class LaserDiscAudioPhase2SchedulingTests
         var filters = new DecodeFilterSet([], [], [], [], [], [], null, [], [], [], [], [], [], null);
         using var pipeline = new RfBlockDecodePipeline(new NeverReadLoader(), filters, 40_000_000);
         var input = new LaserDiscAnalogAudioBlock([1.0], [2.0], 32, true);
-        Assert.Same(input, pipeline.ApplyLaserDiscAnalogAudioPhase2(input));
-        foreach (int budget in new[] { 0, 1, 2, 4, 20 }) Assert.Same(input, pipeline.ApplyLaserDiscAnalogAudioPhase2(input, budget));
+        Assert.Same(input, pipeline.LaserDiscStage.ApplyAnalogAudioPhase2(input));
+        foreach (int budget in new[] { 0, 1, 2, 4, 20 }) Assert.Same(input, pipeline.LaserDiscStage.ApplyAnalogAudioPhase2(input, budget));
     }
 
     private static LaserDiscAnalogAudioFilterSet Filters(int length = 32768, double leftCenter = 2_300_000.123456, double rightCenter = 2_800_000.654321)

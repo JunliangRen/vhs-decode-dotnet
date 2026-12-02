@@ -20,9 +20,9 @@ public sealed class LaserDiscComplexFilterCompatibilityTests
     public void StageOneKeepsFilterLengthBehavior(int filterLength)
     {
         using RfBlockDecodePipeline pipeline = CreatePipeline();
-        DecodeChannel decode = typeof(RfBlockDecodePipeline)
+        DecodeChannel decode = typeof(LaserDiscRfBlockStage)
             .GetMethod("DecodeAnalogAudioChannel", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .CreateDelegate<DecodeChannel>(pipeline);
+            .CreateDelegate<DecodeChannel>(pipeline.LaserDiscStage);
         Complex[] spectrum = BuildSpectrum();
         Complex[] stage1 = Enumerable.Range(0, filterLength)
             .Select(index => new Complex(0.9 + (index * 0.001), -0.2)).ToArray();
@@ -48,9 +48,9 @@ public sealed class LaserDiscComplexFilterCompatibilityTests
     public void EfmRetainsScalarMultiplyBitsAndLengthValidation()
     {
         using RfBlockDecodePipeline pipeline = CreatePipeline();
-        FilterSignal filter = typeof(RfBlockDecodePipeline)
+        FilterSignal filter = typeof(LaserDiscRfBlockStage)
             .GetMethod("FilterLaserDiscSignal", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .CreateDelegate<FilterSignal>(pipeline);
+            .CreateDelegate<FilterSignal>(pipeline.LaserDiscStage);
         Complex[] spectrum = BuildSpectrum();
         Complex[] coefficients = Enumerable.Range(0, spectrum.Length)
             .Select(index => new Complex(0.75, index * 0.01)).ToArray();

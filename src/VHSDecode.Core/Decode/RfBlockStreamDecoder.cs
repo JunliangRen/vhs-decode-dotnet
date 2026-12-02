@@ -531,7 +531,7 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
 
         try
         {
-            return output.Build(_pipeline, WorkerThreads, stagedMaterializer);
+            return output.Build(_pipeline.LaserDiscStage, WorkerThreads, stagedMaterializer);
         }
         catch
         {

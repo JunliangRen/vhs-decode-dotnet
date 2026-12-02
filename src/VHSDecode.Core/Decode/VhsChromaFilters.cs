@@ -122,7 +122,7 @@ internal static class VhsChromaFilters
             chroma[firstCopyLength..].CopyTo(rolled.AsSpan(0, destinationOffset));
         }
 
-        RfBlockDecodePipeline.QuantizeToFloat32InPlace(rolled);
+        RfSamplePrecision.QuantizeToFloat32InPlace(rolled);
 
         float mean = MeanFloat32FastMath(rolled);
         for (int i = 0; i < rolled.Length; i++)
@@ -142,7 +142,7 @@ internal static class VhsChromaFilters
         }
 
         FrequencyDomainFilter.RollInPlace(chroma, move);
-        RfBlockDecodePipeline.QuantizeToFloat32InPlace(chroma);
+        RfSamplePrecision.QuantizeToFloat32InPlace(chroma);
 
         float mean = MeanFloat32FastMath(chroma);
         for (int i = 0; i < chroma.Length; i++)

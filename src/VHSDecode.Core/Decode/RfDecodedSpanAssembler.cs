@@ -324,14 +324,14 @@ internal sealed class RfDecodedSpanAssembler
     }
 
     internal RfDecodedSpan Build(
-        RfBlockDecodePipeline pipeline,
+        LaserDiscRfBlockStage laserDisc,
         int workerThreads,
         RfBlockStreamDecoder.VhsPayloadMaterializer? stagedMaterializer)
     {
         LaserDiscAnalogAudioBlock? audioSpan = null;
         if (_audioLeft is not null && _audioRight is not null)
         {
-            LaserDiscAnalogAudioBlock assembledAudio = pipeline.ApplyLaserDiscAnalogAudioPhase2(
+            LaserDiscAnalogAudioBlock assembledAudio = laserDisc.ApplyAnalogAudioPhase2(
                 new LaserDiscAnalogAudioBlock(_audioLeft, _audioRight, _audioDecimationFactor),
                 workerThreads);
             int audioOffset = _offset / _audioDecimationFactor;

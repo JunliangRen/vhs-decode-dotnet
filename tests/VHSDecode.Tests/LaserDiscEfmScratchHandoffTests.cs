@@ -79,10 +79,9 @@ public sealed class LaserDiscEfmScratchHandoffTests
         RfDemodulatedBlock saved = Snapshot(block);
 
         using var pipeline = Pipeline(fixture, backend);
-        OldEfm oldEfm = Bind<OldEfm>(pipeline, "DecodeEfmBlock");
-        OwnedEfm ownedEfm = Bind<OwnedEfm>(pipeline, "DecodeEfmBlockWithOwnedScratch");
-        short[] expected = oldEfm(fixture.Spectrum, fixture.EfmFilter);
-        Bits(expected, ownedEfm(fixture.Spectrum, fixture.EfmFilter, dead));
+        LaserDiscRfBlockStage stage = pipeline.LaserDiscStage;
+        short[] expected = stage.DecodeEfmBlock(fixture.Spectrum, fixture.EfmFilter);
+        Bits(expected, stage.DecodeEfmBlockWithOwnedScratch(fixture.Spectrum, fixture.EfmFilter, dead));
         Blocks(saved, block);
         fixture.Unchanged();
         // Leaf EFM/audio are not claimed: those channels are added by the pipeline.
@@ -159,16 +158,17 @@ public sealed class LaserDiscEfmScratchHandoffTests
         using var pipeline = Pipeline(fixture, backend);
         Complex[] spectrum = Signal(Length, pattern), response = Response(Length);
         Complex[] spectrumBefore = spectrum.ToArray(), responseBefore = response.ToArray();
-        FilterSignal oldSignal = Bind<FilterSignal>(pipeline, "FilterLaserDiscSignal");
-        OldEfm oldEfm = Bind<OldEfm>(pipeline, "DecodeEfmBlock");
-        OwnedEfm ownedEfm = Bind<OwnedEfm>(pipeline, "DecodeEfmBlockWithOwnedScratch");
+        LaserDiscRfBlockStage stage = pipeline.LaserDiscStage;
+        FilterSignal oldSignal = typeof(LaserDiscRfBlockStage)
+            .GetMethod("FilterLaserDiscSignal", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<FilterSignal>(stage);
         Complex[] expectedState = oldSignal(spectrum, response);
         Bits(expectedState, oldSignal(spectrum, response));
-        short[] expected = oldEfm(spectrum, response);
+        short[] expected = stage.DecodeEfmBlock(spectrum, response);
         foreach (int poison in new[] { 0, 1 })
         {
             Complex[] destination = PoisonComplex(Length, poison);
-            short[] actual = ownedEfm(spectrum, response, destination);
+            short[] actual = stage.DecodeEfmBlockWithOwnedScratch(spectrum, response, destination);
             Bits(expectedState, destination);
             Bits(expected, actual);
             Assert.All(destination, value => Assert.True(double.IsFinite(value.Real) && double.IsFinite(value.Imaginary)));
@@ -191,11 +191,10 @@ public sealed class LaserDiscEfmScratchHandoffTests
         spectrum[1] = new Complex(double.PositiveInfinity, double.NegativeInfinity);
         response[7] = new Complex(0.0, BitConverter.UInt64BitsToDouble(0xFFF8_1234_5678_9ABC));
         Complex[] sourceBefore = spectrum.ToArray(), filterBefore = response.ToArray();
-        OldEfm oldEfm = Bind<OldEfm>(pipeline, "DecodeEfmBlock");
-        OwnedEfm ownedEfm = Bind<OwnedEfm>(pipeline, "DecodeEfmBlockWithOwnedScratch");
-        short[] expected = oldEfm(spectrum, response);
-        Bits(expected, oldEfm(spectrum, response));
-        Bits(expected, ownedEfm(spectrum, response, PoisonComplex(Length, 0)));
+        LaserDiscRfBlockStage stage = pipeline.LaserDiscStage;
+        short[] expected = stage.DecodeEfmBlock(spectrum, response);
+        Bits(expected, stage.DecodeEfmBlock(spectrum, response));
+        Bits(expected, stage.DecodeEfmBlockWithOwnedScratch(spectrum, response, PoisonComplex(Length, 0)));
         Bits(sourceBefore, spectrum); Bits(filterBefore, response);
         // The observable short output is exact. This does not add a raw NaN
         // payload promise for the internal full-FFT Complex result.
@@ -210,8 +209,7 @@ public sealed class LaserDiscEfmScratchHandoffTests
     {
         var fixture = new Fixture(DspBackend.Exact);
         using var pipeline = Pipeline(fixture, DspBackend.Exact);
-        OldEfm oldEfm = Bind<OldEfm>(pipeline, "DecodeEfmBlock");
-        OwnedEfm ownedEfm = Bind<OwnedEfm>(pipeline, "DecodeEfmBlockWithOwnedScratch");
+        LaserDiscRfBlockStage stage = pipeline.LaserDiscStage;
         Complex[] scratch = Signal(Length, 0), spectrum = Signal(Length, 0), filter = Response(Length);
         bool shifted = scenario.EndsWith("shifted-short", StringComparison.Ordinal);
         int count = shifted ? Length - 1 : Length;
@@ -220,8 +218,8 @@ public sealed class LaserDiscEfmScratchHandoffTests
         else { filter = scratch; filterStart = shifted ? 1 : 0; }
         Complex[] scratchBefore = scratch.ToArray(), spectrumBefore = spectrum.ToArray(), filterBefore = filter.ToArray();
         short[]? expected = null, actual = null;
-        Exception? oldError = Record.Exception(() => expected = oldEfm(spectrum.AsSpan(sourceStart, count), filter.AsSpan(filterStart, count)));
-        Exception? newError = Record.Exception(() => actual = ownedEfm(spectrum.AsSpan(sourceStart, count), filter.AsSpan(filterStart, count), scratch));
+        Exception? oldError = Record.Exception(() => expected = stage.DecodeEfmBlock(spectrum.AsSpan(sourceStart, count), filter.AsSpan(filterStart, count)));
+        Exception? newError = Record.Exception(() => actual = stage.DecodeEfmBlockWithOwnedScratch(spectrum.AsSpan(sourceStart, count), filter.AsSpan(filterStart, count), scratch));
         SameError(oldError, newError);
         if (oldError is null) Bits(expected!, actual!);
         Bits(scratchBefore, scratch); Bits(spectrumBefore, spectrum); Bits(filterBefore, filter);
@@ -249,11 +247,10 @@ public sealed class LaserDiscEfmScratchHandoffTests
         Complex[]? scratch = scenario == "null-scratch" ? null : PoisonComplex(scenario == "short-scratch" ? Length - 1 : scenario == "long-scratch" ? Length + 1 : Length, 0);
         Complex[]? scratchBefore = scratch?.ToArray();
         Complex[] sourceBefore = spectrum.ToArray(), filterBefore = filter.ToArray();
-        OldEfm oldEfm = Bind<OldEfm>(pipeline, "DecodeEfmBlock");
-        OwnedEfm ownedEfm = Bind<OwnedEfm>(pipeline, "DecodeEfmBlockWithOwnedScratch");
+        LaserDiscRfBlockStage stage = pipeline.LaserDiscStage;
         short[]? expected = null, actual = null;
-        Exception? oldError = Record.Exception(() => expected = oldEfm(spectrum, filter));
-        Exception? newError = Record.Exception(() => actual = ownedEfm(spectrum, filter, scratch));
+        Exception? oldError = Record.Exception(() => expected = stage.DecodeEfmBlock(spectrum, filter));
+        Exception? newError = Record.Exception(() => actual = stage.DecodeEfmBlockWithOwnedScratch(spectrum, filter, scratch));
         SameError(oldError, newError);
         if (scenario.EndsWith("filter", StringComparison.Ordinal)) Assert.Equal("filter", Assert.IsAssignableFrom<ArgumentException>(oldError).ParamName);
         if (oldError is null) Bits(expected!, actual!);
@@ -385,13 +382,7 @@ public sealed class LaserDiscEfmScratchHandoffTests
             new DecodeFilterOptions(LdClipDemodForVideo: true), dspBackend: backend);
     }
 
-    private delegate short[] OldEfm(ReadOnlySpan<Complex> spectrum, ReadOnlySpan<Complex> filter);
-    private delegate short[] OwnedEfm(ReadOnlySpan<Complex> spectrum, ReadOnlySpan<Complex> filter, Complex[]? scratch);
     private delegate Complex[] FilterSignal(ReadOnlySpan<Complex> spectrum, ReadOnlySpan<Complex> filter);
-
-    private static T Bind<T>(RfBlockDecodePipeline pipeline, string name) where T : Delegate
-        => (T)(typeof(RfBlockDecodePipeline).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("Missing EFM method: " + name)).CreateDelegate(typeof(T), pipeline);
 
     private static void Compare(Outcome expected, Outcome actual)
     {

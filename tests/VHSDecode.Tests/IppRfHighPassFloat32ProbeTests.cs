@@ -31,7 +31,7 @@ public sealed class IppRfHighPassFloat32ProbeTests
         {
             Complex[] inverse = input.Select((value, i) => new Complex(value, i + 2)).ToArray();
             double[] stock = ComplexRealExtractor.Create(inverse);
-            RfBlockDecodePipeline.QuantizeToFloat32InPlace(stock);
+            RfSamplePrecision.QuantizeToFloat32InPlace(stock);
             float[] compact = ComplexRealExtractor.CreateFloat32(inverse);
             AssertSampleBits(stock, compact);
             Assert.Equal(BitConverter.DoubleToInt64Bits(NumbaReduction.StandardDeviationFloat32InputToFloat64(stock)),
