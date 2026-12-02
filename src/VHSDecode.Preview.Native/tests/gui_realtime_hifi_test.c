@@ -44,10 +44,11 @@ static void check_audible(const pcm_capture *capture, size_t frames, uint64_t re
     double power[2]={0,0};
     for (size_t n=capture->count/2; n<capture->count; ++n) {
         for (size_t c=0; c<2; ++c) {
-            float sample=capture->pcm[n*2+c];
             uint32_t bits;
-            memcpy(&bits,&sample,sizeof(bits));
+            memcpy(&bits,capture->pcm+n*2+c,sizeof(bits));
             CHECK((bits & UINT32_C(0x7f800000)) != UINT32_C(0x7f800000));
+            float sample;
+            memcpy(&sample,&bits,sizeof(sample));
             CHECK(fabsf(sample) <= 1.0f);
             power[c] += (double)sample*sample;
         }
@@ -268,8 +269,19 @@ static void test_beta_rf(void) {
     memcpy(&invalid,&invalid_bits,sizeof(invalid));
     gui_beta_hifi_process(parallel,&invalid,1,after_gap.first_sample+count,NULL,NULL);
     gui_beta_hifi_get_status(parallel,&final);
-    CHECK(!final.locked && final.resets == 2);
+    CHECK(!final.locked);
+    CHECK(final.resets == 2);
     CHECK(final.input_samples == count + 1 && final.pcm_frames == after_gap.count);
+    CHECK(strcmp(final.reason,"Invalid RF sample; muted") == 0);
+
+    // A nonfinite sample well past the prefix forces the slow path for the whole block.
+    float invalid_block[193]={0};
+    invalid_bits=UINT32_C(0x7f800000);
+    memcpy(&invalid_block[185],&invalid_bits,sizeof(invalid_bits));
+    gui_beta_hifi_process(serial,invalid_block,193,count,NULL,NULL);
+    gui_beta_hifi_get_status(serial,&final);
+    CHECK(!final.locked);
+    CHECK(final.resets == 1 && final.input_samples == count + 193);
     CHECK(strcmp(final.reason,"Invalid RF sample; muted") == 0);
 
     gui_beta_hifi_destroy(serial);

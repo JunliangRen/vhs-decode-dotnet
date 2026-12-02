@@ -338,6 +338,19 @@ void gui_beta_hifi_reset(gui_beta_hifi_decoder_t *d) {
     gui_beta_hifi_pcm_reset(&d->audio);
 }
 
+/* Check RF storage before treating it as a float. In fast-math builds Clang
+ * can assume a float already excludes NaN and infinity, even for a bit test. */
+static inline uint32_t beta_rf_bits(const float *sample) {
+    uint32_t bits;
+    _Static_assert(sizeof(bits)==sizeof(*sample),"IEEE binary32 required");
+    memcpy(&bits,sample,sizeof(bits));
+    return bits;
+}
+
+static inline bool beta_rf_finite(uint32_t bits) {
+    return (bits&UINT32_C(0x7f800000))!=UINT32_C(0x7f800000);
+}
+
 void gui_beta_hifi_process(gui_beta_hifi_decoder_t *d,const float *samples,
                            size_t count,uint64_t first_sample,
                            gui_beta_hifi_pcm_callback_t callback,void *context) {
@@ -350,12 +363,14 @@ void gui_beta_hifi_process(gui_beta_hifi_decoder_t *d,const float *samples,
         // buffer is the FIR history. Corrupt float input uses the original
         // per-sample mute/reset handling throughout the block.
         uint32_t invalid = 0;
-        for (size_t i = 0; i < count; ++i) invalid |= !beta_finite_float(samples[i]);
+        for (size_t i = 0; i < count; ++i) invalid |= !beta_rf_finite(beta_rf_bits(samples+i));
         if (!invalid) boundary = BETA_RF_TAPS;
     }
     for(size_t i=0;i<boundary;i++) {
-        float sample=samples[i];
-        if(!beta_finite_float(sample)) {sample=0;gui_beta_hifi_unlock(d,"Invalid RF sample; muted");}
+        uint32_t bits=beta_rf_bits(samples+i);
+        float sample=0;
+        if (beta_rf_finite(bits)) memcpy(&sample,&bits,sizeof(sample));
+        else gui_beta_hifi_unlock(d,"Invalid RF sample; muted");
         int pos=d->rf_pos;
         d->rf_history[pos]=d->rf_history[pos+BETA_RF_TAPS]=sample;
         d->rf_pos=(pos+1)%BETA_RF_TAPS;

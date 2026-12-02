@@ -91,13 +91,6 @@ static inline bool beta_finite(double value) {
     return (bits&UINT64_C(0x7ff0000000000000))!=UINT64_C(0x7ff0000000000000);
 }
 
-static inline bool beta_finite_float(float value) {
-    uint32_t bits;
-    _Static_assert(sizeof(bits)==sizeof(value),"IEEE binary32 required");
-    memcpy(&bits,&value,sizeof(bits));
-    return (bits&UINT32_C(0x7f800000))!=UINT32_C(0x7f800000);
-}
-
 static inline double beta_filter(beta_biquad_t *f, double x) {
     double y = f->b0 * x + f->z1;
     f->z1 = f->b1 * x - f->a1 * y + f->z2;
