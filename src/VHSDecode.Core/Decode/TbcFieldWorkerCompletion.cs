@@ -1,33 +1,44 @@
-using System.Runtime.ExceptionServices;
-
 namespace VHSDecode.Core.Decode;
 
 internal static class TbcFieldWorkerCompletion
 {
     internal static TResult Await<TResult>(Task<TResult> task)
     {
-        ExceptionDispatchInfo? interruption = null;
-        TResult result;
-        while (true)
-        {
-            try
-            {
-                result = task.GetAwaiter().GetResult();
-                break;
-            }
-            catch (ThreadInterruptedException error) when (!task.IsCompleted)
-            {
-                interruption ??= ExceptionDispatchInfo.Capture(error);
-            }
-            catch (Exception) when (interruption is not null)
-            {
-                interruption.Throw();
-                throw;
-            }
-        }
-
-        interruption?.Throw();
+        Await(task, out TResult result);
         return result;
+    }
+
+    internal static void Await<TResult>(Task<TResult> task, out TResult result)
+    {
+        result = default!;
+        try
+        {
+            result = task.GetAwaiter().GetResult();
+        }
+        catch (ThreadInterruptedException)
+        {
+            Drain(task);
+            if (task.IsCompletedSuccessfully)
+            {
+                // The caller still needs to release a result produced while it was interrupted.
+                result = task.GetAwaiter().GetResult();
+            }
+
+            throw;
+        }
+    }
+
+    internal static void Await(Task task)
+    {
+        try
+        {
+            task.GetAwaiter().GetResult();
+        }
+        catch (ThreadInterruptedException)
+        {
+            Drain(task);
+            throw;
+        }
     }
 
     internal static void Drain(Task? task)
@@ -44,9 +55,14 @@ internal static class TbcFieldWorkerCompletion
                 task.GetAwaiter().GetResult();
                 return;
             }
-            catch (ThreadInterruptedException) when (!task.IsCompleted)
+            catch (ThreadInterruptedException)
             {
-                // The worker may still be using a borrowed input or output buffer.
+                if (task.IsCompleted)
+                {
+                    // The worker could have faulted while the caller was interrupted.
+                    _ = task.Exception;
+                    return;
+                }
             }
             catch (Exception)
             {
