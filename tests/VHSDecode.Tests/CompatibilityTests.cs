@@ -9476,15 +9476,8 @@ public void TbcLineResamplerExtractsFixedWidthLines()
             firstLine: 1,
             lineCount: 1));
 
-    var numbaFastMathSmoothing = new TbcLineResampler(
-        outputLineLength: 910,
-        TbcLineInterpolationMethod.Linear,
-        wowLevelAdjustSmoothing: 262.5,
-        nominalInputLineLength: 1138.0);
-    var fastMathLevels = (double[])InvokePrivateMethod(
-        numbaFastMathSmoothing,
-        "BuildLevelAdjusts",
-        new double[] { 0.99995, 0.999987 })!;
+    double[] fastMathLevels = TbcLineResamplingPlanner.BuildLevelAdjusts(
+        [0.99995, 0.999987], outputLineLength: 910, smoothing: 262.5);
     AssertEqual(0x3FEFFF9724899D5DUL, BitConverter.DoubleToUInt64Bits(fastMathLevels[1]));
 
     Range secondLine = TbcLineResampler.GetOutputLineRange(oneBasedLine: 2, outputLineLength: 4);
