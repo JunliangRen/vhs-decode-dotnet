@@ -93,69 +93,6 @@ public static class DspBackendParser
         };
 }
 
-public static class DspBackendSupport
-{
-    internal static DspBackend SelectAutomaticCpuBackend(
-        string commandName, Func<bool>? ippProbe = null, Func<bool>? vdspProbe = null, Func<bool>? armPlProbe = null)
-    {
-        if (commandName == "vhs" && (vdspProbe ?? VdspVhsRealFftPlan.IsAvailable)())
-        {
-            return DspBackend.VdspFast;
-        }
-
-        if (commandName == "vhs" && (armPlProbe ?? ArmPlVhsRealFftPlan.IsAvailable)())
-        {
-            return DspBackend.ArmPlFast;
-        }
-
-        return (ippProbe ?? (() => IppRuntime.TryProbe(out _)))()
-            ? DspBackend.IppFast
-            : DspBackend.Exact;
-    }
-
-    public static void EnsureCommandSupported(DspBackend backend, string commandName)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(commandName);
-        if (backend == DspBackend.Automatic || !Enum.IsDefined(backend))
-        {
-            throw new ArgumentOutOfRangeException(nameof(backend));
-        }
-
-        if ((backend is DspBackend.VdspFast or DspBackend.ArmPlFast) && commandName != "vhs")
-        {
-            throw new NotSupportedException(
-                $"The '{DspBackendParser.ToCommandLineValue(backend)}' DSP backend supports only the VHS RF decoder. Use '--dsp-backend exact' for this command.");
-        }
-
-        if (backend == DspBackend.IppFast
-            && !commandName.Equals("vhs", StringComparison.Ordinal)
-            && !commandName.Equals("ld", StringComparison.Ordinal)
-            && !commandName.Equals("cvbs", StringComparison.Ordinal)
-            && !commandName.Equals("hifi", StringComparison.Ordinal))
-        {
-            throw new NotSupportedException(
-                $"The explicit '{DspBackendParser.IppFastValue}' DSP backend does not yet contain accelerated kernels for the '{commandName}' command. "
-                + "Use '--dsp-backend exact'; no silent Exact fallback was performed.");
-        }
-
-        if (backend == DspBackend.CudaFast
-            && !commandName.Equals("vhs", StringComparison.Ordinal))
-        {
-            throw new NotSupportedException(
-                $"The explicit '{DspBackendParser.CudaFastValue}' DSP backend currently supports only the 'vhs' command, not '{commandName}'. "
-                + "Use '--dsp-backend exact' explicitly if CPU Exact decoding is required; no silent fallback was performed.");
-        }
-
-        if (backend == DspBackend.ApproxFast
-            && !commandName.Equals("vhs", StringComparison.Ordinal))
-        {
-            throw new NotSupportedException(
-                $"The experimental '{DspBackendParser.ApproxFastValue}' DSP backend currently supports only the 'vhs' command, not '{commandName}'. "
-                + "Use '--dsp-backend exact' explicitly for other decoders; no silent Exact fallback was performed.");
-        }
-    }
-}
-
 public static class DspBackendKernelPolicy
 {
     // vDSP and ArmPL replace only the VHS real transforms.

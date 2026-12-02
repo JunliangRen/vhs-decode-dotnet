@@ -7,8 +7,11 @@ namespace VHSDecode.Preview;
 
 internal readonly record struct PreviewDecodeSourcePlan(
     FileDecodeRequest Template,
-    DspBackend Backend,
-    double SourceSampleRateHz);
+    DspBackendSelection BackendSelection,
+    double SourceSampleRateHz)
+{
+    internal DspBackend Backend => BackendSelection.Backend;
+}
 
 internal static class PreviewDecodeCommandFactory
 {
@@ -38,7 +41,8 @@ internal static class PreviewDecodeCommandFactory
             throw new ArgumentException("Preview mode requires exactly one RF input file.");
         }
 
-        DspBackend selectedBackend = request.ResolveBackend(ippProbe, vdspProbe, armPlProbe);
+        DspBackendSelection backendSelection = request.ResolveBackendSelection(ippProbe, vdspProbe, armPlProbe);
+        DspBackend selectedBackend = backendSelection.Backend;
         bool cudaFast = selectedBackend == DspBackend.CudaFast;
         if (cudaFast && command.Spec.Name != "vhs")
         {
@@ -84,7 +88,7 @@ internal static class PreviewDecodeCommandFactory
         {
             Options = new ParsedCommand(command.Spec, values, [command.InputFile], command.ProgramName, sources)
         };
-        return new PreviewDecodeSourcePlan(template, selectedBackend, inputSampleRateMHz * 1_000_000.0);
+        return new PreviewDecodeSourcePlan(template, backendSelection, inputSampleRateMHz * 1_000_000.0);
     }
 
     private static void ConfigureVhsPreview(

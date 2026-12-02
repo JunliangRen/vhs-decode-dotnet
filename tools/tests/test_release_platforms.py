@@ -1,4 +1,5 @@
 import importlib.util
+import struct
 from pathlib import Path
 import tempfile
 import unittest
@@ -82,6 +83,32 @@ class ReleasePlatformContractTests(unittest.TestCase):
                         release.load_platforms(manifest)
 
 
+def native_header(rid, *, executable=False, wrong_bitness=False):
+    platform, arch = rid.split("-")
+    if platform == "win":
+        data = bytearray(104)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 60, 64)
+        data[64:68] = b"PE\0\0"
+        struct.pack_into("<H", data, 68, {"x64": 0x8664, "arm64": 0xAA64}[arch])
+        struct.pack_into("<HHH", data, 84, 16, 2 if executable else 0x2000,
+                         0x10B if wrong_bitness else 0x20B)
+    elif platform == "linux":
+        data = bytearray(152)
+        data[:7] = b"\x7fELF\x02\x01\x01"
+        if wrong_bitness:
+            data[4] = 1
+        struct.pack_into("<HH", data, 16, 2 if executable else 3, {"x64": 62, "arm64": 183}[arch])
+        struct.pack_into("<Q", data, 32, 64)  # Program header table
+        struct.pack_into("<HH", data, 54, 56, 1)
+        struct.pack_into("<IIQQQQ", data, 64, 2, 0, 120, 0, 0, 32)
+    else:
+        data = bytearray(32)
+        struct.pack_into("<IIII", data, 0, 0xFEEDFACE if wrong_bitness else 0xFEEDFACF,
+                         {"x64": 0x01000007, "arm64": 0x0100000C}[arch], 0, 2 if executable else 6)
+    return bytes(data)
+
+
 class RealtimePackageAssetsTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -97,7 +124,7 @@ class RealtimePackageAssetsTests(unittest.TestCase):
                 name = item["library"]
                 directory = self.downloads / f"realtime-native-{rid}"
                 directory.mkdir(parents=True)
-                payload = rid.encode("ascii")
+                payload = native_header(rid)
                 (directory / name).write_bytes(payload)
                 self.assets[f"runtimes/{rid}/native/{name}"] = payload
         self.linux_arm = "runtimes/linux-arm64/native/libvhsdecode_realtime_preview.so"
@@ -139,6 +166,42 @@ class RealtimePackageAssetsTests(unittest.TestCase):
                 warnings.filterwarnings("ignore", message="Duplicate name:.*")
                 self.write_package(entries)
                 with self.assertRaisesRegex(ValueError, error):
+                    release.verify_package(self.platforms, self.package, self.staged)
+
+    def test_rejects_wrong_native_kind_even_when_the_pack_matches_staging(self):
+        release.stage_native_assets(self.platforms, self.downloads, self.staged)
+        for rid, item in self.platforms.items():
+            other = rid.split("-")[0] + ("-arm64" if rid.endswith("-x64") else "-x64")
+            for payload in (native_header(other), native_header(rid, executable=True),
+                            native_header(rid, wrong_bitness=True), native_header(rid)[:18]):
+                with self.subTest(rid=rid, payload=payload):
+                    library = item["library"]
+                    (self.staged / rid / library).write_bytes(payload)
+                    assets = {**self.assets, f"runtimes/{rid}/native/{library}": payload}
+                    self.write_package(assets.items())
+                    with self.assertRaisesRegex(ValueError, rf"{rid}.*matching 64-bit dynamic library"):
+                        release.verify_package(self.platforms, self.package, self.staged)
+            (self.staged / rid / item["library"]).write_bytes(native_header(rid))
+
+    def test_rejects_linux_pie_with_a_matching_machine_and_et_dyn(self):
+        release.stage_native_assets(self.platforms, self.downloads, self.staged)
+        rid = "linux-arm64"
+        library = self.platforms[rid]["library"]
+        for error in ("interpreter", "static-pie", "table-truncated", "dynamic-outside-file"):
+            payload = bytearray(native_header(rid))
+            if error == "interpreter":
+                struct.pack_into("<I", payload, 64, 3)  # PT_INTERP
+            elif error == "static-pie":
+                struct.pack_into("<QQ", payload, 120, 0x6FFFFFFB, 0x08000000)
+            elif error == "table-truncated":
+                struct.pack_into("<H", payload, 56, 2)
+            else:
+                struct.pack_into("<Q", payload, 72, len(payload))
+            with self.subTest(error=error):
+                (self.staged / rid / library).write_bytes(payload)
+                assets = {**self.assets, f"runtimes/{rid}/native/{library}": payload}
+                self.write_package(assets.items())
+                with self.assertRaisesRegex(ValueError, "linux-arm64.*matching 64-bit dynamic library"):
                     release.verify_package(self.platforms, self.package, self.staged)
 
     def test_rejects_empty_or_swapped_arm64_payloads_even_at_the_right_path(self):

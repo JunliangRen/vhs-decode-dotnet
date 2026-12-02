@@ -33,12 +33,17 @@ public sealed class PreviewSourcePlanningTests
         Func<bool> vdsp = () => Probe('V', vdspAvailable);
         Func<bool> armPl = () => Probe('A', armPlAvailable);
 
-        Assert.Equal(backend, cli.ResolveBackend(ipp, vdsp, armPl));
+        DspBackendSelection selected = cli.ResolveBackendSelection(ipp, vdsp, armPl);
+        Assert.Equal(backend, selected.Backend);
+        Assert.Equal(backend == DspBackend.Exact
+            ? DspBackendSelectionReason.AutomaticExactFallback
+            : DspBackendSelectionReason.AutomaticNative, selected.Reason);
         Assert.Equal(expectedProbes, probes);
 
         probes = string.Empty;
         PreviewDecodeSourcePlan plan = PreviewDecodeCommandFactory.PlanSource(preview, ipp, vdsp, armPl);
         Assert.Equal(expectedProbes, probes);
+        Assert.Equal(selected, plan.BackendSelection);
         Assert.Equal(backend, plan.Backend);
         Assert.Equal(backend, plan.Template.Backend);
         Assert.Equal(ParsedOptionSource.Default, plan.Template.Options.GetSource("dsp_backend"));
@@ -64,6 +69,7 @@ public sealed class PreviewSourcePlanningTests
 
         Assert.Equal(backend, plan.Backend);
         Assert.Equal(backend, plan.Template.Backend);
+        Assert.Equal(DspBackendSelectionReason.Explicit, plan.BackendSelection.Reason);
         Assert.Equal(ParsedOptionSource.ExplicitValue, plan.Template.Options.GetSource("dsp_backend"));
         Assert.Equal(backend == DspBackend.CudaFast ? UpstreamBehaviorProfile.V040 : UpstreamBehaviorProfile.Current,
             UpstreamBehaviorProfileParser.Parse(plan.Template.Options.Get<string>("compat_version")));

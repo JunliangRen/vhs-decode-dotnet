@@ -15,9 +15,15 @@ internal sealed record FileDecodeRequest(ParsedCommand Options)
         Func<bool>? ippProbe = null,
         Func<bool>? vdspProbe = null,
         Func<bool>? armPlProbe = null)
+        => ResolveBackendSelection(ippProbe, vdspProbe, armPlProbe).Backend;
+
+    internal DspBackendSelection ResolveBackendSelection(
+        Func<bool>? ippProbe = null,
+        Func<bool>? vdspProbe = null,
+        Func<bool>? armPlProbe = null)
         => Options.GetSource("dsp_backend") == ParsedOptionSource.Default
-            ? DspBackendSupport.SelectAutomaticCpuBackend(Options.Spec.Name, ippProbe, vdspProbe, armPlProbe)
-            : Backend;
+            ? DspBackendSupport.ResolveAutomaticCpuBackend(Options.Spec.Name, ippProbe, vdspProbe, armPlProbe)
+            : new(Backend, DspBackendSelectionReason.Explicit);
 
     internal double PreviewSourceRateMHz
     {
