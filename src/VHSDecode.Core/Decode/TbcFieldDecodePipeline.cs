@@ -12,7 +12,6 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 {
     private const int MaximumOutputFirstLine = 4;
     private const int LineLocationLookahead = 10;
-    private const int VhsWavefrontWorkspaceCapacity = 2;
     private readonly SyncAnalyzer _syncAnalyzer;
     internal TbcFieldSyncRecovery SyncRecovery { get; }
     internal TbcFieldSynchronizer FieldSynchronizer { get; }
@@ -45,10 +44,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     private readonly DspBackend _dspBackend;
     private readonly bool _useApproxFloat32Sync;
     private readonly bool _useApproxFloat32FieldPayloads;
-    private readonly ExactLengthDoubleWorkspaceCache _chromaFieldResamplingWorkspaces = new(1);
+    private readonly TbcFieldPayloadPreparation _payloadPreparation;
     private readonly TbcFieldPayloadRenderer _payloadRenderer;
-    private readonly ExactLengthDoubleWorkspacePool _vhsWavefrontChromaWorkspaces =
-        new(VhsWavefrontWorkspaceCapacity);
     private readonly VhsFieldWavefront _vhsWavefront;
     private readonly TbcFieldOutputBufferPool? _fieldOutputBufferPool;
     private readonly string? _decodeType;
@@ -157,6 +154,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         _vhsWavefront = new VhsFieldWavefront(
             renderer, _chroma, SyncRecovery.History, _dropoutOptions, videoOutput,
             decodeType, system, useApproxFloat32FieldPayloads, _dropoutDetector.Detect);
+        _payloadPreparation = new TbcFieldPayloadPreparation(renderer, useApproxFloat32FieldPayloads);
         _payloadRenderer = new TbcFieldPayloadRenderer(
             renderer, _laserDiscFieldLevels, videoOutput, useApproxFloat32FieldPayloads, _dropoutDetector.Detect);
         _laserDiscNtscBurstRefineOptions = laserDiscNtscBurstRefineOptions;
@@ -332,10 +330,10 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         => _fieldOutputBufferPool?.RetainedChromaBufferCount ?? 0;
 
     internal int CreatedVhsWavefrontChromaWorkspaceCount
-        => _vhsWavefrontChromaWorkspaces.CreatedCount;
+        => _payloadPreparation.CreatedWavefrontChromaWorkspaceCount;
 
     internal int RetainedVhsWavefrontChromaWorkspaceCount
-        => _vhsWavefrontChromaWorkspaces.RetainedCount;
+        => _payloadPreparation.RetainedWavefrontChromaWorkspaceCount;
 
     internal int CreatedVhsWavefrontVideoWorkspaceCount
         => _vhsWavefront.CreatedVideoWorkspaceCount;
@@ -850,7 +848,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         LineLocationResult laserDiscHSyncLineLocations = reconstructed.HSyncLineLocations;
         int outputFirstLine = OutputFirstLine(parity.IsFirstField);
         double[] renderLineLocations = RenderLineLocations(lineLocations, outputFirstLine);
-        EnsureVhsRenderPayloadMaterialized(
+        _payloadPreparation.EnsureVhsRenderPayloadMaterialized(
             span,
             renderLineLocations,
             outputFirstLine,
@@ -930,9 +928,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         int? laserDiscFieldPhaseId = lines.LaserDiscFieldPhaseId;
 
         TbcLineResampler.ResamplingPlan? renderResamplingPlan =
-            span.Chroma is { Length: > 0 } || _useApproxFloat32FieldPayloads
-                ? _renderer.PrepareFieldResampling(renderLineLocations, outputFirstLine)
-                : null;
+            _payloadPreparation.PrepareResampling(span, renderLineLocations, outputFirstLine);
         ExactLengthDoubleWorkspacePool.Lease? wavefrontChromaWorkspaceLease = null;
         try
         {
@@ -945,7 +941,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                         parity.IsFirstField,
                         fieldNumber)
                     : 0.0;
-            EnsureVhsRenderPayloadMaterialized(
+            _payloadPreparation.EnsureVhsRenderPayloadMaterialized(
                 span,
                 renderLineLocations,
                 outputFirstLine,
@@ -965,41 +961,14 @@ public sealed class TbcFieldDecodePipeline : IDisposable
                 && chromaAnalysis is not null
                 && _chromaFieldOptions is { WorkerThreads: > 1 }
                 && _workerThreads > 1;
-            double[]? chromaBurstSamples = null;
-            bool ownsChromaBurstSamples = false;
-            if (renderResamplingPlan is not null)
-            {
-                if (retainChromaBurstSamples)
-                {
-                    chromaBurstSamples = _renderer.ResamplePreparedField(
-                        span.Chroma!,
-                        renderResamplingPlan,
-                        chromaSourcePositionShift);
-                }
-                else
-                {
-                    if (useVhsWavefront)
-                    {
-                        wavefrontChromaWorkspaceLease = _vhsWavefrontChromaWorkspaces.Rent(
-                            renderResamplingPlan.DestinationLength);
-                        chromaBurstSamples = wavefrontChromaWorkspaceLease.Buffer;
-                    }
-                    else
-                    {
-                        // Sequence decoding consumes this buffer before returning and
-                        // omits it from TbcDecodedField, so the next field may reuse it.
-                        chromaBurstSamples = _chromaFieldResamplingWorkspaces.Get(
-                            renderResamplingPlan.DestinationLength);
-                    }
-
-                    _renderer.ResamplePreparedField(
-                        span.Chroma!,
-                        renderResamplingPlan,
-                        chromaBurstSamples,
-                        chromaSourcePositionShift);
-                    ownsChromaBurstSamples = true;
-                }
-            }
+            double[]? chromaBurstSamples = _payloadPreparation.ResampleChroma(
+                span.Chroma,
+                renderResamplingPlan,
+                chromaSourcePositionShift,
+                retainChromaBurstSamples,
+                useVhsWavefront,
+                out bool ownsChromaBurstSamples,
+                out wavefrontChromaWorkspaceLease);
 
             int syncConfidence = SyncConfidenceCalculator.Compute(
                 lineLocations.Locations,
@@ -1247,86 +1216,14 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         }
     }
 
-    private void EnsureVhsRenderPayloadMaterialized(
-        RfDecodedSpan span,
-        IReadOnlyList<double> lineLocations,
-        int firstLine,
-        double sourcePositionShift)
-    {
-        RfBlockStreamDecoder.VhsPayloadMaterializer? materializer = span.DeferredVhsPayload;
-        if (materializer is null || !materializer.UsesSegmentedEnvelope)
-        {
-            return;
-        }
-
-        int requiredSampleCount = _renderer.InterpolationMethod == TbcLineInterpolationMethod.Linear
-            ? RequiredLinearVhsRenderPayloadSampleCount(
-                span.SampleCount,
-                lineLocations,
-                firstLine,
-                _renderer.FrameSpec.OutputLineCount,
-                sourcePositionShift)
-            : span.SampleCount;
-        materializer.EnsurePayloadMaterializedThrough(requiredSampleCount);
-    }
-
     internal static int RequiredLinearVhsRenderPayloadSampleCount(
         int availableSampleCount,
         IReadOnlyList<double> lineLocations,
         int firstLine,
         int lineCount,
         double sourcePositionShift)
-    {
-        ArgumentNullException.ThrowIfNull(lineLocations);
-        if (availableSampleCount < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(availableSampleCount));
-        }
-
-        if (firstLine < 0
-            || lineCount < 0
-            || (long)firstLine + lineCount >= lineLocations.Count)
-        {
-            throw new ArgumentOutOfRangeException(nameof(firstLine));
-        }
-
-        if (!double.IsFinite(sourcePositionShift))
-        {
-            return availableSampleCount;
-        }
-
-        double minimumShift = Math.Min(0.0, sourcePositionShift);
-        double maximumShift = Math.Max(0.0, sourcePositionShift);
-        double minimumPosition = double.PositiveInfinity;
-        double maximumPosition = double.NegativeInfinity;
-        int lastLine = checked(firstLine + lineCount);
-        for (int line = firstLine; line <= lastLine; line++)
-        {
-            double position = lineLocations[line];
-            if (!double.IsFinite(position))
-            {
-                continue;
-            }
-
-            minimumPosition = Math.Min(minimumPosition, position + minimumShift);
-            maximumPosition = Math.Max(maximumPosition, position + maximumShift);
-        }
-
-        if (!double.IsFinite(minimumPosition)
-            || !double.IsFinite(maximumPosition)
-            || minimumPosition < TbcLineResampler.SincTapCount)
-        {
-            return availableSampleCount;
-        }
-
-        double requiredEnd = maximumPosition + TbcLineResampler.SincTapCount;
-        if (!double.IsFinite(requiredEnd) || requiredEnd >= availableSampleCount)
-        {
-            return availableSampleCount;
-        }
-
-        return Math.Clamp((int)Math.Ceiling(requiredEnd), 0, availableSampleCount);
-    }
+        => TbcFieldPayloadPreparation.RequiredLinearVhsRenderPayloadSampleCount(
+            availableSampleCount, lineLocations, firstLine, lineCount, sourcePositionShift);
 
     private static bool IsSyncLocationFailure(InvalidOperationException ex)
     {

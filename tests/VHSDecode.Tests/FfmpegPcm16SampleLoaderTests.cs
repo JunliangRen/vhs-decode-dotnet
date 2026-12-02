@@ -71,6 +71,34 @@ public sealed class FfmpegPcm16SampleLoaderTests
             opens);
     }
 
+    [Fact]
+    public void FailedProcessOpenClearsPreviousOutputAndCanRetryTheSameSeek()
+    {
+        var opens = new List<long>();
+        var firstOutput = new MemoryStream(BuildPcm16Bytes([1, 2, 3, 4]));
+        var openError = new IOException("simulated process startup failure");
+        using var loader = new FfmpegPcm16SampleLoader(
+            "capture.ldf",
+            (_, sample) =>
+            {
+                opens.Add(sample);
+                return opens.Count switch
+                {
+                    1 => firstOutput,
+                    2 => throw openError,
+                    _ => new MemoryStream(BuildPcm16Bytes([101, 102])),
+                };
+            },
+            rewindSize: 8,
+            seekThreshold: 16);
+
+        Assert.Equal([1.0, 2.0], loader.Read(Stream.Null, 0, 2)!);
+        Assert.Same(openError, Assert.Throws<IOException>(() => loader.Read(Stream.Null, 100, 2)));
+        Assert.False(firstOutput.CanRead);
+        Assert.Equal([101.0, 102.0], loader.Read(Stream.Null, 100, 2)!);
+        Assert.Equal([0L, 100L, 100L], opens);
+    }
+
     [Fact(DisplayName = "FFmpeg PCM16 rewind remains exact across circular wrap and restart")]
     public void RewindRemainsExactAcrossCircularWrapAndRestart()
     {

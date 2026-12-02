@@ -51,6 +51,26 @@ public sealed class DecodeSessionPlanTests
     }
 
     [Theory]
+    [InlineData("v0.4.0", false)]
+    [InlineData("current", true)]
+    public void RfAndTbcPoliciesComposeWithTheSameProfileAndRawOutput(string profile, bool current)
+    {
+        var request = new FileDecodeRequest(new CommandLineParser().Parse(CliSpecs.Vhs,
+            ["--pal", "--dsp-backend", "exact", "--compat-version", profile, "--no_resample",
+             "--export_raw_tbc", "--wow_interpolation_method", "linear", "input.s16", "output"]));
+
+        DecodeSessionPlan plan = Resolve(request);
+
+        Assert.Equal(current ? UpstreamBehaviorProfile.Current : UpstreamBehaviorProfile.V040,
+            plan.ExecutionOptions.UpstreamBehaviorProfile);
+        Assert.Equal(current, plan.Rf.FilterOptions.UseCurrentVhsFilters);
+        Assert.Equal(current, plan.Tbc.ActiveVideoStartUs.HasValue);
+        Assert.True(plan.Rf.FilterOptions.ExportRawTbc);
+        Assert.True(plan.Tbc.ExportRaw);
+        Assert.Equal(VHSDecode.Core.Tbc.TbcLineInterpolationMethod.Linear, plan.Tbc.Interpolation);
+    }
+
+    [Theory]
     [InlineData("input.lds")]
     [InlineData("input.r30")]
     public void UnsupportedResamplingIsReportedBeforeThreadInitialization(string input)

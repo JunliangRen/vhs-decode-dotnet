@@ -314,7 +314,7 @@ public sealed partial class RfBlockStreamDecoder
         {
             var results = new double[ordinals.Length][];
             var failures = new ExceptionDispatchInfo?[ordinals.Length];
-            Parallel.For(0, ordinals.Length, parallelOptions, index =>
+            ParallelWithDrain.For(0, ordinals.Length, parallelOptions, index =>
             {
                 try
                 {
