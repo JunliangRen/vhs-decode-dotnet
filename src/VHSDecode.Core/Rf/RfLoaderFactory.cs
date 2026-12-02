@@ -28,90 +28,59 @@ public static class RfLoaderFactory
         bool preferIndexedStaleRawFlacFallback = false)
     {
         verifiedWrappedInput = false;
-        string routingFilename = ignoreExtensionCase
-            ? filename.ToLowerInvariant()
-            : filename;
-        if (routingFilename.EndsWith(".lds", StringComparison.Ordinal))
+        RfInputFormat format = RfInputFile.Classify(filename, ignoreExtensionCase);
+        return format switch
         {
-            return new PackedDdD4To40SampleLoader();
-        }
+            RfInputFormat.PackedLds => new PackedDdD4To40SampleLoader(),
+            RfInputFormat.PackedR30 => new Packed3To32SampleLoader(),
+            RfInputFormat.Float32 => new Float32SampleLoader(),
+            RfInputFormat.S16 => new Int16SampleLoader(),
+            RfInputFormat.R16 or RfInputFormat.U16 => new UInt16SampleLoader(),
+            RfInputFormat.U8 => new UInt8SampleLoader(),
+            RfInputFormat.Flac => CreateNativeFlac(
+                filename, verifyWrappedInput, out verifiedWrappedInput, preferPyAvMappedRawFlacSeeking,
+                fastContainerSeeking, fastContainerRewindSize, preferIndexedStaleRawFlacFallback),
+            RfInputFormat.Vhs or RfInputFormat.Wave or RfInputFormat.RawOgg
+                => new FfmpegPcm16SampleLoader(filename, fastContainerSeeking, fastContainerRewindSize),
+            _ => new FfmpegStreamSampleLoader([], [])
+        };
+    }
 
-        if (routingFilename.EndsWith(".r30", StringComparison.Ordinal))
+    private static IRfSampleLoader CreateNativeFlac(
+        string filename,
+        bool verifyWrappedInput,
+        out bool verifiedWrappedInput,
+        bool preferPyAvMappedRawFlacSeeking,
+        bool fastContainerSeeking,
+        int fastContainerRewindSize,
+        bool preferIndexedStaleRawFlacFallback)
+    {
+        if (RawFlacStreamInfo.TryReadWithWrappedProbe(
+                filename,
+                verifyWrappedInput && preferIndexedStaleRawFlacFallback && !fastContainerSeeking,
+                out RawFlacStreamInfo info,
+                out verifiedWrappedInput)
+            && !fastContainerSeeking)
         {
-            return new Packed3To32SampleLoader();
-        }
-
-        if (routingFilename.EndsWith(".rf", StringComparison.Ordinal))
-        {
-            return new Float32SampleLoader();
-        }
-
-        if (routingFilename.EndsWith(".s16", StringComparison.Ordinal))
-        {
-            return new Int16SampleLoader();
-        }
-
-        if (routingFilename.EndsWith(".r16", StringComparison.Ordinal)
-            || routingFilename.EndsWith(".u16", StringComparison.Ordinal))
-        {
-            return new UInt16SampleLoader();
-        }
-
-        if (routingFilename.EndsWith(".r8", StringComparison.Ordinal)
-            || routingFilename.EndsWith(".u8", StringComparison.Ordinal))
-        {
-            return new UInt8SampleLoader();
-        }
-
-        if (routingFilename.EndsWith(".ldf", StringComparison.Ordinal)
-            || routingFilename.EndsWith(".flac", StringComparison.Ordinal)
-            || routingFilename.EndsWith(".vhs", StringComparison.Ordinal)
-            || routingFilename.EndsWith(".wav", StringComparison.Ordinal)
-            || routingFilename.EndsWith("raw.oga", StringComparison.Ordinal))
-        {
-            if ((routingFilename.EndsWith(".ldf", StringComparison.Ordinal)
-                    || routingFilename.EndsWith(".flac", StringComparison.Ordinal))
-                && RawFlacStreamInfo.TryReadWithWrappedProbe(filename, verifyWrappedInput && preferIndexedStaleRawFlacFallback
-                    && !fastContainerSeeking, out RawFlacStreamInfo info, out verifiedWrappedInput))
+            if (info.SupportsExactLibsndfileSeeking)
             {
-                if (fastContainerSeeking)
-                {
-                    return new FfmpegPcm16SampleLoader(
-                        filename,
-                        fastInputSeek: true,
-                        rewindSize: fastContainerRewindSize);
-                }
-
-                if (info.SupportsExactLibsndfileSeeking)
-                {
-                    return new LibsndfilePcm16SampleLoader(
-                        filename,
-                        preferIndexedStaleRawFlacFallback);
-                }
-
-                if (preferPyAvMappedRawFlacSeeking
-                    && info.SupportsPyAvMappedLibsndfileSeeking)
-                {
-                    return new LibsndfilePcm16SampleLoader(
-                        filename,
-                        new PyAvRawFlacSampleMapper(
-                            info.SampleRateHz,
-                            info.FixedBlockSize!.Value));
-                }
-
-                if (preferIndexedStaleRawFlacFallback && info.IsNativeRfPcm16)
-                {
-                    return new StaleRawFlacFallbackSampleLoader(filename);
-                }
+                return new LibsndfilePcm16SampleLoader(filename, preferIndexedStaleRawFlacFallback);
             }
 
-            return new FfmpegPcm16SampleLoader(
-                filename,
-                fastInputSeek: fastContainerSeeking,
-                rewindSize: fastContainerRewindSize);
+            if (preferPyAvMappedRawFlacSeeking && info.SupportsPyAvMappedLibsndfileSeeking)
+            {
+                return new LibsndfilePcm16SampleLoader(
+                    filename,
+                    new PyAvRawFlacSampleMapper(info.SampleRateHz, info.FixedBlockSize!.Value));
+            }
+
+            if (preferIndexedStaleRawFlacFallback && info.IsNativeRfPcm16)
+            {
+                return new StaleRawFlacFallbackSampleLoader(filename);
+            }
         }
 
-        return new FfmpegStreamSampleLoader([], []);
+        return new FfmpegPcm16SampleLoader(filename, fastContainerSeeking, fastContainerRewindSize);
     }
 
     internal static IRfSampleLoader CreateVhsNativeSource(
@@ -119,72 +88,84 @@ public static class RfLoaderFactory
         bool fastContainerSeeking,
         bool scaleSigned8ToPcm16 = false)
     {
-        if (filename.EndsWith(".raw", StringComparison.OrdinalIgnoreCase))
+        return RfInputFile.Classify(filename, ignoreExtensionCase: true) switch
         {
-            return new Int16SampleLoader();
+            RfInputFormat.Raw => new Int16SampleLoader(),
+            RfInputFormat.S8 => new Int8SampleLoader(scaleSigned8ToPcm16),
+            _ => CreateNative(filename, preferPyAvMappedRawFlacSeeking: false, fastContainerSeeking,
+                ignoreExtensionCase: true)
+        };
+    }
+
+    internal static IRfSampleLoader CreateCudaSource(
+        string filename,
+        bool fastContainerSeeking,
+        int rewindSize,
+        bool allowMappedIndexedFlac)
+    {
+        RfInputFormat format = RfInputFile.Classify(filename, ignoreExtensionCase: true);
+        if (format is RfInputFormat.Raw or RfInputFormat.S16)
+        {
+            return new DirectInt16SampleLoader();
+        }
+        if (format == RfInputFormat.S8)
+        {
+            return new Int8SampleLoader();
+        }
+        if (format == RfInputFormat.Flac && !fastContainerSeeking && allowMappedIndexedFlac
+            && RawFlacStreamInfo.TryRead(filename, out RawFlacStreamInfo info)
+            && info.SupportsPyAvMappedLibsndfileSeeking
+            && info.FixedBlockSize is int blockSize
+            && RawFlacFrameIndex.TryOpen(filename, out RawFlacFrameIndex? frameIndex)
+            && frameIndex is not null)
+        {
+            // Only restart coordinates are mapped. The run still ends at physical EOF.
+            return new FfmpegPcm16SampleLoader(filename, frameIndex,
+                new PyAvRawFlacSampleMapper(info.SampleRateHz, blockSize), rewindSize);
         }
 
-        if (filename.EndsWith(".s8", StringComparison.OrdinalIgnoreCase))
-        {
-            return new Int8SampleLoader(scaleSigned8ToPcm16);
-        }
-
-        return CreateNative(
-            filename,
-            preferPyAvMappedRawFlacSeeking: false,
-            fastContainerSeeking,
-            ignoreExtensionCase: true);
+        return CreateNative(filename, preferPyAvMappedRawFlacSeeking: false,
+            fastContainerSeeking, ignoreExtensionCase: true, fastContainerRewindSize: rewindSize);
     }
 
     public static IRfSampleLoader CreateResampling(string filename, double inputFrequencyMHz)
     {
-        if (filename.EndsWith(".lds", StringComparison.Ordinal) || filename.EndsWith(".r30", StringComparison.Ordinal))
-        {
-            throw new NotSupportedException("File format not supported when resampling: " + filename);
-        }
-
+        RfInputFormat format = GetValidatedResamplingFormat(filename);
         // FFmpeg's s16le-to-s16le path is bit-preserving when no rate conversion is requested.
-        if (inputFrequencyMHz == 40.0 && filename.EndsWith(".s16", StringComparison.Ordinal))
+        if (inputFrequencyMHz == 40.0 && format == RfInputFormat.S16)
         {
             return new Int16SampleLoader();
         }
 
         return new FfmpegStreamSampleLoader(
-            BuildResamplingInputArguments(filename),
+            BuildResamplingInputArguments(format),
             BuildResamplingOutputArguments(inputFrequencyMHz));
     }
 
-    public static IReadOnlyList<string> BuildResamplingInputArguments(string filename)
+    internal static RfInputFormat GetValidatedResamplingFormat(string filename)
     {
-        if (filename.EndsWith(".s16", StringComparison.Ordinal) || filename.EndsWith(".raw", StringComparison.Ordinal))
+        RfInputFormat format = RfInputFile.Classify(filename);
+        if (format is RfInputFormat.PackedLds or RfInputFormat.PackedR30)
         {
-            return ["-f", "s16le"];
+            throw new NotSupportedException("File format not supported when resampling: " + filename);
         }
 
-        if (filename.EndsWith(".r16", StringComparison.Ordinal)
-            || filename.EndsWith(".u16", StringComparison.Ordinal)
-            || filename.EndsWith(".tbc", StringComparison.Ordinal))
-        {
-            return ["-f", "u16le"];
-        }
-
-        if (filename.EndsWith(".rf", StringComparison.Ordinal))
-        {
-            return ["-f", "f32le"];
-        }
-
-        if (filename.EndsWith(".s8", StringComparison.Ordinal))
-        {
-            return ["-f", "s8"];
-        }
-
-        if (filename.EndsWith(".r8", StringComparison.Ordinal) || filename.EndsWith(".u8", StringComparison.Ordinal))
-        {
-            return ["-f", "u8"];
-        }
-
-        return [];
+        return format;
     }
+
+    public static IReadOnlyList<string> BuildResamplingInputArguments(string filename)
+        => BuildResamplingInputArguments(RfInputFile.Classify(filename));
+
+    private static IReadOnlyList<string> BuildResamplingInputArguments(RfInputFormat format)
+        => format switch
+        {
+            RfInputFormat.S16 or RfInputFormat.Raw => ["-f", "s16le"],
+            RfInputFormat.R16 or RfInputFormat.U16 or RfInputFormat.Tbc => ["-f", "u16le"],
+            RfInputFormat.Float32 => ["-f", "f32le"],
+            RfInputFormat.S8 => ["-f", "s8"],
+            RfInputFormat.U8 => ["-f", "u8"],
+            _ => []
+        };
 
     public static IReadOnlyList<string> BuildResamplingOutputArguments(double inputFrequencyMHz)
     {

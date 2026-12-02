@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Rf;
 
@@ -30,19 +29,11 @@ internal static class RealtimePreviewFileDecoder
         cancellationToken.ThrowIfCancellationRequested();
 
         string path = Path.GetFullPath(options.Path);
-        bool useFfmpeg = Path.GetExtension(path).ToLowerInvariant() switch
-        {
-            ".s16" or ".s16le" or ".r16" or ".raw" => false,
-            ".flac" or ".ldf" => true,
-            _ => throw new NotSupportedException("Realtime preview requires signed 16-bit little-endian RF or FLAC.")
-        };
+        bool useContainer = RealtimeRfFileReader.UsesContainer(path);
 
         long target = checked((long)Math.Round(options.Start.TotalSeconds * streamOptions.InputSampleRateHz));
         long position = Math.Max(0, target - (long)(PreviewFileDecoder.PrerollSeconds * streamOptions.InputSampleRateHz));
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var loader = useFfmpeg ? new FfmpegPcm16SampleLoader(path, fastInputSeek: true) : null;
-        if (loader is null)
-            input.Position = checked(position * sizeof(short));
+        using var input = new RealtimeRfFileReader(path, position, useContainer);
 
         int count = 0;
         using var session = new RealtimePreviewSession(streamOptions, fieldSink: field =>
@@ -54,19 +45,7 @@ internal static class RealtimePreviewFileDecoder
         while (count < options.FieldCount)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int readSamples;
-            if (loader is null)
-            {
-                Span<byte> bytes = MemoryMarshal.AsBytes(samples.AsSpan());
-                int read = input.ReadAtLeast(bytes, bytes.Length, false);
-                if ((read & 1) != 0)
-                    throw new InvalidDataException("The RF file ends with an incomplete 16-bit sample.");
-                readSamples = read / sizeof(short);
-            }
-            else if (!loader.TryReadInt16(input, position, samples, out readSamples))
-            {
-                throw new NotSupportedException("Could not read signed 16-bit RF samples from the container.");
-            }
+            int readSamples = input.Read(position, samples);
             if (readSamples == 0)
                 break;
 

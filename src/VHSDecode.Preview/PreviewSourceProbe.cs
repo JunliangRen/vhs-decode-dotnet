@@ -26,30 +26,16 @@ internal static class PreviewSourceProbe
         }
 
         long length = new FileInfo(path).Length;
-        string lower = path.ToLowerInvariant();
-        double? sampleCount = lower switch
-        {
-            _ when lower.EndsWith(".lds", StringComparison.Ordinal) => (length / 5L) * 4.0,
-            _ when lower.EndsWith(".r30", StringComparison.Ordinal) => (length / 4L) * 3.0,
-            _ when lower.EndsWith(".rf", StringComparison.Ordinal) => length / 4.0,
-            _ when lower.EndsWith(".s16", StringComparison.Ordinal)
-                || lower.EndsWith(".r16", StringComparison.Ordinal)
-                || lower.EndsWith(".u16", StringComparison.Ordinal)
-                || lower.EndsWith(".raw", StringComparison.Ordinal) => length / 2.0,
-            _ when lower.EndsWith(".s8", StringComparison.Ordinal)
-                || lower.EndsWith(".r8", StringComparison.Ordinal)
-                || lower.EndsWith(".u8", StringComparison.Ordinal) => length,
-            _ => null
-        };
+        RfInputFormat format = RfInputFile.Classify(path, ignoreExtensionCase: true);
+        double? sampleCount = RfInputFile.GetPreviewRawSampleCount(format, length);
         if (sampleCount.HasValue)
         {
             return sampleCount.Value / inputSampleRateHz;
         }
 
-        if (RawFlacFrameIndex.TryOpen(path, out RawFlacFrameIndex? frameIndex)
-            && frameIndex is not null)
+        if (RfInputFile.TryGetIndexedFlacSampleCount(path, out long indexedSamples))
         {
-            return frameIndex.TotalSamples / inputSampleRateHz;
+            return indexedSamples / inputSampleRateHz;
         }
 
         if (RawFlacSampleCountProbe.TryGetTotalSamples(path, out long flacSamples))
