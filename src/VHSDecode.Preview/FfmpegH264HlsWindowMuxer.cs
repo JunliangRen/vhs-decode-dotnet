@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Globalization;
-using VHSDecode.Core.Processes;
 
 namespace VHSDecode.Preview;
 
@@ -24,92 +22,12 @@ internal sealed class FfmpegH264HlsWindowMuxer
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writeH264);
-        string temporaryDirectory = Path.Combine(
-            Path.GetTempPath(),
-            "vhsdecode-preview-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temporaryDirectory);
-        try
-        {
-            string playlistPath = Path.Combine(temporaryDirectory, "index.m3u8");
-            string initPath = Path.Combine(temporaryDirectory, "init.mp4");
-            string segmentPattern = Path.Combine(temporaryDirectory, "segment-%03d.m4s");
-            using Process process = StartProcess(
-                playlistPath,
-                initPath,
-                segmentPattern,
-                windowIndex);
-            Task<string> stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-            ProcessExitStatus exitStatus;
-            try
-            {
-                writeH264(process.StandardInput.BaseStream);
-                process.StandardInput.Close();
-                exitStatus = process.WaitForExitStatusAsync(cancellationToken).GetAwaiter().GetResult();
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-            catch
-            {
-                ExternalToolProcess.Stop(process);
-                throw;
-            }
-
-            string diagnostic = stderr.GetAwaiter().GetResult();
-            if (exitStatus.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"FFmpeg H.264 copy-mux failed with {ExternalToolProcess.DescribeFailure(exitStatus)}: {diagnostic.Trim()}");
-            }
-            if (!File.Exists(initPath) || !File.Exists(playlistPath))
-            {
-                throw new InvalidOperationException(
-                    "FFmpeg copy-mux completed without the expected fMP4 HLS window.");
-            }
-
-            string[] segmentNames = File.ReadLines(playlistPath)
-                .Select(line => line.Trim())
-                .Where(line => line.Length > 0 && !line.StartsWith('#'))
-                .ToArray();
-            int expectedSegments = _timeline.SegmentCountInWindow(windowIndex);
-            if (segmentNames.Length != expectedSegments)
-            {
-                throw new InvalidOperationException(
-                    $"FFmpeg copy-mux produced {segmentNames.Length} HLS segment(s); expected {expectedSegments}.");
-            }
-
-            int firstGlobal = _timeline.FirstSegmentInWindow(windowIndex);
-            var segments = new List<PreviewMediaSegment>(expectedSegments);
-            for (int local = 0; local < expectedSegments; local++)
-            {
-                string segmentPath = Path.Combine(
-                    temporaryDirectory,
-                    Path.GetFileName(segmentNames[local]));
-                if (!File.Exists(segmentPath))
-                {
-                    throw new InvalidOperationException(
-                        $"FFmpeg copy-mux referenced missing segment '{segmentNames[local]}'.");
-                }
-
-                int global = firstGlobal + local;
-                byte[] data = File.ReadAllBytes(segmentPath);
-                Fmp4TimelineRebaser.RebaseInPlace(
-                    data,
-                    _timeline.WindowStartSeconds(windowIndex));
-                segments.Add(new PreviewMediaSegment(
-                    global,
-                    local,
-                    _timeline.SegmentDurationSeconds(global),
-                    data));
-            }
-
-            return new PreviewSegmentWindow(
-                windowIndex,
-                File.ReadAllBytes(initPath),
-                segments);
-        }
-        finally
-        {
-            DeleteTemporaryDirectory(temporaryDirectory);
-        }
+        const FfmpegHlsWindowMode mode = FfmpegHlsWindowMode.CopyMux;
+        using var files = new FfmpegHlsWindowFiles(mode);
+        string[] arguments = BuildArguments(files.PlaylistPath, files.InitPath, files.SegmentPattern, windowIndex);
+        FfmpegHlsWindowProcess.Write(
+            _ffmpegPath, files.DirectoryPath, arguments, writeH264, cancellationToken, mode);
+        return files.Read(_timeline, windowIndex);
     }
 
     internal string[] BuildArguments(
@@ -136,83 +54,7 @@ internal sealed class FfmpegH264HlsWindowMuxer
             "-an",
             "-c:v", "copy",
             "-frames:v", outputFrames.ToString(CultureInfo.InvariantCulture),
-            "-f", "hls",
-            "-hls_time", segmentDuration,
-            "-hls_list_size", "0",
-            "-hls_playlist_type", "vod",
-            "-hls_segment_type", "fmp4",
-            "-hls_flags", "independent_segments",
-            // FFmpeg versions disagree on whether this is relative to the
-            // playlist or process directory. StartProcess pins both together.
-            "-hls_fmp4_init_filename", Path.GetFileName(initPath),
-            "-hls_segment_filename", segmentPattern,
-            playlistPath
+            .. FfmpegHlsWindowFiles.BuildOutputArguments(playlistPath, initPath, segmentPattern, segmentDuration)
         ];
-    }
-
-    private Process StartProcess(
-        string playlistPath,
-        string initPath,
-        string segmentPattern,
-        int windowIndex)
-    {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = _ffmpegPath,
-            WorkingDirectory = Path.GetDirectoryName(playlistPath)
-                ?? throw new InvalidOperationException("Playlist path has no parent directory."),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardError = true
-        };
-        ExternalToolProcess.Configure(startInfo);
-        foreach (string argument in BuildArguments(
-            playlistPath,
-            initPath,
-            segmentPattern,
-            windowIndex))
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        var process = new Process { StartInfo = startInfo };
-        try
-        {
-            if (!process.Start())
-            {
-                throw new InvalidOperationException("Could not start FFmpeg copy-mux.");
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException
-            or System.ComponentModel.Win32Exception)
-        {
-            process.Dispose();
-            throw new InvalidOperationException(
-                $"Could not start FFmpeg at '{_ffmpegPath}'.",
-                ex);
-        }
-
-        return process;
-    }
-
-    private static void DeleteTemporaryDirectory(string path)
-    {
-        string fullPath = Path.GetFullPath(path);
-        string tempRoot = Path.GetFullPath(Path.GetTempPath())
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        if (!fullPath.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase)
-            || !Path.GetFileName(fullPath).StartsWith(
-                "vhsdecode-preview-",
-                StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Refusing to remove an unexpected preview directory: {fullPath}");
-        }
-        if (Directory.Exists(fullPath))
-        {
-            Directory.Delete(fullPath, recursive: true);
-        }
     }
 }

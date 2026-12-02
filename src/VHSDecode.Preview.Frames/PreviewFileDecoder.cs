@@ -1,4 +1,3 @@
-using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Formats;
@@ -70,9 +69,11 @@ public static class PreviewFileDecoder
         if (!Enum.IsDefined(options.Region))
             throw new ArgumentOutOfRangeException(nameof(options.Region));
 
+        PreviewTbcFilePlan plan = PreviewTbcFilePlan.Create(options, cancellationToken);
         int count = 0;
-        DecodeWindow(options, options.FrameCount, (session, fps, rate, target) =>
+        DecodeWindow(plan, (session, timing) =>
         {
+            var (fps, rate, target) = timing;
             bool full = options.Region == PreviewRegion.FullRaster;
             (int width, int height) = Dimensions(session, options.Region);
             var weaver = new PreviewFrameWeaver(session, width, height, full);
@@ -93,7 +94,7 @@ public static class PreviewFileDecoder
                     fps, active, raster));
                 return ++count == options.FrameCount;
             };
-        }, cancellationToken, options.DecodeThreads);
+        }, cancellationToken);
         return count;
     }
 
@@ -122,10 +123,15 @@ public static class PreviewFileDecoder
 
         int frames = options.FieldCount / 2 + options.FieldCount % 2;
         var input = new PreviewFileOptions(options.Path, options.SourceFormat, options.Standard,
-            options.InputSampleRateHz, options.Start, frames, options.Backend);
-        int count = 0;
-        DecodeWindow(input, frames, (session, fps, rate, target) =>
+            options.InputSampleRateHz, options.Start, frames, options.Backend)
         {
+            DecodeThreads = options.DecodeThreads
+        };
+        PreviewTbcFilePlan plan = PreviewTbcFilePlan.Create(input, cancellationToken);
+        int count = 0;
+        DecodeWindow(plan, (session, timing) =>
+        {
+            var (fps, rate, target) = timing;
             TbcFrameSpec spec = session.TbcFrameSpec;
             var raster = new PreviewRectangle(0, 0, spec.OutputLineLength, spec.OutputLineCount);
             PreviewRectangle active = ActiveFieldRectangle(session);
@@ -149,51 +155,19 @@ public static class PreviewFileDecoder
                     spec.OutputSampleRateHz, zeroIre, converter.OutputScale, raster));
                 return ++count == options.FieldCount;
             };
-        }, cancellationToken, options.DecodeThreads);
+        }, cancellationToken);
         return count;
     }
 
-    private static void DecodeWindow(PreviewFileOptions options, int requestedFrames,
-        Func<DecodeSession, double, double, long, Func<TbcDecodedField, TbcFieldOrderDecision, bool>> createConsumer,
-        CancellationToken cancellationToken, int? decodeThreads = null)
+    private static void DecodeWindow(
+        PreviewTbcFilePlan plan,
+        Func<DecodeSession, PreviewTbcFileTiming, Func<TbcDecodedField, TbcFieldOrderDecision, bool>> createConsumer,
+        CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.Path);
-        ArgumentOutOfRangeException.ThrowIfNegative(options.Start.Ticks);
-        if (!double.IsFinite(options.InputSampleRateHz) || options.InputSampleRateHz <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options.InputSampleRateHz));
-
-        if (options.Backend is not (DspBackend.Automatic or DspBackend.Exact or DspBackend.IppFast or DspBackend.VdspFast or DspBackend.ArmPlFast))
-            throw new ArgumentOutOfRangeException(nameof(options.Backend));
-        DecodeCommandSpec spec = options.SourceFormat switch
-        {
-            PreviewSourceFormat.Vhs => CliSpecs.Vhs,
-            PreviewSourceFormat.LaserDisc => CliSpecs.LaserDisc,
-            _ => throw new ArgumentOutOfRangeException(nameof(options.SourceFormat))
-        };
-        bool pal = options.Standard switch
-        {
-            PreviewVideoStandard.Ntsc => false,
-            PreviewVideoStandard.Pal => true,
-            _ => throw new ArgumentOutOfRangeException(nameof(options.Standard))
-        };
-
-        cancellationToken.ThrowIfCancellationRequested();
-        FileDecodeRequest request = FileDecodeRequest.ForPreviewFile(spec, Path.GetFullPath(options.Path),
-            pal, options.InputSampleRateHz, options.Backend, decodeThreads);
-        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(request);
-        double targetSeconds = options.Start.TotalSeconds;
-        double decodeStartSeconds = Math.Max(0, targetSeconds - PrerollSeconds);
-        int prerollFrames = checked((int)Math.Ceiling((targetSeconds - decodeStartSeconds) * 30));
-        int frames = checked(requestedFrames + prerollFrames + 8);
-        FileDecodeRequest window = template.ForWindow(decodeStartSeconds,
-            options.InputSampleRateHz, frames);
-        using DecodeSession session = DecodeSessionFactory.CreateForPreview(window, pinnedApproxProviderSelection: null);
+        using DecodeSession session = DecodeSessionFactory.CreateForPreview(plan.Window, pinnedApproxProviderSelection: null);
         using var input = new FileStream(session.InputFile, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        double fps = session.Parameters.SysParams.GetProperty("FPS").GetDouble();
-        double rate = session.DecodeSampleRateHz;
-        long target = checked((long)Math.Round(targetSeconds * rate, MidpointRounding.AwayFromZero));
-        var consume = createConsumer(session, fps, rate, target);
+        var consume = createConsumer(session, plan.ResolveTiming(session));
         bool stop = false;
         var engine = new TbcFieldSequenceDecodeEngine(cancellationToken: cancellationToken);
         _ = engine.DecodeToSink(session, input, writes =>
@@ -205,7 +179,7 @@ public static class PreviewFileDecoder
                 cancellationToken.ThrowIfCancellationRequested();
                 stop = consume(field, order);
             }
-        }, () => stop, checked(frames * 2));
+        }, () => stop, plan.MaximumFields);
     }
 
     internal static (int Width, int Height) Dimensions(string system)

@@ -6,10 +6,9 @@ public sealed class PreviewSegmentCache : IAsyncDisposable
     private readonly int _capacity;
     private readonly object _gate = new();
     private readonly Dictionary<int, CacheEntry> _entries = [];
-    private readonly Dictionary<int, InflightEntry> _inflight = [];
+    private readonly Dictionary<int, PendingWindow> _pending = [];
     private readonly LinkedList<int> _lru = [];
-    private readonly CancellationTokenSource _shutdown = new();
-    private bool _disposed;
+    private Task? _close;
 
     public PreviewSegmentCache(IPreviewSegmentProvider provider, int capacity)
     {
@@ -23,50 +22,47 @@ public sealed class PreviewSegmentCache : IAsyncDisposable
     {
         while (true)
         {
-            InflightEntry? entry = null;
-            Task<PreviewSegmentWindow>? abandonedGeneration = null;
+            PendingWindow entry;
+            bool start = false;
+            bool abandoned;
             lock (_gate)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
+                ObjectDisposedException.ThrowIf(_close is not null, this);
                 if (_entries.TryGetValue(windowIndex, out CacheEntry? cached))
                 {
-                    Touch(cached);
+                    _lru.Remove(cached.Node);
+                    _lru.AddFirst(cached.Node);
                     return cached.Window;
                 }
 
-                if (_inflight.TryGetValue(windowIndex, out entry))
+                if (!_pending.TryGetValue(windowIndex, out entry!))
                 {
-                    if (entry.Abandoned)
-                    {
-                        abandonedGeneration = entry.GenerationTask;
-                    }
-                    else
-                    {
-                        entry.WaiterCount++;
-                    }
+                    entry = new PendingWindow();
+                    _pending.Add(windowIndex, entry);
+                    start = true;
                 }
-                else
+
+                abandoned = entry.Abandoned;
+                if (!abandoned)
                 {
-                    var generationCancellation = CancellationTokenSource
-                        .CreateLinkedTokenSource(_shutdown.Token);
-                    entry = new InflightEntry(generationCancellation)
-                    {
-                        WaiterCount = 1
-                    };
-                    _inflight.Add(windowIndex, entry);
-                    entry.GenerationTask = GenerateAndStoreAsync(windowIndex, entry);
+                    entry.Waiters++;
                 }
             }
 
-            if (abandonedGeneration is not null)
+            if (start)
+            {
+                _ = GenerateAsync(windowIndex, entry);
+            }
+
+            if (abandoned)
             {
                 try
                 {
-                    await abandonedGeneration.ConfigureAwait(false);
+                    await entry.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // A new waiter retries after the abandoned generation drains.
+                    // The abandoned result cannot be used. Retry once the producer drains.
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -75,145 +71,188 @@ public sealed class PreviewSegmentCache : IAsyncDisposable
 
             try
             {
-                return await entry!.GenerationTask
-                    .WaitAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                return await entry.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
             {
-                ReleaseWaiter(windowIndex, entry!);
+                ReleaseWaiter(windowIndex, entry);
             }
         }
     }
 
-    private async Task<PreviewSegmentWindow> GenerateAndStoreAsync(
-        int windowIndex,
-        InflightEntry entry)
+    private async Task GenerateAsync(int windowIndex, PendingWindow entry)
     {
+        PreviewSegmentWindow? window = null;
+        Exception? failure = null;
         try
         {
-            PreviewSegmentWindow window = await _provider.GenerateWindowAsync(
-                windowIndex,
-                entry.GenerationCancellation.Token).ConfigureAwait(false);
-            lock (_gate)
-            {
-                if (_disposed)
-                {
-                    return window;
-                }
-
-                if (!_entries.ContainsKey(windowIndex))
-                {
-                    LinkedListNode<int> node = _lru.AddFirst(windowIndex);
-                    _entries.Add(windowIndex, new CacheEntry(window, node));
-                    while (_entries.Count > _capacity)
-                    {
-                        LinkedListNode<int> oldest = _lru.Last!;
-                        _lru.RemoveLast();
-                        _entries.Remove(oldest.Value);
-                    }
-                }
-            }
-
-            return window;
+            window = await _provider.GenerateWindowAsync(windowIndex, entry.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
         }
         finally
         {
-            lock (_gate)
-            {
-                if (_inflight.TryGetValue(windowIndex, out InflightEntry? current)
-                    && ReferenceEquals(current, entry))
-                {
-                    _inflight.Remove(windowIndex);
-                }
-            }
-
-            entry.GenerationCancellation.Dispose();
+            await entry.RetireAsync().ConfigureAwait(false);
         }
-    }
 
-    private void ReleaseWaiter(int windowIndex, InflightEntry entry)
-    {
-        bool cancelGeneration = false;
         lock (_gate)
         {
-            if (_inflight.TryGetValue(windowIndex, out InflightEntry? current)
-                && ReferenceEquals(current, entry))
+            if (_close is null && !entry.Abandoned && failure is null)
             {
-                entry.WaiterCount--;
-                cancelGeneration = entry.WaiterCount == 0
-                    && !entry.GenerationTask.IsCompleted;
-                if (cancelGeneration)
-                {
-                    entry.Abandoned = true;
-                }
+                Store(windowIndex, window!);
             }
-        }
 
-        if (cancelGeneration)
+            // Publish before removing the slot, so close also drains request delivery.
+            if (failure is OperationCanceledException canceled)
+            {
+                entry.Completion.SetCanceled(canceled.CancellationToken);
+            }
+            else if (failure is not null)
+            {
+                entry.Completion.SetException(failure);
+                // The producer may have failed after its last waiter disconnected.
+                _ = entry.Task.Exception;
+            }
+            else
+            {
+                entry.Completion.SetResult(window!);
+            }
+
+            _pending.Remove(windowIndex);
+        }
+    }
+
+    private void Store(int windowIndex, PreviewSegmentWindow window)
+    {
+        _entries.Add(windowIndex, new CacheEntry(window, _lru.AddFirst(windowIndex)));
+        if (_entries.Count > _capacity)
         {
-            try
-            {
-                entry.GenerationCancellation.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The generation completed between the waiter release and cancellation.
-            }
+            LinkedListNode<int> oldest = _lru.Last!;
+            _lru.RemoveLast();
+            _entries.Remove(oldest.Value);
         }
     }
 
-    private void Touch(CacheEntry entry)
+    private void ReleaseWaiter(int windowIndex, PendingWindow entry)
     {
-        _lru.Remove(entry.Node);
-        _lru.AddFirst(entry.Node);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        Task[] inflight;
         lock (_gate)
         {
-            if (_disposed)
+            if (!_pending.TryGetValue(windowIndex, out PendingWindow? current)
+                || !ReferenceEquals(current, entry)
+                || --entry.Waiters != 0)
             {
                 return;
             }
 
-            _disposed = true;
-            inflight = [.. _inflight.Values.Select(entry => entry.GenerationTask)];
+            entry.Abandoned = true;
+        }
+
+        entry.Cancel();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        PendingWindow[] pending;
+        TaskCompletionSource completion;
+        lock (_gate)
+        {
+            if (_close is not null)
+            {
+                return new ValueTask(_close);
+            }
+
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _close = completion.Task;
+            pending = [.. _pending.Values];
             _entries.Clear();
             _lru.Clear();
         }
 
-        _shutdown.Cancel();
+        _ = FinishAsync(pending, completion);
+        return new ValueTask(completion.Task);
+    }
+
+    private async Task FinishAsync(PendingWindow[] pending, TaskCompletionSource completion)
+    {
+        foreach (PendingWindow entry in pending)
+        {
+            entry.Cancel();
+        }
 
         try
         {
-            await Task.WhenAll(inflight).ConfigureAwait(false);
+            await Task.WhenAll(pending.Select(entry => entry.Task)).ConfigureAwait(false);
         }
         catch (Exception)
         {
-            // Requests observe generation failures; disposal only drains outstanding work.
+            // Generation failures are reported to callers. Disposal only drains them.
         }
-        finally
+
+        try
         {
-            _shutdown.Dispose();
             await _provider.DisposeAsync().ConfigureAwait(false);
+            completion.SetResult();
+        }
+        catch (Exception exception)
+        {
+            completion.SetException(exception);
         }
     }
 
-    private sealed record CacheEntry(
-        PreviewSegmentWindow Window,
-        LinkedListNode<int> Node);
+    private sealed record CacheEntry(PreviewSegmentWindow Window, LinkedListNode<int> Node);
 
-    private sealed class InflightEntry(CancellationTokenSource generationCancellation)
+    private sealed class PendingWindow
     {
-        internal CancellationTokenSource GenerationCancellation { get; } = generationCancellation;
+        private readonly object _gate = new();
+        private readonly CancellationTokenSource _cancellation = new();
+        private Task? _cancel;
+        private bool _retired;
 
-        internal Task<PreviewSegmentWindow> GenerationTask { get; set; } = null!;
+        internal TaskCompletionSource<PreviewSegmentWindow> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal int WaiterCount { get; set; }
-
+        internal Task<PreviewSegmentWindow> Task => Completion.Task;
+        internal CancellationToken Token => _cancellation.Token;
+        internal int Waiters { get; set; }
         internal bool Abandoned { get; set; }
+
+        internal void Cancel()
+        {
+            lock (_gate)
+            {
+                if (!_retired)
+                {
+                    _cancel ??= _cancellation.CancelAsync();
+                }
+            }
+        }
+
+        internal async ValueTask RetireAsync()
+        {
+            Task? cancel;
+            lock (_gate)
+            {
+                _retired = true;
+                cancel = _cancel;
+            }
+
+            try
+            {
+                if (cancel is not null)
+                {
+                    await cancel.ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+                // Provider cancellation callbacks cannot retain an abandoned window.
+            }
+            finally
+            {
+                _cancellation.Dispose();
+            }
+        }
     }
 }

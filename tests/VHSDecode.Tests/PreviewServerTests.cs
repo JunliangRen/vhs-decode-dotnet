@@ -1533,14 +1533,16 @@ public sealed class PreviewServerTests
 
             var exactProvider = new FakeProvider(
                 new PreviewTimeline(4.0, 25.0, 2.0, 1));
-            await Assert.ThrowsAnyAsync<IOException>(() => PreviewHttpServer.StartAsync(
-                exactProvider,
-                new PreviewServerOptions
-                {
-                    Port = occupiedPort,
-                    PortFallbackCount = 0
-                },
-                cancellationToken));
+            Exception? failure = await Record.ExceptionAsync(async () =>
+            {
+                await using PreviewHttpServer exactServer = await PreviewHttpServer.StartAsync(
+                    exactProvider,
+                    new PreviewServerOptions { Port = occupiedPort, PortFallbackCount = 0 },
+                    cancellationToken);
+            });
+            Assert.True(failure is IOException
+                || (OperatingSystem.IsWindows() && failure is SocketException { SocketErrorCode: SocketError.AccessDenied }),
+                $"Expected an occupied-port bind error, got {failure}.");
         }
         finally
         {
