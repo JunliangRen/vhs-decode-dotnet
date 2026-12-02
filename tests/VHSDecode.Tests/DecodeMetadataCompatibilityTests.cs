@@ -37,7 +37,7 @@ public sealed class DecodeMetadataCompatibilityTests
                 system,
                 tapeFormat,
                 Path.Combine(tempDirectory, "capture"));
-            JsonObject header = TbcOutputMetadataWriter.BuildHeader(session, fieldCount: 1);
+            JsonObject header = TbcMetadataProjection.BuildHeader(session, fieldCount: 1);
             JsonObject videoParameters = header["videoParameters"]?.AsObject()
                 ?? throw new InvalidOperationException("The metadata header did not contain video parameters.");
             Assert.Equal("PAL", videoParameters["system"]?.GetValue<string>());
@@ -61,7 +61,7 @@ public sealed class DecodeMetadataCompatibilityTests
     public void VhsNtscFallbackFieldPhaseUsesDetectedParityLikeV040()
     {
         using DecodeSession session = CreateVhsSession("NTSC", "VHS", "phase");
-        var builder = new TbcOutputMetadataWriter.FieldObjectBuilder(session);
+        var builder = new TbcMetadataProjection.FieldObjectBuilder(session);
         TbcFieldOrderDecision correctedDecision = BuildDecision(
             seqNo: 2,
             isFirstField: false,
@@ -80,7 +80,7 @@ public sealed class DecodeMetadataCompatibilityTests
     public void ProgressiveFieldCorrectionForcesSyncConfidenceTenLikeV040(int decodeFaults)
     {
         using DecodeSession session = CreateVhsSession("NTSC", "VHS", "sync-confidence");
-        var builder = new TbcOutputMetadataWriter.FieldObjectBuilder(session);
+        var builder = new TbcMetadataProjection.FieldObjectBuilder(session);
 
         JsonObject corrected = builder.Add(
             BuildField() with { SyncConfidence = 5 },

@@ -15226,13 +15226,13 @@ public void TbcMetadataWriterEmitsLdUpstreamFields()
         ]));
         ushort normalLine19Code = verboseSession.VideoOutput.ConvertHz(verboseSession.VideoOutput.IreToHz(70.0));
         AssertFalse((bool)InvokePrivateStaticMethod(
-            typeof(TbcOutputMetadataWriter),
+            typeof(TbcVitsMetrics),
             "IsNtscLine19ColorGateValid",
             Enumerable.Repeat(normalLine19Code, 32).ToArray(),
             0,
             32)!);
         AssertTrue((bool)InvokePrivateStaticMethod(
-            typeof(TbcOutputMetadataWriter),
+            typeof(TbcVitsMetrics),
             "IsNtscLine19ColorGateValid",
             Enumerable.Repeat((ushort)70, 32).ToArray(),
             0,
@@ -15480,7 +15480,7 @@ public void TbcMetadataWriterMatchesNumpyFloat64StandardDeviation()
 {
     double repeatedValue = BitConverter.UInt64BitsToDouble(0x40605381BDD2B899UL);
     double[] repeatedValues = Enumerable.Repeat(repeatedValue, 887).ToArray();
-    double standardDeviation = TbcOutputMetadataWriter.StandardDeviationNumpyFloat64(repeatedValues);
+    double standardDeviation = TbcVitsMetrics.StandardDeviationNumpyFloat64(repeatedValues);
     AssertEqual(0x3D20000000000000UL, BitConverter.DoubleToUInt64Bits(standardDeviation));
 
     string tempDirectory = Path.Combine(Path.GetTempPath(), "vhsdecode-dotnet-tests-" + Guid.NewGuid().ToString("N"));

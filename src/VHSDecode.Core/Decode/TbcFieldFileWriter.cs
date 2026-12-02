@@ -169,7 +169,7 @@ internal sealed class TbcFieldFileWriter : IDisposable
     {
         if (_metadata.FieldCount == 0)
         {
-            TbcOutputMetadataWriter.ValidatePcmAudioParameters(_session);
+            TbcMetadataProjection.ValidatePcmAudioParameters(_session);
             _metadata.LeaveIncompleteJson();
         }
         else

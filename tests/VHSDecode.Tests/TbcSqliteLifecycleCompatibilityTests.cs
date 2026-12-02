@@ -393,7 +393,7 @@ public sealed class TbcSqliteLifecycleCompatibilityTests
         {
             string databasePath = Path.Combine(tempDirectory, "capture.tbc.db");
             using DecodeSession session = CreateSession("vhs", Path.Combine(tempDirectory, "capture"));
-            var builder = new TbcOutputMetadataWriter.FieldObjectBuilder(session);
+            var builder = new TbcMetadataProjection.FieldObjectBuilder(session);
             using var writer = new TbcSqliteMetadataWriter.SequenceWriter(session, databasePath);
 
             writer.Add(

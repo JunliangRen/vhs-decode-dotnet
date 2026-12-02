@@ -31,7 +31,7 @@ public sealed class LaserDiscVitsReductionCompatibilityTests
         Assert.InRange(lastDelta, -5_000, 5_000);
         samples[start + length - 1] = (ushort)(47_616 + lastDelta);
 
-        IReadOnlyDictionary<string, double> metrics = TbcOutputMetadataWriter.ComputeBasicVitsMetrics(
+        IReadOnlyDictionary<string, double> metrics = TbcVitsMetrics.ComputeBasicVitsMetrics(
             session,
             CreateField(samples, isFirstField: true),
             isFirstField: true);
@@ -51,7 +51,7 @@ public sealed class LaserDiscVitsReductionCompatibilityTests
         samples[start + 143] = 14_912;
         Array.Fill(samples, (ushort)14_915, start + 144, 143);
 
-        IReadOnlyDictionary<string, double> metrics = TbcOutputMetadataWriter.ComputeBasicVitsMetrics(
+        IReadOnlyDictionary<string, double> metrics = TbcVitsMetrics.ComputeBasicVitsMetrics(
             session,
             CreateField(samples, isFirstField: true),
             isFirstField: true);
@@ -68,7 +68,7 @@ public sealed class LaserDiscVitsReductionCompatibilityTests
         Assert.Equal(355, length);
         Array.Fill(samples, (ushort)294, start, 71);
 
-        IReadOnlyDictionary<string, double> metrics = TbcOutputMetadataWriter.ComputeBasicVitsMetrics(
+        IReadOnlyDictionary<string, double> metrics = TbcVitsMetrics.ComputeBasicVitsMetrics(
             session,
             CreateField(samples, isFirstField: false),
             isFirstField: false);
@@ -82,7 +82,7 @@ public sealed class LaserDiscVitsReductionCompatibilityTests
         using DecodeSession session = CreateSession("--PAL");
         ushort[] samples = new ushort[session.TbcFrameSpec.FieldSampleCount];
 
-        IReadOnlyDictionary<string, double> metrics = TbcOutputMetadataWriter.ComputeBasicVitsMetrics(
+        IReadOnlyDictionary<string, double> metrics = TbcVitsMetrics.ComputeBasicVitsMetrics(
             session,
             CreateField(samples, isFirstField: true),
             isFirstField: true);
