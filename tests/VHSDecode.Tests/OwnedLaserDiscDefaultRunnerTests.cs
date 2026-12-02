@@ -11,13 +11,11 @@ namespace VHSDecode.Tests;
 
 public sealed class OwnedLaserDiscDefaultRunnerTests
 {
-    private delegate DecodeSession OwnedSessionFactory(ParsedCommand command, out OwnedReader? reader);
     private delegate TbcDecodedField? FieldRead(
         DecodeSession session, Stream input, long begin, int length, int number, bool retainChroma,
         bool overlapLaserDiscRenderDropout);
-    private static readonly OwnedSessionFactory CreateOwned = typeof(DecodeRunner)
-        .GetMethod("CreatePrivateDefaultRunnerSession", BindingFlags.NonPublic | BindingFlags.Static)!
-        .CreateDelegate<OwnedSessionFactory>();
+    private static DecodeSession CreateOwned(ParsedCommand command, out OwnedReader? reader)
+        => DecodeFileExecution.CreatePrivateDefaultRunnerSession(command, isRequestedExact: false, out reader);
 
     [Fact(DisplayName = "Only the public default Runner has the owned factory identity and ordinary reader stays unique")]
     public void DefaultIdentityAndOrdinaryReaderRemainDistinct()

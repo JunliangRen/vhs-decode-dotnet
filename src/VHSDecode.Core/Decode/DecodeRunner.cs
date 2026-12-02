@@ -4,13 +4,10 @@ using VHSDecode.Core.Dsp.CudaFast;
 using VHSDecode.Core.Dsp.Ipp;
 using VHSDecode.Core.Formats;
 using VHSDecode.Core.HiFi;
-using VHSDecode.Core.Rf;
 using VHSDecode.Core.Tbc;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.X86;
 
 namespace VHSDecode.Core.Decode;
 
@@ -59,48 +56,6 @@ public sealed class DecodeRunner
         _cudaFastRunner = cudaFastRunner;
         _laserDiscCudaEfmFactory = laserDiscCudaEfmFactory ?? CudaFastNativeRuntime.CreateLaserDiscEfm;
         _laserDiscCudaVideoFactory = laserDiscCudaVideoFactory ?? CudaFastNativeRuntime.CreateLaserDiscVideo;
-    }
-
-    // Only the public default Runner has this factory identity. Ordinary
-    // construction finishes first; no publicly obtainable session is changed.
-    private static DecodeSession CreatePrivateDefaultRunnerSession(
-        ParsedCommand command,
-        out RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? ownedReader)
-        => CreatePrivateDefaultRunnerSessionCore(command, isRequestedExact: false, out ownedReader);
-
-    private static DecodeSession CreatePrivateDefaultRunnerSessionCore(
-        ParsedCommand command,
-        bool isRequestedExact,
-        out RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? ownedReader)
-    {
-        ownedReader = null;
-        bool considerExactRfSix = isRequestedExact && command.Spec == CliSpecs.LaserDisc
-            && command.GetSource("threads") == ParsedOptionSource.ExplicitValue
-            && command.Get<BigInteger>("threads") == 6 && command.Get<BigInteger>("length") > 50
-            && command.GetSource("ignoreleadout") == ParsedOptionSource.Default
-            && command.Values.TryGetValue("ignoreleadout", out object? ignoreLeadOut) && ignoreLeadOut is false
-            && command.InputFile != "-" && OperatingSystem.IsWindows()
-            && RuntimeInformation.ProcessArchitecture == Architecture.X64 && Avx2.IsSupported && Fma.IsSupported
-            && HasStandardLaserDiscReadAheadOptions(command);
-        DecodeSession session = considerExactRfSix
-            ? DecodeSessionFactory.CreateForPrivateExactLaserDiscRfSix(command)
-            : DecodeSessionFactory.Create(command);
-        try
-        {
-            if (session.Spec.Name == "ld"
-                && !session.ExecutionOptions.SuppressFileOutputs
-                && session.TbcFieldDecoder.CanOmitEnvelopeForImmediateLaserDiscField)
-            {
-                ownedReader = session.StreamDecoder.TryCreateOwnedImmediateLaserDiscFieldReader();
-            }
-            return session;
-        }
-        catch
-        {
-            try { session.Dispose(); }
-            catch { /* Preserve private setup's primary failure. */ }
-            throw;
-        }
     }
 
     public int Run(
@@ -212,307 +167,21 @@ public sealed class DecodeRunner
 
             command = ResolveDefaultDspBackend(command);
             var runtimeReporter = new DecodeRuntimeReporter(output, error);
-            DecodeSession? session = null;
-            IVhsCudaRealFft? currentVhsCudaFft = null;
+            var execution = new DecodeFileExecution(
+                _engineFactory,
+                _cudaFastRunner,
+                _laserDiscCudaEfmFactory,
+                _laserDiscCudaVideoFactory,
+                ReferenceEquals(_engineFactory, DefaultEngineFactory));
             try
             {
-                DspBackend dspBackend = DspBackendParser.Parse(
-                    command.Get<string>("dsp_backend"));
-                ApproxProviderResolver.EnsureOptionCompatible(
-                    dspBackend,
-                    command.GetSource("approx_provider")
-                        != ParsedOptionSource.Default);
-                ApproxResamplerResolver.EnsureOptionCompatible(
-                    dspBackend,
-                    command.GetSource("approx_resampler")
-                        != ParsedOptionSource.Default);
-                ApproxPrecisionResolver.EnsureOptionCompatible(
-                    dspBackend,
-                    command.GetSource("approx_precision")
-                        != ParsedOptionSource.Default);
-                bool cudaFastVhsCurrent = dspBackend == DspBackend.CudaFast
-                    && CudaFastDecodeRunner.IsCurrentVhsCommand(command);
-                TbcFieldSequenceDecodeResult result;
-                if (dspBackend == DspBackend.CudaFast && !cudaFastLaserDisc && !cudaFastVhsCurrent)
-                {
-                    result = _cudaFastRunner.TryDecodeAndWrite(
-                        command,
-                        output,
-                        cancellationToken);
-                }
-                else
-                {
-                    RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? ownedReader = null;
-                    ParsedCommand sessionCommand = cudaFastLaserDisc || cudaFastVhsCurrent
-                        ? CreateManagedCudaComplementCommand(command)
-                        : command;
-                    if (cudaFastVhsCurrent)
-                    {
-                        CudaFastDecodeRunner.ValidateCurrentCommand(command);
-                        currentVhsCudaFft = CudaFastNativeRuntime.CreateVhsRealFft(
-                            DecodeSessionFactory.DefaultBlockLength, output, cancellationToken);
-                        session = DecodeSessionFactory.CreateForVhsCudaCurrent(sessionCommand, currentVhsCudaFft);
-                        output.WriteLine("CUDA-fast VHS Current: FP64 cuFFT real transforms with managed Current sync, TBC and chroma.");
-                    }
-                    else
-                    {
-                        session = cudaFastLaserDisc || ReferenceEquals(_engineFactory, DefaultEngineFactory)
-                            ? CreatePrivateDefaultRunnerSessionCore(sessionCommand, dspBackend == DspBackend.Exact, out ownedReader)
-                            : DecodeSessionFactory.Create(sessionCommand);
-                    }
-                    // The original requested backend distinguishes CPU Exact from the CUDA complement.
-                    if (ownedReader is not null && command.Spec == CliSpecs.LaserDisc
-                        && !command.Get<bool>("preview_server") && session.System == "NTSC")
-                    {
-                        if (dspBackend == DspBackend.IppFast)
-                        {
-                            ownedReader.EnableCompactCpuPostFmVideoIfSupported();
-                        }
-                        else if (dspBackend == DspBackend.Exact)
-                        {
-                            ownedReader.EnableExactLaserDiscS0ReuseIfSupported();
-                        }
-                    }
-                    if (cudaFastLaserDisc)
-                    {
-                        ownedReader = RequireLaserDiscCudaReader(session, ownedReader);
-                        cancellationToken.ThrowIfCancellationRequested();
-                    }
-
-                    using ILaserDiscCudaEfm? cudaEfm = cudaFastLaserDisc && !cudaFastLaserDiscVideoOnly
-                        ? ownedReader!.AttachCudaEfm(filter => _laserDiscCudaEfmFactory(filter, output, cancellationToken))
-                        : null;
-                    if (cudaEfm is not null)
-                    {
-                        output.WriteLine(cudaEfm.Diagnostic);
-                    }
-
-                    bool requireCudaVideo = cudaFastLaserDiscVideoOnly && !session.RunBounds.RequestedFieldCount.IsZero;
-                    bool standardCudaLdOutput = (requireCudaVideo || cudaEfm is LaserDiscCudaEfm)
-                        && session.RunBounds.RequestedFieldCount > 100
-                        && session.InputFile != "-" && session.TestLdfOutputPath is null
-                        && session.StreamDecoder.WorkerThreads == 4 && session.ChromaOptions is null
-                        && session.ExecutionOptions is
-                        {
-                            SuppressFileOutputs: false, Debug: false, WriteDebugData: false,
-                            VerboseVits: false, UseProfiler: false
-                        }
-                        && session.LaserDiscAudioOptions is
-                        {
-                            DecodeAnalogAudio: true, WritePreEfm: false, WriteRfTbc: false, Ac3: false
-                        };
-                    bool overlapCudaRfHighPass = requireCudaVideo && standardCudaLdOutput
-                        && session.LaserDiscAudioOptions is { DecodeDigitalAudio: false };
-                    using ILaserDiscCudaVideo? cudaVideo = cudaEfm is not null || requireCudaVideo
-                        ? ownedReader!.AttachCudaVideoIfSupported(
-                            () => _laserDiscCudaVideoFactory(session.Filters, output, cancellationToken),
-                            overlapCudaRfHighPass ? cancellationToken : null)
-                        : null;
-                    if (requireCudaVideo && cudaVideo is null)
-                    {
-                        throw new NotSupportedException(
-                            "'cuda-fast' LaserDisc with --noEFM requires compatible NTSC video filters and AVX2/FMA.");
-                    }
-                    if (cudaVideo is not null)
-                    {
-                        output.WriteLine("CUDA-fast LD video: post-FM filtering in eligible RF batches.");
-                    }
-
-                    bool completeCudaMappedReadAhead = false;
-                    if (standardCudaLdOutput && ReferenceEquals(_engineFactory, DefaultEngineFactory)
-                        && OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64
-                        && !command.Get<bool>("lowband")
-                        && session.ExecutionOptions.UpstreamBehaviorProfile == UpstreamBehaviorProfile.V040
-                        && session.TbcFieldDecoder.CanOverlapOwnedLaserDiscRenderDropout
-                        && ownedReader is not null
-                        && (ownedReader.CudaRfHighPassOverlapToken.HasValue
-                            || (session.LaserDiscAudioOptions is { DecodeDigitalAudio: true }
-                                && ownedReader.CanPrepareCudaEfmIppRfFft)))
-                    {
-                        StaleRawFlacFallbackSampleLoader? cudaMappedFallback = null;
-                        if (ownedReader.CanPrepareCudaEfmIppRfFft && HasStandardLaserDiscReadAheadOptions(command))
-                        {
-                            cudaMappedFallback = StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader);
-                        }
-
-                        ownedReader.PrepareCudaIppRfFftOnFirstRead(cancellationToken, cudaMappedFallback);
-                        completeCudaMappedReadAhead = cudaMappedFallback is not null;
-                    }
-
-                    session.RuntimeReporter = runtimeReporter;
-                    DecodeSessionLogWriter.Write(
-                        session,
-                        VhsInitializationDiagnostics.Build(command, session));
-                    if (command.Spec == CliSpecs.Vhs
-                        && command.Get<bool>(CliSpecs.DecodeAt20MspsDestination))
-                    {
-                        DecodeSessionLogWriter.Append(
-                            session,
-                            "INFO",
-                            session.SourceSamplesPerDecodeSample == 2
-                                ? "VHS decode rate: anti-aliased 40-to-20 MSPS."
-                                : "VHS decode rate: native 20 MSPS input.");
-                    }
-                    if (dspBackend == DspBackend.ApproxFast)
-                    {
-                        DecodeSessionLogWriter.Append(
-                            session,
-                            session.ExecutionOptions.ApproxProviderFellBackFromIpp
-                                ? "WARNING"
-                                : "INFO",
-                            FormatApproxDiagnostic(session.ExecutionOptions));
-                    }
-
-                    if (DspBackendKernelPolicy.UsesIpp(
-                        dspBackend,
-                        session.ExecutionOptions.ApproxProvider))
-                    {
-                        DecodeSessionLogWriter.Append(
-                            session,
-                            "INFO",
-                            FormatIppDiagnostic(IppRuntime.RequireAvailable()));
-                    }
-
-                    if (dspBackend == DspBackend.VdspFast)
-                    {
-                        DecodeSessionLogWriter.Append(session, "INFO", "vDSP-fast: Accelerate FP64 VHS real FFT active.");
-                    }
-                    else if (dspBackend == DspBackend.ArmPlFast)
-                    {
-                        DecodeSessionLogWriter.Append(session, "INFO", "ArmPL-fast: Arm Performance Libraries FP64 VHS real FFT active.");
-                    }
-
-                    bool overlapLaserDiscTail = ownedReader is not null
-                        && (dspBackend == DspBackend.Exact
-                            || (dspBackend == DspBackend.IppFast && ownedReader.CompactCpuPostFmVideo
-                                && session.Filters.LdEfm is { Length: 32_768 }
-                                && session.Filters.LdAnalogAudio is not null))
-                        && command.Spec == CliSpecs.LaserDisc
-                        && session.System == "NTSC" && session.InputFile != "-" && session.TestLdfOutputPath is null
-                        && session.DecodeSampleRateHz == 40_000_000.0 && session.BlockLength == 32_768
-                        && session.StreamDecoder.BlockStride == 31_712 && session.StreamDecoder.WorkerThreads == 4
-                        && session.ChromaOptions is null
-                        && session.ExecutionOptions is
-                        {
-                            SuppressFileOutputs: false, Debug: false, WriteDebugData: false,
-                            VerboseVits: false, UseProfiler: false
-                        }
-                        && session.LaserDiscAudioOptions is
-                        {
-                            DecodeDigitalAudio: true, DecodeAnalogAudio: true,
-                            WritePreEfm: false, WriteRfTbc: false, Ac3: false
-                        };
-                    if (overlapLaserDiscTail && dspBackend == DspBackend.IppFast
-                        && session.RunBounds.RequestedFieldCount > 100
-                        && session.DropoutOptions is { Enabled: true, Mode: TbcDropoutDetectionMode.LaserDiscDemod })
-                    {
-                        ownedReader!.EnableCompactRfHighPass();
-                        if (OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64
-                            && session.ExecutionOptions.UpstreamBehaviorProfile == UpstreamBehaviorProfile.V040
-                            && session.StreamDecoder.PrefetchBlocks == 0
-                            && HasStandardLaserDiscReadAheadOptions(command))
-                        {
-                            StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)
-                                ?.EnableMappedReadAhead(cancellationToken);
-                        }
-                    }
-
-                    if (overlapLaserDiscTail && dspBackend == DspBackend.Exact
-                        && ownedReader is { ReuseExactLaserDiscS0: true }
-                        && session.Pipeline.CanProjectOwnedExactLdRawDemod
-                        && session.RunBounds.RequestedFieldCount > 100
-                        && session.DropoutOptions is { Enabled: true, Mode: TbcDropoutDetectionMode.LaserDiscDemod })
-                    {
-                        ownedReader.EnableExactRawDemodMask();
-                    }
-
-                    bool overlapExactBufferedCpuTail = false;
-                    if (overlapLaserDiscTail
-                        && dspBackend == DspBackend.Exact && ownedReader is { ReuseExactLaserDiscS0: true }
-                        && OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64
-                        && session.RunBounds.RequestedFieldCount > 100
-                        && session.ExecutionOptions.UpstreamBehaviorProfile == UpstreamBehaviorProfile.V040
-                        && session.StreamDecoder.PrefetchBlocks == 0
-                        && session.DropoutOptions is { Enabled: true, Mode: TbcDropoutDetectionMode.LaserDiscDemod }
-                        && HasStandardLaserDiscReadAheadOptions(command)
-                        && StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader) is { } exactMappedFallback)
-                    {
-                        exactMappedFallback.EnableMappedReadAhead(cancellationToken);
-                        overlapExactBufferedCpuTail = true;
-                        if (ownedReader.ProjectExactRawDemod)
-                        {
-                            session.Pipeline.EnableOwnedExactPostDemodPairedInverse();
-                            if (session.ExecutionOptions.RequestedThreads == 6)
-                            {
-                                ownedReader.EnableExactMappedRfSix(exactMappedFallback);
-                            }
-                        }
-                    }
-
-                    TbcFieldSequenceDecodeEngine engine = ownedReader is null
-                        ? _engineFactory(cancellationToken)
-                        : TbcFieldSequenceDecodeEngine.CreateForOwnedDefaultImmediateLaserDisc(
-                            ownedReader, cancellationToken, deferCompletionReport: cudaFastLaserDiscVideoOnly,
-                            overlapLaserDiscTail: overlapLaserDiscTail,
-                            completeCudaMappedReadAhead: completeCudaMappedReadAhead,
-                            overlapExactBufferedCpuTail: overlapExactBufferedCpuTail);
-                    result = engine.TryDecodeAndWrite(session);
-                    if (cudaFastLaserDiscVideoOnly && result.Success)
-                    {
-                        long processedBlocks = cudaVideo?.ProcessedBlocks ?? 0;
-                        output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"CUDA LD video blocks: {processedBlocks}"));
-                        if (requireCudaVideo && processedBlocks == 0)
-                        {
-                            result = result with
-                            {
-                                Success = false,
-                                Message = "CUDA-fast LaserDisc with --noEFM found no eligible RF batch for GPU video."
-                            };
-                        }
-                    }
-                    else if (cudaEfm is not null && result.Success)
-                    {
-                        long processedBlocks = cudaEfm.ProcessedBlocks;
-                        if (result.WrittenFieldCount > 0 && processedBlocks == 0)
-                        {
-                            result = result with
-                            {
-                                Success = false,
-                                Message = "CUDA-fast LaserDisc wrote fields without processing any EFM blocks on the GPU."
-                            };
-                        }
-                        else
-                        {
-                            output.WriteLine(string.Create(
-                                CultureInfo.InvariantCulture,
-                                $"CUDA LD EFM blocks: {processedBlocks}"));
-                            output.WriteLine(string.Create(
-                                CultureInfo.InvariantCulture,
-                                $"CUDA LD video blocks: {cudaVideo?.ProcessedBlocks ?? 0}"));
-                        }
-                    }
-                }
-
-                if (result.Success && currentVhsCudaFft is not null)
-                {
-                    long forward = currentVhsCudaFft.ForwardCalls;
-                    long inverse = currentVhsCudaFft.InverseCalls;
-                    output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                        $"CUDA VHS Current FP64 FFTs: {forward} forward, {inverse} inverse."));
-                    if (result.WrittenFieldCount > 0 && (forward == 0 || inverse == 0))
-                    {
-                        result = result with
-                        {
-                            Success = false,
-                            Message = "CUDA-fast VHS Current wrote fields without completing its required GPU FFT stage."
-                        };
-                    }
-                }
+                TbcFieldSequenceDecodeResult result = execution.Execute(
+                    command, output, runtimeReporter, cudaFastLaserDisc, cudaFastLaserDiscVideoOnly, cancellationToken);
 
                 if (result.Success && command.Spec == CliSpecs.Cvbs)
                 {
                     runtimeReporter.WriteCvbsCompletion(
-                        session!.TbcRenderer.CvbsAgcStatistics);
+                        execution.CvbsStatistics);
                 }
                 else if (result.Success)
                 {
@@ -541,14 +210,7 @@ public sealed class DecodeRunner
             }
             finally
             {
-                try
-                {
-                    session?.Dispose();
-                }
-                finally
-                {
-                    currentVhsCudaFft?.Dispose();
-                }
+                execution.Dispose();
                 runtimeReporter.WriteStatistics();
             }
         }
@@ -616,10 +278,7 @@ public sealed class DecodeRunner
     }
 
     // Use the managed Exact signal semantics for the stages outside the required CUDA provider.
-    private static ParsedCommand CreateManagedCudaComplementCommand(ParsedCommand command)
-        => WithDspBackend(command, DspBackendParser.ExactValue);
-
-    private static ParsedCommand WithDspBackend(ParsedCommand command, string backend)
+    internal static ParsedCommand WithDspBackend(ParsedCommand command, string backend)
     {
         var values = new Dictionary<string, object?>(command.Values, StringComparer.Ordinal)
         {
@@ -636,24 +295,6 @@ public sealed class DecodeRunner
                 || (command.GetSource(option.Destination) == ParsedOptionSource.Default
                     && command.Values.TryGetValue(option.Destination, out object? value)
                     && Equals(value, option.DefaultValue)));
-
-    private static RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader RequireLaserDiscCudaReader(
-        DecodeSession session,
-        RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? ownedReader)
-    {
-        if (session.System != "NTSC"
-            || session.DecodeSampleRateHz != 40_000_000.0
-            || session.StreamDecoder.BlockLength != 32_768
-            || session.StreamDecoder.BlockStride != 31_712
-            || session.StreamDecoder.WorkerThreads < 2
-            || ownedReader is null)
-        {
-            throw new NotSupportedException(
-                "'cuda-fast' LaserDisc requires the NTSC 40 MSPS immediate field path with at least two RF worker threads.");
-        }
-
-        return ownedReader;
-    }
 
     internal static string FormatIppDiagnostic(IppRuntimeInfo info)
     {
