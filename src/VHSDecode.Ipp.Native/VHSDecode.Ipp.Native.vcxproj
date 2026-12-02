@@ -88,9 +88,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="include\vhsdecode_ipp.h" />
+    <ClInclude Include="src\vhsdecode_ipp_internal.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="src\vhsdecode_ipp.cpp" />
+    <ClCompile Include="src\vhsdecode_ipp_runtime.cpp" />
+    <ClCompile Include="src\vhsdecode_ipp_transforms.cpp" />
+    <ClCompile Include="src\vhsdecode_ipp_filters.cpp" />
+    <ClCompile Include="src\vhsdecode_ipp_vectors.cpp" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="intelipp.static.win-x64" Version="2026.1.0.761" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="runtime" />

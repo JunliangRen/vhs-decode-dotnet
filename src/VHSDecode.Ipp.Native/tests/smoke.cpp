@@ -22,6 +22,33 @@ bool expect_status(int32_t status, const char* operation)
     return false;
 }
 
+bool check_atan2()
+{
+    constexpr int32_t length = 4;
+    const double imaginary[length] = {4.0, 4.0, -4.0, -4.0};
+    const double real[length] = {3.0, -3.0, 3.0, -3.0};
+    double result[length]{};
+
+    if (vhsdecode_ipp_atan2_64f(imaginary, nullptr, result, length) !=
+            VHSDECODE_IPP_STATUS_NULL_POINTER ||
+        vhsdecode_ipp_atan2_64f(imaginary, real, result, 0) !=
+            VHSDECODE_IPP_STATUS_INVALID_ARGUMENT) {
+        std::cerr << "Atan2 argument validation failed\n";
+        return false;
+    }
+    if (!expect_status(vhsdecode_ipp_atan2_64f(imaginary, real, result, length), "Atan2")) {
+        return false;
+    }
+    for (int32_t i = 0; i < length; ++i) {
+        if (!std::isfinite(result[i]) ||
+            std::abs(result[i] - std::atan2(imaginary[i], real[i])) > 1.0e-14) {
+            std::cerr << "Atan2 produced an unexpected result\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool check_round_trip(vhsdecode_ipp_fft64_context* context, int32_t length, double seed)
 {
     std::vector<double> input(static_cast<size_t>(length));
@@ -664,11 +691,20 @@ int main()
     if (!expect_status(vhsdecode_ipp_get_runtime_info(&runtime), "Runtime probe")) {
         return 1;
     }
+    if (runtime.struct_size != sizeof(runtime) ||
+        runtime.abi_version != VHSDECODE_IPP_ABI_VERSION) {
+        std::cerr << "Runtime probe ABI mismatch\n";
+        return 1;
+    }
     std::cout << runtime.ipp_name << ' ' << runtime.ipp_version
               << " build=" << runtime.ipp_build
               << " target=" << runtime.ipp_target_cpu
               << " enabled-features=0x" << std::hex << runtime.enabled_cpu_features
               << std::dec << '\n';
+
+    if (!check_atan2()) {
+        return 1;
+    }
 
     if (vhsdecode_ipp_fft32_create(12, nullptr) != VHSDECODE_IPP_STATUS_NULL_POINTER) {
         std::cerr << "FFT32 null output-context validation failed\n";
