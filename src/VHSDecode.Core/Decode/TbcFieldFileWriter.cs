@@ -4,14 +4,14 @@ using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
 
+internal readonly record struct TbcPreparedFieldOutput(
+    TbcDecodedField MetadataField,
+    JsonObject FieldInfo,
+    int FieldCount,
+    VideoOutputConverter? OutputConverter);
+
 internal sealed class TbcFieldFileWriter : IDisposable
 {
-    internal readonly record struct PreparedField(
-        TbcDecodedField MetadataField,
-        JsonObject FieldInfo,
-        int FieldCount,
-        VideoOutputConverter? OutputConverter);
-
     private readonly DecodeSession _session;
     private readonly TbcOutputPaths _paths;
     private readonly Stream _tbc;
@@ -78,11 +78,13 @@ internal sealed class TbcFieldFileWriter : IDisposable
     // Open may fail between any two files, or after all files open while starting the worker.
     internal void AbortOpen()
     {
-        _sqlite?.Dispose();
-        _metadata?.Dispose();
-        _laserDiscOutput?.Dispose();
-        _chroma?.Dispose();
-        _tbc?.Dispose();
+        // The constructor's open failure is already primary.
+        Exception? cleanupFailure = null;
+        DisposeResource(_sqlite, ref cleanupFailure);
+        DisposeResource(_metadata, ref cleanupFailure);
+        DisposeResource(_laserDiscOutput, ref cleanupFailure);
+        DisposeResource(_chroma, ref cleanupFailure);
+        DisposeResource(_tbc, ref cleanupFailure);
     }
 
     internal TbcFieldSequenceDecodeResult Complete(bool validateOutputConsistency, ExceptionDispatchInfo? outputFailure)
@@ -158,9 +160,14 @@ internal sealed class TbcFieldFileWriter : IDisposable
 
     public void Dispose()
     {
-        ClosePayloads();
-        _sqlite?.Dispose();
-        _metadata.Dispose();
+        Exception? failure = null;
+        ClosePayloads(ref failure);
+        DisposeResource(_sqlite, ref failure);
+        DisposeResource(_metadata, ref failure);
+        if (failure is not null)
+        {
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        }
     }
 
     internal void WriteSnapshot() => _metadata.WriteSnapshot();
@@ -182,11 +189,11 @@ internal sealed class TbcFieldFileWriter : IDisposable
 
     internal void WriteField(TbcDecodedField field, TbcFieldOrderDecision decision)
     {
-        PreparedField prepared = PrepareField(field, decision);
+        TbcPreparedFieldOutput prepared = PrepareField(field, decision);
         WritePayload(field, prepared);
     }
 
-    internal PreparedField PrepareField(TbcDecodedField field, TbcFieldOrderDecision decision)
+    internal TbcPreparedFieldOutput PrepareField(TbcDecodedField field, TbcFieldOrderDecision decision)
     {
         if (field.Samples.Length != _session.TbcFrameSpec.FieldSampleCount)
         {
@@ -196,11 +203,11 @@ internal sealed class TbcFieldFileWriter : IDisposable
 
         TbcDecodedField metadataField = _laserDiscOutput.WriteBeforeMetadata(field);
         JsonObject fieldInfo = _metadata.Add(metadataField, decision, field);
-        return new PreparedField(
+        return new TbcPreparedFieldOutput(
             metadataField, fieldInfo, _metadata.FieldCount, _metadata.LastOutputConverter);
     }
 
-    internal void WritePayload(TbcDecodedField field, PreparedField prepared)
+    internal void WritePayload(TbcDecodedField field, TbcPreparedFieldOutput prepared)
     {
         _sqlite?.Add(prepared.FieldInfo, prepared.FieldCount, prepared.OutputConverter);
 
@@ -223,7 +230,7 @@ internal sealed class TbcFieldFileWriter : IDisposable
 
             try
             {
-                chromaWrite.GetAwaiter().GetResult();
+                TbcFieldWorkerCompletion.Await(chromaWrite);
             }
             catch when (tbcFailure is not null)
             {
@@ -314,14 +321,36 @@ internal sealed class TbcFieldFileWriter : IDisposable
 
     private void ClosePayloads()
     {
+        Exception? failure = null;
+        ClosePayloads(ref failure);
+        if (failure is not null)
+        {
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+    }
+
+    private void ClosePayloads(ref Exception? failure)
+    {
         if (_payloadsClosed)
         {
             return;
         }
 
         _payloadsClosed = true;
-        _chroma?.Dispose();
-        _tbc.Dispose();
-        _laserDiscOutput.Dispose();
+        DisposeResource(_chroma, ref failure);
+        DisposeResource(_tbc, ref failure);
+        DisposeResource(_laserDiscOutput, ref failure);
+    }
+
+    private static void DisposeResource(IDisposable? resource, ref Exception? failure)
+    {
+        try
+        {
+            resource?.Dispose();
+        }
+        catch (Exception exception)
+        {
+            failure ??= exception;
+        }
     }
 }
