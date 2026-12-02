@@ -88,7 +88,9 @@ $hifiSources = @(
 )
 $sources = @(
     (Join-Path $source 'preview_worker.c'),
-    (Join-Path $source 'realtime_preview_session.c')
+    (Join-Path $source 'realtime_preview_session.c'),
+    (Join-Path $source 'realtime_preview_audio.c'),
+    (Join-Path $source 'realtime_preview_process.c')
 ) + $coreSources + $hifiSources + @(
     (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_ld_rf_analog.c'),
     (Join-Path $source 'gui_ld_efm_frontend.c'), (Join-Path $source 'gui_ld_rf_digital.c'),

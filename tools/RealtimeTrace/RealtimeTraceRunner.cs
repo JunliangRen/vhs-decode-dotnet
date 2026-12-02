@@ -10,7 +10,8 @@ internal sealed class RealtimeTraceRunner
 
     internal TraceCaseResult Run(TraceCase item, string input)
     {
-        if (item.MinimumFields < 0 || item.MinimumAudioFrames < 0 || item.MinimumFinishAudioFrames < 0)
+        if (item.MinimumFields < 0 || item.MinimumAudioFrames < 0 || item.MinimumFinishAudioFrames < 0
+            || item.MinimumOrderedAudioVideoBlocks < 0)
             throw new InvalidDataException($"{item.Name}: case minimum output counts must be nonnegative.");
 
         RealtimePreviewOptions options = item.GetOptions();
@@ -179,6 +180,9 @@ internal sealed class RealtimeTraceRunner
                     finishAudio += frames;
             }
 
+            if (item.MinimumOrderedAudioVideoBlocks > 0)
+                VerifyOrderedAudioVideo(item);
+
             if (item.RequireColorLock && !_calls.Any(static call => call.Operation == TraceOperationKind.Process
                 && call.LockAfter.ColorLocked == true
                 && call.Callbacks.Any(static callback => callback is FieldTrace { CallbackLock.ColorLocked: true })))
@@ -194,6 +198,38 @@ internal sealed class RealtimeTraceRunner
                 throw new InvalidDataException(
                     $"{item.Name}: scenario did not reach required output/lock ({FieldCount} fields, {audio} audio frames, {finishAudio} EOF audio frames).");
             }
+        }
+
+        private void VerifyOrderedAudioVideo(TraceCase item)
+        {
+            const int nativeBlockSamples = 65_536;
+            int combinedBlocks = 0;
+            foreach (TraceCall call in _calls)
+            {
+                // Larger Process calls can legitimately interleave fields and audio
+                // from different native blocks. Check the single-block contract only.
+                if (call.Operation != TraceOperationKind.Process || call.Samples is not (> 0 and <= nativeBlockSamples))
+                    continue;
+
+                bool sawAudio = false;
+                bool sawVideo = false;
+                foreach (TraceCallback callback in call.Callbacks)
+                {
+                    if (callback is FieldTrace)
+                        sawVideo = true;
+                    if (callback is AudioTrace)
+                    {
+                        if (sawVideo)
+                            throw new InvalidDataException($"{item.Name}: PCM followed video within the block at {call.FirstSourceSample}.");
+                        sawAudio = true;
+                    }
+                }
+                if (sawAudio && sawVideo)
+                    combinedBlocks++;
+            }
+            if (combinedBlocks < item.MinimumOrderedAudioVideoBlocks)
+                throw new InvalidDataException(
+                    $"{item.Name}: only {combinedBlocks} native-sized blocks delivered both PCM and video, expected at least {item.MinimumOrderedAudioVideoBlocks}.");
         }
 
         internal void VerifyRetainedOutput()

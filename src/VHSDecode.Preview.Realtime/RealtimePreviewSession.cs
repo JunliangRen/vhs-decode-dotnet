@@ -1,6 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
+using static VHSDecode.Preview.RealtimePreviewNative;
 
 namespace VHSDecode.Preview;
 
@@ -61,8 +61,6 @@ public sealed class PreviewAudioBlock
 public sealed class RealtimePreviewSession : IDisposable
 {
     internal const int BlockSamples = 65_536;
-    private const int HalfBandDelay = 15;
-    private const string LibraryName = "vhsdecode_realtime_preview";
     private static readonly NativeFieldCallback FieldCallback = ReceiveField;
     private static readonly NativeAudioCallback AudioCallback = ReceiveAudio;
 
@@ -77,8 +75,8 @@ public sealed class RealtimePreviewSession : IDisposable
         get
         {
             int flags = Volatile.Read(ref _lockFlags);
-            bool video = _state.Options.AudioTrack != PreviewAudioTrack.VhsHiFi;
-            bool audio = _state.Options.AudioTrack != PreviewAudioTrack.None;
+            bool video = _state.Plan.HasVideo;
+            bool audio = _state.Plan.HasAudio;
             return new(video ? (flags & 1) != 0 : null, video ? (flags & 2) != 0 : null,
                 video ? (flags & 4) != 0 : null, audio ? (flags & 8) != 0 : null);
         }
@@ -88,32 +86,22 @@ public sealed class RealtimePreviewSession : IDisposable
         Action<PreviewAudioBlock>? audioSink = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        Validate(options);
-        bool audioOnly = options.AudioTrack == PreviewAudioTrack.VhsHiFi;
-        if (audioOnly && (audioSink is null || fieldSink is not null))
+        RealtimePreviewSessionPlan plan = RealtimePreviewSessionPlan.Resolve(options);
+        if (!plan.HasVideo && (audioSink is null || fieldSink is not null))
             throw new ArgumentException("VHS HiFi preview requires only an audio sink.");
-        if (options.AudioTrack is (PreviewAudioTrack.BetamaxHiFi or PreviewAudioTrack.LaserDiscAnalog or PreviewAudioTrack.LaserDiscDigitalPcm or PreviewAudioTrack.LaserDiscDts or PreviewAudioTrack.LaserDiscAc3Rf) && (audioSink is null || fieldSink is null))
+        if (plan.HasVideo && plan.HasAudio && (audioSink is null || fieldSink is null))
             throw new ArgumentException("Audiovisual preview requires both a field sink and an audio sink.");
-        if (options.AudioTrack == PreviewAudioTrack.None && (fieldSink is null || audioSink is not null))
+        if (!plan.HasAudio && (fieldSink is null || audioSink is not null))
             throw new ArgumentException("Video preview requires only a field sink.");
         if (NativeLibraryFileName is null)
             throw new PlatformNotSupportedException("Realtime preview requires Windows x64 or ARM64, macOS 15+ x64 or ARM64, or Linux x64 or ARM64 with glibc.");
 
-        _state = new CallbackState(options, fieldSink, audioSink);
-        _decoder = Open(options);
+        _state = new CallbackState(plan, fieldSink, audioSink);
+        _decoder = Open(plan);
         _state.Decoder = _decoder;
     }
 
-    internal static string? NativeLibraryFileName => RuntimeInformation.ProcessArchitecture switch
-    {
-        Architecture.X64 or Architecture.Arm64 when OperatingSystem.IsLinux()
-            && !RuntimeInformation.RuntimeIdentifier.StartsWith("linux-musl-", StringComparison.Ordinal)
-            => "libvhsdecode_realtime_preview.so",
-        Architecture.X64 or Architecture.Arm64 when OperatingSystem.IsWindows() => "vhsdecode_realtime_preview.dll",
-        Architecture.X64 or Architecture.Arm64 when OperatingSystem.IsMacOSVersionAtLeast(15)
-            => "libvhsdecode_realtime_preview.dylib",
-        _ => null
-    };
+    internal static string? NativeLibraryFileName => LibraryFileName;
 
     /// <summary>Consumes signed 16-bit mono RF. A discontinuous source position resets decoder history.</summary>
     public void Process(ReadOnlySpan<short> samples, long firstSourceSample, CancellationToken cancellationToken = default)
@@ -221,76 +209,7 @@ public sealed class RealtimePreviewSession : IDisposable
     private void Exit() => Volatile.Write(ref _busy, 0);
 
     internal static void Validate(RealtimePreviewOptions options)
-    {
-        if (!Enum.IsDefined(options.Standard) || !Enum.IsDefined(options.SourceFormat)
-            || !Enum.IsDefined(options.Region) || !Enum.IsDefined(options.AudioTrack)
-            || !Enum.IsDefined(options.BetamaxProfile))
-            throw new ArgumentOutOfRangeException(nameof(options));
-        if (options.DecodeThreads is < 1 or > 64)
-            throw new ArgumentOutOfRangeException(nameof(options.DecodeThreads),
-                "Realtime preview supports 1 to 64 decode threads.");
-        if (options.Cvbs50Ohms && options.SourceFormat != PreviewSourceFormat.Cvbs)
-            throw new NotSupportedException("The 50 ohm preset requires CVBS input.");
-        if (!RealtimePreviewCapabilities.IsSupported(options))
-            throw new NotSupportedException("Unsupported Realtime source, standard, sample rate, Betamax profile or audio track.");
-    }
-
-    private static NativeDecoder Open(RealtimePreviewOptions options)
-    {
-        NativeDecoder decoder;
-        try
-        {
-            if (options.AudioTrack == PreviewAudioTrack.LaserDiscDts && NativeHasDts() == 0)
-                throw new NotSupportedException("LaserDisc DTS requires a native preview built with FFmpeg DCA support (-FfmpegPrefix).");
-            int source = options.SourceFormat switch
-            {
-                PreviewSourceFormat.LaserDisc when options.Standard == PreviewVideoStandard.Pal => 10,
-                PreviewSourceFormat.LaserDisc => 3,
-                PreviewSourceFormat.SVhs => 4,
-                PreviewSourceFormat.SecamVhs => 7,
-                PreviewSourceFormat.MesecamVhs => 8,
-                PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.EdBeta => 9,
-                PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.SuperBeta => 5,
-                PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.SuperBetaHiFi => 6,
-                PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.HiFi
-                    || options.AudioTrack == PreviewAudioTrack.BetamaxHiFi => 2,
-                PreviewSourceFormat.Betamax => 1,
-                _ => 0
-            };
-            decoder = options.SourceFormat == PreviewSourceFormat.Cvbs
-                ? NativeOpenCvbs(options.Standard == PreviewVideoStandard.Pal ? 1 : 0,
-                    options.Region == PreviewRegion.FullRaster ? 1 : 0, (uint)options.InputSampleRateHz,
-                    options.Cvbs50Ohms ? 1 : 0)
-                : NativeOpen(source,
-                options.Standard == PreviewVideoStandard.Pal ? 1 : 0,
-                options.Region == PreviewRegion.FullRaster ? 1 : 0, (uint)options.InputSampleRateHz, (int)options.AudioTrack);
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-            throw new NotSupportedException(
-                "Realtime preview requires an up-to-date native library. Build it with tools/build-realtime-preview-native.ps1.", ex);
-        }
-
-        try
-        {
-            if (decoder.IsInvalid || (options.DecodeThreads > 1 && NativeSetThreads(decoder, options.DecodeThreads) != 1))
-                throw new InvalidOperationException("Could not initialize the Realtime preview decoder.");
-            if (options.IncludeSignalScopes && NativeEnableScope(decoder) != 1)
-                throw new InvalidOperationException("Could not allocate the signal scope buffer.");
-            // Check the lock API before the first block can invoke a host callback.
-            try { _ = NativeLockFlags(decoder); }
-            catch (EntryPointNotFoundException ex)
-            {
-                throw new NotSupportedException("The native Realtime preview library does not support receiver lock status.", ex);
-            }
-            return decoder;
-        }
-        catch
-        {
-            decoder.Dispose();
-            throw;
-        }
-    }
+        => RealtimePreviewSessionPlan.Validate(options);
 
     private static unsafe void ReceiveField(nint context, nint rgba, int width, int rows, int parity,
         ulong start, int activeX, int activeY, int activeWidth, int activeHeight)
@@ -301,9 +220,7 @@ public sealed class RealtimePreviewSession : IDisposable
 
         try
         {
-            long sourceStart = state.Options.InputSampleRateHz == 40_000_000
-                ? Math.Max(0, checked((long)start * 2) - HalfBandDelay)
-                : checked((long)start);
+            long sourceStart = state.Plan.FieldSourceSample(start);
             if (sourceStart < state.MinimumFieldSample)
                 return;
 
@@ -330,10 +247,10 @@ public sealed class RealtimePreviewSession : IDisposable
             }
 
             state.FieldSink!(new PreviewField(bgra, raster, active, parity == 0,
-                TimeSpan.FromSeconds(sourceStart / (double)state.Options.InputSampleRateHz),
-                state.Options.Standard != PreviewVideoStandard.Ntsc ? 50 : 60_000.0 / 1001,
+                TimeSpan.FromSeconds(sourceStart / (double)state.Plan.Options.InputSampleRateHz),
+                state.Plan.FieldsPerSecond,
                 default, default, 0, 0, 0, default(PreviewRectangle),
-                state.Options.IncludeSignalScopes
+                state.Plan.Options.IncludeSignalScopes
                     ? new ReadOnlySpan<short>((void*)NativeScope(state.Decoder!), checked(width * rows * 3)).ToArray()
                     : default));
             state.FieldsRemaining--;
@@ -354,15 +271,10 @@ public sealed class RealtimePreviewSession : IDisposable
         {
             state.Cancellation.ThrowIfCancellationRequested();
             var pcm = new ReadOnlySpan<float>((void*)samples, checked((int)frames * 2));
-            // The last 20 MHz observation was at index end - 1. Convert that
-            // sample center to the source clock, then restore the exclusive end.
-            long sourceEnd = state.Options.InputSampleRateHz == 40_000_000
-                ? Math.Max(0, checked(((long)end - 1) * 2 + 1) - HalfBandDelay)
-                : checked((long)end);
+            long sourceEnd = state.Plan.AudioEndSourceSample(end);
             state.AudioSink!(new PreviewAudioBlock(pcm.ToArray(), sourceEnd,
-                state.Options.InputSampleRateHz, state.Options.AudioTrack is PreviewAudioTrack.LaserDiscDigitalPcm or PreviewAudioTrack.LaserDiscDts ? 44_100 : 48_000, locked != 0,
-                state.Options.AudioTrack == PreviewAudioTrack.LaserDiscAc3Rf
-                    ? state.Options.LaserDiscAc3PresentationDelay : TimeSpan.Zero));
+                state.Plan.Options.InputSampleRateHz, state.Plan.AudioSampleRateHz, locked != 0,
+                state.Plan.AudioPresentationDelay));
         }
         catch (Exception ex)
         {
@@ -370,11 +282,11 @@ public sealed class RealtimePreviewSession : IDisposable
         }
     }
 
-    private sealed class CallbackState(RealtimePreviewOptions options, Action<PreviewField>? fieldSink,
+    private sealed class CallbackState(RealtimePreviewSessionPlan plan, Action<PreviewField>? fieldSink,
         Action<PreviewAudioBlock>? audioSink)
     {
         internal NativeDecoder? Decoder;
-        internal readonly RealtimePreviewOptions Options = options;
+        internal readonly RealtimePreviewSessionPlan Plan = plan;
         internal readonly Action<PreviewField>? FieldSink = fieldSink;
         internal readonly Action<PreviewAudioBlock>? AudioSink = audioSink;
         internal CancellationToken Cancellation;
@@ -390,55 +302,4 @@ public sealed class RealtimePreviewSession : IDisposable
             Error = null;
         }
     }
-
-    private sealed class NativeDecoder : SafeHandleZeroOrMinusOneIsInvalid
-    {
-        public NativeDecoder() : base(ownsHandle: true) { }
-        protected override bool ReleaseHandle()
-        {
-            NativeClose(handle);
-            return true;
-        }
-    }
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void NativeFieldCallback(nint context, nint rgba, int width, int rows, int parity,
-        ulong start, int activeX, int activeY, int activeWidth, int activeHeight);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void NativeAudioCallback(nint context, nint samples, nuint frames, ulong end, int locked);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_lock_flags", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int NativeLockFlags(NativeDecoder decoder);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_has_dts", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int NativeHasDts();
-
-    [DllImport(LibraryName, EntryPoint = "realtime_open_cvbs", CallingConvention = CallingConvention.Cdecl)]
-    private static extern NativeDecoder NativeOpenCvbs(int pal, int full, uint rate, int restore);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_enable_signal", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int NativeEnableScope(NativeDecoder decoder);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_signal", CallingConvention = CallingConvention.Cdecl)]
-    private static extern nint NativeScope(NativeDecoder decoder);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_open_v9", CallingConvention = CallingConvention.Cdecl)]
-    private static extern NativeDecoder NativeOpen(int source, int pal, int full, uint inputRate, int audioTrack);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_set_threads", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int NativeSetThreads(NativeDecoder handle, int threads);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_close", CallingConvention = CallingConvention.Cdecl)]
-    private static extern void NativeClose(nint handle);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_finish", CallingConvention = CallingConvention.Cdecl)]
-    private static extern void NativeFinish(NativeDecoder handle, NativeAudioCallback callback, nint context);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_reset", CallingConvention = CallingConvention.Cdecl)]
-    private static extern void NativeReset(NativeDecoder handle);
-
-    [DllImport(LibraryName, EntryPoint = "realtime_process", CallingConvention = CallingConvention.Cdecl)]
-    private static extern unsafe int NativeProcess(NativeDecoder handle, short* samples, nuint count,
-        ulong position, NativeFieldCallback fieldCallback, NativeAudioCallback audioCallback, nint context);
 }
