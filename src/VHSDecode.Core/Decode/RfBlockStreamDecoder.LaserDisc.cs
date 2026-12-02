@@ -212,7 +212,7 @@ public sealed partial class RfBlockStreamDecoder
                 int ordinal = ordinals[i];
                 RfPipelineBlock block = decodedBlocks[ordinal];
                 LaserDiscCudaVideoChannels output = channels[i];
-                RfBlockDecodePipeline.QuantizeToFloat32InPlace(block.Demodulated.DemodRaw);
+                RfSamplePrecision.QuantizeToFloat32InPlace(block.Demodulated.DemodRaw);
                 decodedBlocks[ordinal] = block with
                 {
                     Demodulated = block.Demodulated with

@@ -67,4 +67,29 @@ internal static class RfSamplePrecision
             output[index] = input[index];
         }
     }
+
+    internal static unsafe void QuantizeToFloat32InPlace(Span<double> values)
+    {
+        int index = 0;
+        if (Avx.IsSupported)
+        {
+            fixed (double* valuesPointer = values)
+            {
+                int vectorizedEnd = values.Length - (values.Length % 4);
+                for (; index < vectorizedEnd; index += 4)
+                {
+                    Avx.Store(
+                        valuesPointer + index,
+                        Avx.ConvertToVector256Double(
+                            Avx.ConvertToVector128Single(
+                                Avx.LoadVector256(valuesPointer + index))));
+                }
+            }
+        }
+
+        for (; index < values.Length; index++)
+        {
+            values[index] = (float)values[index];
+        }
+    }
 }

@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using VHSDecode.Core.Decode;
@@ -11,8 +10,6 @@ namespace VHSDecode.Tests;
 
 public sealed class LaserDiscEfmQuantizationTests
 {
-    private delegate short[] DecodeEfm(ReadOnlySpan<Complex> spectrum, ReadOnlySpan<Complex> filter);
-
     [Theory(DisplayName = "LD EFM direct conversion preserves real-only clamp and cast boundaries")]
     [InlineData(0)]
     [InlineData(1)]
@@ -54,7 +51,7 @@ public sealed class LaserDiscEfmQuantizationTests
         byte[] original = MemoryMarshal.AsBytes(guarded.AsSpan()).ToArray();
         ReadOnlySpan<Complex> input = guarded.AsSpan(2, length);
         short[] expected = ConvertWithRealIntermediate(input);
-        short[] actual = RfBlockDecodePipeline.ConvertEfmSamplesToInt16(input);
+        short[] actual = LaserDiscRfBlockStage.ConvertEfmSamplesToInt16(input);
         Complex[] alteredImaginary = input.ToArray();
         for (int i = 0; i < alteredImaginary.Length; i++)
         {
@@ -63,7 +60,7 @@ public sealed class LaserDiscEfmQuantizationTests
 
         Assert.Equal(length, actual.Length);
         Assert.Equal(expected, actual);
-        Assert.Equal(expected, RfBlockDecodePipeline.ConvertEfmSamplesToInt16(alteredImaginary));
+        Assert.Equal(expected, LaserDiscRfBlockStage.ConvertEfmSamplesToInt16(alteredImaginary));
         Assert.True(original.AsSpan().SequenceEqual(MemoryMarshal.AsBytes(guarded.AsSpan())));
     }
 
@@ -75,13 +72,13 @@ public sealed class LaserDiscEfmQuantizationTests
             .Select(i => new Complex(((i * 7_919L) % 200_003) - 100_001.25, -i))
             .ToArray();
         _ = ConvertWithRealIntermediate(input);
-        _ = RfBlockDecodePipeline.ConvertEfmSamplesToInt16(input);
+        _ = LaserDiscRfBlockStage.ConvertEfmSamplesToInt16(input);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         short[] expected = ConvertWithRealIntermediate(input);
         long referenceAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
         before = GC.GetAllocatedBytesForCurrentThread();
-        short[] actual = RfBlockDecodePipeline.ConvertEfmSamplesToInt16(input);
+        short[] actual = LaserDiscRfBlockStage.ConvertEfmSamplesToInt16(input);
         long actualAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(expected, actual);
@@ -103,9 +100,7 @@ public sealed class LaserDiscEfmQuantizationTests
         }
 
         using RfBlockDecodePipeline pipeline = CreatePipeline(backend);
-        DecodeEfm decode = typeof(RfBlockDecodePipeline).GetMethod(
-                "DecodeEfmBlock", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .CreateDelegate<DecodeEfm>(pipeline);
+        LaserDiscRfBlockStage stage = pipeline.LaserDiscStage;
         using var demodulator = new RfDemodulator(40_000_000.0, backend);
         var spectrum = new Complex[length];
         var filter = new Complex[length];
@@ -120,7 +115,7 @@ public sealed class LaserDiscEfmQuantizationTests
         spectrum[7] = new Complex(double.NegativeInfinity, -0.0);
         Check();
 
-        ArgumentException error = Assert.Throws<ArgumentException>(() => decode(spectrum, filter.AsSpan(1)));
+        ArgumentException error = Assert.Throws<ArgumentException>(() => stage.DecodeEfmBlock(spectrum, filter.AsSpan(1)));
         Assert.Equal("filter", error.ParamName);
 
         void Check()
@@ -134,7 +129,7 @@ public sealed class LaserDiscEfmQuantizationTests
             }
             demodulator.InverseLaserDiscFullSpectrumInPlace(filtered, useDuccExact: false);
             short[] expected = ConvertWithRealIntermediate(filtered);
-            short[] actual = decode(spectrum, filter);
+            short[] actual = stage.DecodeEfmBlock(spectrum, filter);
 
             Assert.Equal(expected, actual);
             Assert.True(originalSpectrum.AsSpan().SequenceEqual(MemoryMarshal.AsBytes(spectrum.AsSpan())));

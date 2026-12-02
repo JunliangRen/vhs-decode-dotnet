@@ -1056,7 +1056,9 @@ public sealed class RfBlockCacheConcurrencyTests
         Assert.Equal(original, clone);
         Assert.Equal(activeHashCode, clone.GetHashCode());
         Assert.Equal(activeDescription, clone.ToString());
-        Assert.DoesNotContain("StreamBlockOutputBuffers", activeDescription, StringComparison.Ordinal);
+        Assert.Equal(
+            $"RfPipelineBlock {{ Input = {original.Input}, Demodulated = {original.Demodulated} }}",
+            activeDescription);
         Assert.Contains(clone, blocks);
         Parallel.For(0, 64, _ => pipeline.ReleaseStreamBlock(clone));
         Assert.Equal(0, pipeline.RetainedStreamOutputBufferSetCount);

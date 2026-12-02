@@ -1,4 +1,5 @@
 using VHSDecode.Core.Decode;
+using VHSDecode.Core.Dsp;
 using Xunit;
 
 namespace VHSDecode.Tests;
@@ -49,7 +50,7 @@ public sealed class RfFloat32QuantizationTests
     {
         double[] expected = values.Select(static value => (double)(float)value).ToArray();
 
-        RfBlockDecodePipeline.QuantizeToFloat32InPlace(values);
+        RfSamplePrecision.QuantizeToFloat32InPlace(values);
 
         Assert.Equal(
             expected.Select(BitConverter.DoubleToUInt64Bits),

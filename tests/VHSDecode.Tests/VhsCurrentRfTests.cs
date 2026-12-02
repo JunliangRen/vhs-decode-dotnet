@@ -18,7 +18,7 @@ public sealed class VhsCurrentRfTests
             5.280330181121826f, 2.391465902328491f, -9.769606590270996f, 3.3485727310180664f
         ];
 
-        Assert.Equal(expected, RfBlockDecodePipeline.DecodeCurrentChromaBlock(input, gain, offset: 2));
+        Assert.Equal(expected, VhsRfChromaDecoder.DecodeCurrentChromaBlock(input, gain, offset: 2));
     }
 
     [Theory]
