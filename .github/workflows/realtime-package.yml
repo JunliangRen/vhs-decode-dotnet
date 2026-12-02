@@ -10,12 +10,14 @@ on:
       - 'src/VHSDecode.Preview/VHSDecode.Preview.csproj'
       - '.github/actions/build-realtime/**'
       - 'tools/RealtimePackageSmoke/**'
+      - 'tools/RealtimeTrace/**'
       - 'tools/build-realtime-preview-native.ps1'
       - 'tools/generate-realtime-pal-rf.py'
       - 'tools/verify-linux-release.py'
       - 'tools/linux-ipp-packages.json'
       - 'tools/sqlite_compatibility.py'
       - 'tests/VHSDecode.Tests/PreviewFrameTests.cs'
+      - 'tests/VHSDecode.Tests/RealtimePreview*Tests.cs'
       - '.github/workflows/realtime-package.yml'
       - 'global.json'
       - 'Directory.Build.props'
@@ -126,7 +128,8 @@ jobs:
           REALTIME_RID: ${{ matrix.rid }}
         run: |
           dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r $env:REALTIME_RID `
-            --filter-class VHSDecode.Tests.PreviewFrameTests --minimum-expected-tests 35 --timeout 10m `
+            --filter 'FullyQualifiedName~VHSDecode.Tests.PreviewFrameTests|FullyQualifiedName~VHSDecode.Tests.RealtimePreview' `
+            --minimum-expected-tests 70 --timeout 10m `
             --report-trx --results-directory "$PWD/realtime-results"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -266,11 +269,59 @@ jobs:
           $app = if ($IsWindows) { './published/RealtimePackageSmoke.exe' } else { './published/RealtimePackageSmoke' }
           & $app $rid $fixture $report
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify packaged Realtime traces and manifest validation
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $published = Join-Path $env:RUNNER_TEMP 'consumer/published'
+          $managed = (Resolve-Path (Join-Path $published 'VHSDecode.Preview.Realtime.dll')).Path
+          $native = (Resolve-Path (Join-Path $published 'vhsdecode_realtime_preview.dll')).Path
+          $traceDir = Join-Path $env:RUNNER_TEMP 'realtime-trace'
+          $fixtureDir = Join-Path $PWD '.artifacts/realtime-trace'
+          $reportDir = Join-Path $PWD 'realtime-trace-results'
+          New-Item -ItemType Directory -Force $fixtureDir, $reportDir | Out-Null
+          $fixture = Join-Path $fixtureDir 'pal-vhs-40msps.s16'
+          Copy-Item -LiteralPath fixture/pal-vhs-40msps.s16 -Destination $fixture
+
+          dotnet build tools/RealtimeTrace/RealtimeTrace.csproj -c Release -o $traceDir "-p:RealtimePreviewAssembly=$managed"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $trace = Join-Path $traceDir 'RealtimeTrace.dll'
+          $manifest = 'tools/RealtimeTrace/pal-vhs.json'
+          $first = Join-Path $reportDir 'repeat-1.json'
+          $second = Join-Path $reportDir 'repeat-2.json'
+          foreach ($report in @($first, $second)) {
+            dotnet $trace record $manifest $native $report
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          dotnet $trace compare $first $second
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          $invalid = Get-Content -Raw $manifest | ConvertFrom-Json -AsHashtable
+          foreach ($case in $invalid.cases) { $case.input = $fixture }
+          $reset = $invalid.cases[0].operations | Where-Object { $_.kind -eq 'Reset' } | Select-Object -First 1
+          if ($null -eq $reset) { throw 'The recovery manifest must include Reset.' }
+          $reset.Remove('kind')
+          $invalidPath = Join-Path $fixtureDir 'missing-kind.json'
+          $invalid | ConvertTo-Json -Depth 10 | Set-Content $invalidPath
+          $PSNativeCommandUseErrorActionPreference = $false
+          $diagnostic = dotnet $trace record $invalidPath $native (Join-Path $fixtureDir 'unexpected.json') 2>&1 | Out-String
+          $status = $LASTEXITCODE
+          $diagnostic | Set-Content (Join-Path $reportDir 'missing-kind.log')
+          if ($status -ne 1 -or $diagnostic -notmatch 'missing required propert.*kind') {
+            throw "Expected the trace recorder to reject the missing operation kind (exit $status). $diagnostic"
+          }
+          exit 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: realtime-sustained-${{ matrix.rid }}
           path: realtime-pal-report.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.rid == 'win-x64'
+        with:
+          name: realtime-trace-win-x64
+          path: realtime-trace-results/
           if-no-files-found: warn
 
   publish:

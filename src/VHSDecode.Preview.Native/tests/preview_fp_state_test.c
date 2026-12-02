@@ -52,8 +52,21 @@ static int check_worker_fp_state(void) {
     return result;
 }
 
-#ifndef _WIN32
-static int check_library_fp_state(const char *path) {
+static int check_library(const char *path) {
+    static const char *const exported_names[] = {
+        "realtime_close", "realtime_enable_signal", "realtime_finish", "realtime_has_dts",
+        "realtime_lock_flags", "realtime_open_cvbs", "realtime_open_v8", "realtime_open_v9",
+        "realtime_process", "realtime_reset", "realtime_set_threads", "realtime_signal"
+    };
+#ifdef _WIN32
+    (void)path;
+    HMODULE library = LoadLibraryW(L"vhsdecode_realtime_preview.dll");
+    if (!library) {
+        fprintf(stderr, "Could not load Realtime library: %lu\n", (unsigned long)GetLastError());
+        return 10;
+    }
+    int result = 0;
+#else
     if (fesetround(FE_UPWARD) != 0) return 9;
     const preview_fp_state before = preview_fp_get();
     void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -62,20 +75,37 @@ static int check_library_fp_state(const char *path) {
         return 10;
     }
     const preview_fp_state after = preview_fp_get();
-    dlclose(library);
-    return memcmp(&before, &after, sizeof(before)) == 0 ? 0 : 11;
-}
+    int result = memcmp(&before, &after, sizeof(before)) == 0 ? 0 : 11;
 #endif
+
+    for (size_t i = 0; i < sizeof(exported_names) / sizeof(exported_names[0]); ++i) {
+#ifdef _WIN32
+        if (GetProcAddress(library, exported_names[i])) continue;
+#else
+        if (dlsym(library, exported_names[i])) continue;
+#endif
+        fprintf(stderr, "Missing Realtime ABI symbol: %s\n", exported_names[i]);
+        if (!result) result = 13;
+    }
+
+#ifdef _WIN32
+    FreeLibrary(library);
+#else
+    dlclose(library);
+#endif
+    return result;
+}
 
 int main(int argc, char **argv) {
     const preview_fp_state initial = preview_fp_get();
     int result = check_fp_state();
     if (!result) result = check_worker_fp_state();
-#ifndef _WIN32
-    if (!result) result = argc == 2 ? check_library_fp_state(argv[1]) : 12;
-#else
+#ifdef _WIN32
     (void)argc;
     (void)argv;
+    if (!result) result = check_library(NULL);
+#else
+    if (!result) result = argc == 2 ? check_library(argv[1]) : 12;
 #endif
     preview_fp_set(initial);
     if (result) fprintf(stderr, "Realtime floating-point state test failed at check %d\n", result);
