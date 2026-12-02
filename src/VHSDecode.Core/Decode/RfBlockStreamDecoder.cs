@@ -1,60 +1,14 @@
 using System.Numerics;
 using System.Runtime.ExceptionServices;
-using System.Runtime.Intrinsics.X86;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.CudaFast;
 using VHSDecode.Core.Rf;
 
 namespace VHSDecode.Core.Decode;
 
-public sealed record RfDecodedSpan(
-    long StartSample,
-    double[] Input,
-    double[] Video,
-    double[] DemodRaw,
-    double[]? Envelope = null,
-    double[]? VideoLowPass = null,
-    double[]? RfHighPass = null,
-    short[]? Efm = null,
-    LaserDiscAnalogAudioBlock? AnalogAudio = null,
-    double[]? Chroma = null,
-    double[]? VideoBurst = null,
-    double[]? VideoPilot = null)
-{
-    internal float[]? LdRfHighPassFloat32 { get; init; }
-
-    internal byte[]? LdRawDemodNyquistMask { get; init; }
-
-    internal int? AvailableSampleCountOverride { get; init; }
-
-    internal int SampleCount => AvailableSampleCountOverride
-        ?? (VideoFloat32?.Length ?? Video.Length);
-
-    internal RfBlockStreamDecoder.VhsPayloadMaterializer? DeferredVhsPayload { get; init; }
-
-    internal float[]? VideoFloat32 { get; init; }
-
-    internal float[]? VideoLowPassFloat32 { get; init; }
-
-    internal float[] RequireFloat32Video()
-    {
-        float[] video = VideoFloat32
-            ?? throw new InvalidOperationException(
-                "The aggressive Approx field payload contract did not provide a float32 video field buffer.");
-        if (video.Length != SampleCount)
-        {
-            throw new InvalidOperationException(
-                "The aggressive Approx float32 video buffer length did not match the decoded field span.");
-        }
-
-        return video;
-    }
-}
-
 public sealed class RfBlockStreamDecoder : IDisposable
 {
     private const int DecodedBlockCacheCapacity = 16;
-    private const int ReusableSpanBufferSetCapacity = 2;
     // Responses are shared immutable arrays; 256 block keys cover the normal
     // 88-block NTSC lookahead plus overlapping recovery reads without retaining
     // the corresponding decoded payloads.
@@ -75,10 +29,10 @@ public sealed class RfBlockStreamDecoder : IDisposable
     private Complex[]? _activeLaserDiscCompatibilityMtf;
     private VhsPayloadMaterializer? _activeVhsPayload;
     private int _cacheOperationState;
-    private readonly ReusableSpanBuffers?[] _reusableSpanBuffers = new ReusableSpanBuffers?[ReusableSpanBufferSetCapacity];
+    private readonly RfSpanBufferPool _spanBufferPool;
+    private readonly RfBlockOutputWindow _outputWindow;
     private readonly bool _useApproxFloat32Sync;
     private readonly bool _useApproxFloat32FieldPayloads;
-    private bool _disposed;
     private int _hasStartedRead;
     private OwnedImmediateLaserDiscFieldReader? _ownedImmediateReader;
 
@@ -125,6 +79,9 @@ public sealed class RfBlockStreamDecoder : IDisposable
         BlockCut = blockCut;
         BlockCutEnd = blockCutEnd;
         BlockStride = blockLength - blockCut - blockCutEnd;
+        _outputWindow = new RfBlockOutputWindow(BlockLength, BlockCut, BlockStride);
+        _spanBufferPool = new RfSpanBufferPool(
+            pipeline.RetainsRfDiagnosticChannels, useApproxFloat32Sync, useApproxFloat32FieldPayloads);
         WorkerThreads = workerThreads;
         PrefetchBlocks = workerThreads > 1 && !_pipeline.RequiresSequentialBlockDecode
             ? Math.Min(prefetchBlocks, MaximumPrefetchBlocks)
@@ -146,7 +103,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
     // One-way private lifetime. Cache invalidation must never reset this mode.
     internal OwnedImmediateLaserDiscFieldReader? TryCreateOwnedImmediateLaserDiscFieldReader()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         if (PrefetchBlocks != 0 || !_pipeline.CanOmitEnvelopeForOwnedImmediateLaserDisc)
         {
             return null;
@@ -165,7 +122,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                 || _activeVhsPayload is not null
                 || _laserDiscCompatibilityMtfByBlock.Count != 0
                 || _serialDeferredReleases.Count != 0
-                || _reusableSpanBuffers.Any(static buffers => buffers is not null))
+                || !_spanBufferPool.IsEmpty)
             {
                 return null;
             }
@@ -351,7 +308,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
             {
                 RfDemodulatedBlock block = decodedBlocks[ordinal].Demodulated;
                 if (block.DemodRaw.Length != BlockLengthForCudaVideo
-                    || block.Video.Length != 0 || block.VideoLowPass.Length != 0 || HasVideoBurst(block)
+                    || block.Video.Length != 0 || block.VideoLowPass.Length != 0 || RfBlockOutputWindow.HasVideoBurst(block)
                     || block.VideoFloat32 is not null || block.VideoLowPassFloat32 is not null
                     || (CudaEfm is null ? block.Efm is not null : block.Efm is not { Length: BlockLengthForCudaVideo }))
                 {
@@ -447,7 +404,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
         internal RfDecodedSpanLease? Read(Stream stream, long begin, int length)
         {
-            ObjectDisposedException.ThrowIf(_owner._disposed, _owner);
+            ObjectDisposedException.ThrowIf(_owner._spanBufferPool.IsClosed, _owner);
             _owner.GuardOwnedDomain(this);
             Interlocked.Exchange(ref _owner._hasStartedRead, 1);
             _owner.EnterOrdinaryCacheOperation();
@@ -547,26 +504,11 @@ public sealed class RfBlockStreamDecoder : IDisposable
         return checked((int)((samplesPerField * 4.0) / blockStride) + 4);
     }
 
-    internal int CachedReusableSpanBufferSetCount
-    {
-        get
-        {
-            int count = 0;
-            for (int i = 0; i < _reusableSpanBuffers.Length; i++)
-            {
-                if (Volatile.Read(ref _reusableSpanBuffers[i]) is not null)
-                {
-                    count++;
-                }
-            }
-
-            return count;
-        }
-    }
+    internal int CachedReusableSpanBufferSetCount => _spanBufferPool.RetainedCount;
 
     internal void InvalidateCachedBlocks()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         EnterOrdinaryCacheOperation();
         try
         {
@@ -593,7 +535,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
     public RfDecodedSpan? Read(Stream stream, long begin, int length)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         GuardExistingRead();
         EnterOrdinaryCacheOperation();
         try
@@ -614,7 +556,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
     internal RfDecodedSpanLease? ReadLeased(Stream stream, long begin, int length)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         GuardExistingRead();
         EnterOrdinaryCacheOperation();
         try
@@ -631,7 +573,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
     // checking the actual field decoder's capability. Default reads stay complete.
     internal RfDecodedSpanLease? ReadLeasedForImmediateLaserDiscField(Stream stream, long begin, int length)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         GuardExistingRead();
         EnterOrdinaryCacheOperation();
         try
@@ -665,12 +607,12 @@ public sealed class RfBlockStreamDecoder : IDisposable
         if (length == 0)
         {
             return new RfDecodedSpanLease(
-                owner: null,
+                pool: null,
                 buffers: null,
                 span: new RfDecodedSpan(begin, [], [], []));
         }
 
-        ReusableSpanBuffers buffers = TakeReusableSpanBuffers(
+        RfSpanBuffers buffers = _spanBufferPool.Rent(
             length, ownedReader?.CompactRfHighPass == true, ownedReader?.ProjectExactRawDemod == true);
         try
         {
@@ -685,15 +627,15 @@ public sealed class RfBlockStreamDecoder : IDisposable
                 ownedReader);
             if (span is null)
             {
-                ReturnReusableSpanBuffers(buffers);
+                _spanBufferPool.Return(buffers);
                 return null;
             }
 
-            return new RfDecodedSpanLease(this, buffers, span);
+            return new RfDecodedSpanLease(_spanBufferPool, buffers, span);
         }
         catch
         {
-            ReturnReusableSpanBuffers(buffers);
+            _spanBufferPool.Return(buffers);
             throw;
         }
     }
@@ -708,7 +650,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
             return ReadLeased(stream, begin, length);
         }
 
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         if (begin < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(begin));
@@ -722,25 +664,25 @@ public sealed class RfBlockStreamDecoder : IDisposable
         if (length == 0)
         {
             return new RfDecodedSpanLease(
-                owner: null,
+                pool: null,
                 buffers: null,
                 span: new RfDecodedSpan(begin, [], [], []));
         }
 
-        long endExclusive = checked(begin + length);
-        if (begin / BlockStride == (endExclusive - 1) / BlockStride)
+        RfReadWindow readWindow = new(begin, length, BlockStride);
+        if (readWindow.FirstBlock == readWindow.LastBlock)
         {
             return ReadLeased(stream, begin, length);
         }
 
-        ReusableSpanBuffers buffers = TakeReusableSpanBuffers(length);
+        RfSpanBuffers buffers = _spanBufferPool.Rent(length);
         int activeCacheOperation = Interlocked.CompareExchange(
             ref _cacheOperationState,
             CacheOperationStagedVhs,
             CacheOperationIdle);
         if (activeCacheOperation != CacheOperationIdle)
         {
-            ReturnReusableSpanBuffers(buffers);
+            _spanBufferPool.Return(buffers);
             throw new InvalidOperationException(
                 activeCacheOperation == CacheOperationStagedVhs
                     ? "Only one staged VHS span can be active per RF stream decoder."
@@ -762,7 +704,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
             {
                 ReleaseStagedVhsRead();
                 reservationOwned = false;
-                ReturnReusableSpanBuffers(buffers);
+                _spanBufferPool.Return(buffers);
                 return null;
             }
 
@@ -773,7 +715,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
             Volatile.Write(ref _activeVhsPayload, materializer);
             reservationOwned = false;
-            return new RfDecodedSpanLease(this, buffers, span, materializer);
+            return new RfDecodedSpanLease(_spanBufferPool, buffers, span, materializer);
         }
         catch
         {
@@ -788,7 +730,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                 ReleaseStagedVhsRead();
             }
 
-            ReturnReusableSpanBuffers(buffers);
+            _spanBufferPool.Return(buffers);
             throw;
         }
     }
@@ -797,14 +739,14 @@ public sealed class RfBlockStreamDecoder : IDisposable
         Stream stream,
         long begin,
         int length,
-        ReusableSpanBuffers? reusableBuffers,
+        RfSpanBuffers? reusableBuffers,
         bool stageVhsPayload,
         out VhsPayloadMaterializer? stagedMaterializer,
         bool includeEnvelope = true,
         OwnedImmediateLaserDiscFieldReader? ownedReader = null)
     {
         stagedMaterializer = null;
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
         GuardOwnedDomain(ownedReader);
         if (begin < 0)
         {
@@ -821,299 +763,19 @@ public sealed class RfBlockStreamDecoder : IDisposable
             return new RfDecodedSpan(begin, [], [], []);
         }
 
-        long endExclusive = checked(begin + length);
-        long firstBlock = begin / BlockStride;
-        long lastBlock = (endExclusive - 1) / BlockStride;
+        RfReadWindow readWindow = new(begin, length, BlockStride);
+        long firstBlock = readWindow.FirstBlock;
+        long lastBlock = readWindow.LastBlock;
         PrepareDecodedBlockCache(stream, firstBlock);
         PrepareLaserDiscCompatibilityMtf(firstBlock, lastBlock);
-        int totalDecoded = checked((int)((lastBlock - firstBlock + 1) * BlockStride));
-        int offset = checked((int)(begin - (firstBlock * BlockStride)));
-        bool retainRfDiagnosticChannels = _pipeline.RetainsRfDiagnosticChannels;
-        bool useFloat32Video = _useApproxFloat32FieldPayloads && reusableBuffers is not null;
-        double[] input = retainRfDiagnosticChannels
-            ? reusableBuffers?.Input ?? new double[length]
-            : [];
-        double[] video = useFloat32Video
-            ? []
-            : reusableBuffers?.Video ?? new double[length];
-        float[]? videoFloat32 = useFloat32Video
-            ? reusableBuffers?.VideoFloat32 ?? new float[length]
-            : null;
         bool projectRawDemod = ownedReader?.ProjectExactRawDemod == true;
-        double[] demodRaw = retainRfDiagnosticChannels && !projectRawDemod
-            ? reusableBuffers?.DemodRaw ?? new double[length]
-            : [];
-        byte[]? rawDemodMask = !projectRawDemod
-            ? null
-            : reusableBuffers?.LdRawDemodNyquistMask
-                ?? throw new InvalidOperationException("A raw demod mask requires the private field lease.");
-        double[] envelope = reusableBuffers?.Envelope ?? new double[length];
-        double[] videoLowPass = _useApproxFloat32Sync
-            ? []
-            : reusableBuffers?.VideoLowPass ?? new double[length];
-        float[]? videoLowPassFloat32 = _useApproxFloat32Sync
-            ? reusableBuffers?.VideoLowPassFloat32 ?? new float[length]
-            : null;
         bool compactRfHighPass = ownedReader?.CompactRfHighPass == true;
-        double[] rfHighPass = retainRfDiagnosticChannels && !compactRfHighPass
-            ? reusableBuffers?.RfHighPass ?? new double[length]
-            : [];
-        float[]? rfHighPassFloat32 = !compactRfHighPass
-            ? null
-            : reusableBuffers?.LdRfHighPassFloat32
-                ?? throw new InvalidOperationException("Compact RF high-pass requires a private field lease.");
-        double[]? chroma = null;
-        short[]? efm = null;
-        double[]? audioLeft = null;
-        double[]? audioRight = null;
-        double[]? videoBurst = null;
-        double[]? videoPilot = null;
-        int audioDecimationFactor = 0;
-        int audioDestination = 0;
-        int destination = 0;
+        var output = new RfDecodedSpanAssembler(
+            _outputWindow, readWindow, reusableBuffers, _pipeline.RetainsRfDiagnosticChannels,
+            _useApproxFloat32Sync, _useApproxFloat32FieldPayloads && reusableBuffers is not null,
+            projectRawDemod, compactRfHighPass, includeEnvelope, _pipeline.RfHighPassOffset);
         RfPipelineBlock[]? stagedBlocks = null;
         RfPipelineBlock[]? stagedDeferredBlocks = null;
-
-        void AppendAnalogAudio(LaserDiscAnalogAudioBlock audio)
-        {
-            if (audioDecimationFactor == 0)
-            {
-                audioDecimationFactor = audio.DecimationFactor;
-                int totalAudioDecoded = checked(totalDecoded / audioDecimationFactor);
-                if (reusableBuffers is null)
-                {
-                    audioLeft = new double[totalAudioDecoded];
-                    audioRight = new double[totalAudioDecoded];
-                }
-                else
-                {
-                    (audioLeft, audioRight) = reusableBuffers.GetAudio(totalAudioDecoded);
-                }
-            }
-
-            CopyTrimmed(audio, audioLeft!, audioRight!, audioDestination);
-            audioDestination += AudioBlockStride(audioDecimationFactor);
-        }
-
-        void AppendRawDemod(RfDemodulatedBlock demodulated, int blockDestination)
-        {
-            if (rawDemodMask is null)
-            {
-                CopyTrimmedWindow(demodulated.DemodRaw, demodRaw, blockDestination, offset);
-                return;
-            }
-
-            byte[] blockMask = demodulated.LdRawDemodNyquistMask
-                ?? throw new InvalidOperationException("The private Exact block lost its raw demod mask.");
-            CopyTrimmedMaskWindow(blockMask, rawDemodMask, blockDestination, offset);
-        }
-
-        void AppendHighPass(RfDemodulatedBlock demodulated, int blockDestination)
-        {
-            int sourceOffset = BlockCut - _pipeline.RfHighPassOffset;
-            if (rfHighPassFloat32 is null)
-            {
-                CopyTrimmedWindow(demodulated.RfHighPass, rfHighPass, blockDestination, offset, sourceOffset);
-                return;
-            }
-
-            float[] packed = demodulated.LdRfHighPassFloat32
-                ?? throw new InvalidOperationException("Compact RF high-pass cache block is missing.");
-            CopyTrimmedWindow(packed, rfHighPassFloat32, blockDestination, offset, sourceOffset);
-        }
-
-        void AppendBlock(RfPipelineBlock pipelineBlock)
-        {
-            if (retainRfDiagnosticChannels)
-            {
-                CopyTrimmedWindow(pipelineBlock.Input, input, destination, offset);
-                AppendRawDemod(pipelineBlock.Demodulated, destination);
-                AppendHighPass(pipelineBlock.Demodulated, destination);
-            }
-
-            if (videoFloat32 is null)
-            {
-                CopyVideoWindow(pipelineBlock.Demodulated, video, destination, offset);
-            }
-            else
-            {
-                CopyVideoWindow(pipelineBlock.Demodulated, videoFloat32, destination, offset);
-            }
-            CopyEnvelopeWindow(
-                pipelineBlock.Demodulated,
-                envelope,
-                destination,
-                offset,
-                includeEnvelope);
-            if (videoLowPass.Length > 0)
-            {
-                CopyVideoLowPassWindow(
-                    pipelineBlock.Demodulated,
-                    videoLowPass,
-                    destination,
-                    offset);
-            }
-            if (videoLowPassFloat32 is not null)
-            {
-                CopyVideoLowPassWindow(
-                    pipelineBlock.Demodulated,
-                    videoLowPassFloat32,
-                    destination,
-                    offset);
-            }
-            if (pipelineBlock.Demodulated.Chroma is not null)
-            {
-                chroma ??= reusableBuffers?.GetChroma() ?? new double[length];
-                CopyTrimmedWindow(pipelineBlock.Demodulated.Chroma, chroma, destination, offset);
-            }
-            else if (pipelineBlock.Demodulated.ChromaFloat32 is not null)
-            {
-                chroma ??= reusableBuffers?.GetChroma() ?? new double[length];
-                CopyTrimmedWindow(pipelineBlock.Demodulated.ChromaFloat32, chroma, destination, offset);
-            }
-
-            if (HasVideoBurst(pipelineBlock.Demodulated))
-            {
-                videoBurst ??= reusableBuffers?.GetVideoBurst() ?? new double[length];
-                CopyVideoBurstWindow(pipelineBlock.Demodulated, videoBurst, destination, offset);
-            }
-
-            if (pipelineBlock.Demodulated.VideoPilot is not null)
-            {
-                videoPilot ??= reusableBuffers?.GetVideoPilot() ?? new double[length];
-                CopyTrimmedWindow(pipelineBlock.Demodulated.VideoPilot, videoPilot, destination, offset);
-            }
-
-            if (pipelineBlock.Demodulated.Efm is not null)
-            {
-                efm ??= reusableBuffers?.GetEfm() ?? new short[length];
-                CopyTrimmedWindow(pipelineBlock.Demodulated.Efm, efm, destination, offset);
-            }
-
-            if (pipelineBlock.Demodulated.AnalogAudio is not null)
-            {
-                AppendAnalogAudio(pipelineBlock.Demodulated.AnalogAudio);
-            }
-
-            destination += BlockStride;
-        }
-
-        void AppendBlocksParallel(
-            RfPipelineBlock[] pipelineBlocks,
-            ParallelOptions parallelOptions,
-            bool syncOnly)
-        {
-            bool hasChroma = false;
-            bool hasEfm = false;
-            bool hasVideoBurst = false;
-            bool hasVideoPilot = false;
-            for (int i = 0; i < pipelineBlocks.Length; i++)
-            {
-                RfDemodulatedBlock demodulated = pipelineBlocks[i].Demodulated;
-                hasChroma |= demodulated.Chroma is not null || demodulated.ChromaFloat32 is not null;
-                hasEfm |= demodulated.Efm is not null;
-                hasVideoBurst |= HasVideoBurst(demodulated);
-                hasVideoPilot |= demodulated.VideoPilot is not null;
-            }
-
-            chroma = hasChroma
-                ? reusableBuffers?.GetChroma() ?? new double[length]
-                : null;
-            efm = hasEfm
-                ? reusableBuffers?.GetEfm() ?? new short[length]
-                : null;
-            videoBurst = hasVideoBurst
-                ? reusableBuffers?.GetVideoBurst() ?? new double[length]
-                : null;
-            videoPilot = hasVideoPilot
-                ? reusableBuffers?.GetVideoPilot() ?? new double[length]
-                : null;
-
-            Parallel.For(0, pipelineBlocks.Length, parallelOptions, blockIndex =>
-            {
-                int blockDestination = checked(blockIndex * BlockStride);
-                RfPipelineBlock pipelineBlock = pipelineBlocks[blockIndex];
-                RfDemodulatedBlock demodulated = pipelineBlock.Demodulated;
-                if (videoLowPass.Length > 0)
-                {
-                    CopyVideoLowPassWindow(
-                        demodulated,
-                        videoLowPass,
-                        blockDestination,
-                        offset);
-                }
-                if (videoLowPassFloat32 is not null)
-                {
-                    CopyVideoLowPassWindow(
-                        demodulated,
-                        videoLowPassFloat32,
-                        blockDestination,
-                        offset);
-                }
-                if (syncOnly)
-                {
-                    return;
-                }
-
-                if (retainRfDiagnosticChannels)
-                {
-                    CopyTrimmedWindow(pipelineBlock.Input, input, blockDestination, offset);
-                    AppendRawDemod(demodulated, blockDestination);
-                    AppendHighPass(demodulated, blockDestination);
-                }
-
-                if (videoFloat32 is null)
-                {
-                    CopyVideoWindow(demodulated, video, blockDestination, offset);
-                }
-                else
-                {
-                    CopyVideoWindow(demodulated, videoFloat32, blockDestination, offset);
-                }
-                CopyEnvelopeWindow(
-                    demodulated,
-                    envelope,
-                    blockDestination,
-                    offset,
-                    includeEnvelope);
-                if (chroma is not null && demodulated.Chroma is { } blockChroma)
-                {
-                    CopyTrimmedWindow(blockChroma, chroma, blockDestination, offset);
-                }
-                else if (chroma is not null && demodulated.ChromaFloat32 is { } blockChromaFloat32)
-                {
-                    CopyTrimmedWindow(blockChromaFloat32, chroma, blockDestination, offset);
-                }
-
-                if (efm is not null && demodulated.Efm is { } blockEfm)
-                {
-                    CopyTrimmedWindow(blockEfm, efm, blockDestination, offset);
-                }
-
-                if (videoBurst is not null)
-                {
-                    CopyVideoBurstWindow(demodulated, videoBurst, blockDestination, offset);
-                }
-
-                if (videoPilot is not null && demodulated.VideoPilot is { } blockVideoPilot)
-                {
-                    CopyTrimmedWindow(blockVideoPilot, videoPilot, blockDestination, offset);
-                }
-            });
-
-            if (syncOnly)
-            {
-                return;
-            }
-
-            foreach (RfPipelineBlock pipelineBlock in pipelineBlocks)
-            {
-                if (pipelineBlock.Demodulated.AnalogAudio is { } audio)
-                {
-                    AppendAnalogAudio(audio);
-                }
-            }
-        }
 
         if (WorkerThreads <= 1 || firstBlock == lastBlock || _pipeline.RequiresSequentialBlockDecode)
         {
@@ -1188,7 +850,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                         return null;
                     }
 
-                    AppendBlock(pipelineBlock);
+                    output.AppendBlock(pipelineBlock);
                     ReleaseDeferredBlocks(deferredReleases);
                 }
             }
@@ -1445,7 +1107,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     cachedMissingBlockCount++;
                 }
 
-                AppendBlocksParallel(decodedBlocks, parallelOptions!, stageVhsPayload);
+                output.AppendBlocksParallel(decodedBlocks, parallelOptions!, stageVhsPayload);
                 if (stageVhsPayload)
                 {
                     var currentBlocks = new HashSet<RfPipelineBlock>(
@@ -1494,11 +1156,11 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     stagedBlocks
                         ?? throw new InvalidOperationException("Staged VHS blocks were not retained."),
                     stagedDeferredBlocks ?? [],
-                    video,
-                    videoFloat32,
-                    envelope,
-                    chroma,
-                    offset,
+                    output.Video,
+                    output.VideoFloat32,
+                    output.Envelope,
+                    output.Chroma,
+                    readWindow.Offset,
                     WorkerThreads);
             }
         }
@@ -1517,44 +1179,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
         try
         {
-            LaserDiscAnalogAudioBlock? audioSpan = null;
-            if (audioLeft is not null && audioRight is not null)
-            {
-                LaserDiscAnalogAudioBlock assembledAudio = _pipeline.ApplyLaserDiscAnalogAudioPhase2(
-                    new LaserDiscAnalogAudioBlock(audioLeft, audioRight, audioDecimationFactor),
-                    WorkerThreads);
-                int audioOffset = offset / audioDecimationFactor;
-                int audioLength = Math.Min(
-                    assembledAudio.Left.Length - audioOffset,
-                    (int)Math.Ceiling((double)length / audioDecimationFactor));
-                audioSpan = new LaserDiscAnalogAudioBlock(
-                    Slice(assembledAudio.Left, audioOffset, audioLength),
-                    Slice(assembledAudio.Right, audioOffset, audioLength),
-                    audioDecimationFactor,
-                    assembledAudio.UsesFloat32Storage);
-            }
-
-            return new RfDecodedSpan(
-                begin,
-                input,
-                video,
-                demodRaw,
-                includeEnvelope ? envelope : null,
-                _useApproxFloat32Sync ? null : videoLowPass,
-                compactRfHighPass ? null : rfHighPass,
-                efm,
-                audioSpan,
-                chroma,
-                videoBurst,
-                videoPilot)
-            {
-                AvailableSampleCountOverride = length,
-                DeferredVhsPayload = stagedMaterializer,
-                LdRfHighPassFloat32 = rfHighPassFloat32,
-                LdRawDemodNyquistMask = rawDemodMask,
-                VideoFloat32 = videoFloat32,
-                VideoLowPassFloat32 = videoLowPassFloat32
-            };
+            return output.Build(_pipeline, WorkerThreads, stagedMaterializer);
         }
         catch
         {
@@ -1566,12 +1191,10 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
     public void Dispose()
     {
-        if (Volatile.Read(ref _disposed))
+        if (!_spanBufferPool.TryClose())
         {
             return;
         }
-
-        Volatile.Write(ref _disposed, true);
         try
         {
             Volatile.Read(ref _activeVhsPayload)?.Dispose();
@@ -1581,10 +1204,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
         {
             BlockCache.Reset();
             _laserDiscCompatibilityMtfByBlock.Clear();
-            for (int i = 0; i < _reusableSpanBuffers.Length; i++)
-            {
-                _ = Interlocked.Exchange(ref _reusableSpanBuffers[i], null);
-            }
+            _spanBufferPool.Clear();
         }
     }
 
@@ -1626,63 +1246,6 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
     private void ExitOrdinaryCacheOperation()
         => Volatile.Write(ref _cacheOperationState, CacheOperationIdle);
-
-    private ReusableSpanBuffers TakeReusableSpanBuffers(
-        int length,
-        bool compactRfHighPass = false,
-        bool projectRawDemod = false)
-    {
-        for (int i = 0; i < _reusableSpanBuffers.Length; i++)
-        {
-            ReusableSpanBuffers? candidate = Volatile.Read(ref _reusableSpanBuffers[i]);
-            if (candidate?.Length == length
-                && (candidate.LdRfHighPassFloat32 is not null) == compactRfHighPass
-                && (candidate.LdRawDemodNyquistMask is not null) == projectRawDemod
-                && ReferenceEquals(
-                    Interlocked.CompareExchange(ref _reusableSpanBuffers[i], null, candidate),
-                    candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return new ReusableSpanBuffers(
-            length,
-            _pipeline.RetainsRfDiagnosticChannels,
-            _useApproxFloat32Sync,
-            _useApproxFloat32FieldPayloads,
-            compactRfHighPass,
-            projectRawDemod);
-    }
-
-    private void ReturnReusableSpanBuffers(ReusableSpanBuffers buffers)
-    {
-        if (Volatile.Read(ref _disposed))
-        {
-            return;
-        }
-
-        for (int i = 0; i < _reusableSpanBuffers.Length; i++)
-        {
-            if (Volatile.Read(ref _reusableSpanBuffers[i])?.Length == buffers.Length)
-            {
-                return;
-            }
-        }
-
-        for (int i = 0; i < _reusableSpanBuffers.Length; i++)
-        {
-            if (Interlocked.CompareExchange(ref _reusableSpanBuffers[i], buffers, null) is null)
-            {
-                if (Volatile.Read(ref _disposed))
-                {
-                    _ = Interlocked.CompareExchange(ref _reusableSpanBuffers[i], null, buffers);
-                }
-
-                return;
-            }
-        }
-    }
 
     private void ReleaseDeferredBlocks(List<RfPipelineBlock> deferredReleases)
     {
@@ -1896,388 +1459,19 @@ public sealed class RfBlockStreamDecoder : IDisposable
         }
     }
 
-    private void CopyVideoWindow(
-        RfDemodulatedBlock source,
-        double[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.VideoFloat32 is { } compactSource)
-        {
-            CopyTrimmedWindow(
-                compactSource,
-                destination,
-                blockDestinationOffset,
-                windowOffset);
-            return;
-        }
-
-        CopyTrimmedWindow(
-            source.Video,
-            destination,
-            blockDestinationOffset,
-            windowOffset);
-    }
-
-    private void CopyVideoLowPassWindow(
-        RfDemodulatedBlock source,
-        double[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.VideoLowPassFloat32 is { } compactSource)
-        {
-            CopyTrimmedWindow(
-                compactSource,
-                destination,
-                blockDestinationOffset,
-                windowOffset);
-            return;
-        }
-
-        CopyTrimmedWindow(
-            source.VideoLowPass,
-            destination,
-            blockDestinationOffset,
-            windowOffset);
-    }
-
-    private static bool HasVideoBurst(RfDemodulatedBlock block) =>
-        block.VideoBurst is not null || block.LdVideoBurstFloat32 is not null;
-
-    private void CopyVideoBurstWindow(
-        RfDemodulatedBlock source,
-        double[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.VideoBurst is { } wideSource)
-        {
-            CopyTrimmedWindow(wideSource, destination, blockDestinationOffset, windowOffset);
-        }
-        else if (source.LdVideoBurstFloat32 is { } compactSource)
-        {
-            CopyTrimmedWindow(compactSource, destination, blockDestinationOffset, windowOffset);
-        }
-    }
-
-    private void CopyEnvelopeWindow(
-        RfDemodulatedBlock source,
-        double[] destination,
-        int blockDestinationOffset,
-        int windowOffset,
-        bool includeOutput = true)
-    {
-        CopyTrimmedWindow(
-            source.Envelope,
-            destination,
-            blockDestinationOffset,
-            windowOffset,
-            copyOutput: includeOutput);
-    }
-
-    private void CopyVideoWindow(
-        RfDemodulatedBlock source,
-        float[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        float[] compactSource = source.VideoFloat32
-            ?? throw new InvalidOperationException(
-                "The aggressive Approx field payload contract did not provide a float32 video block; no down-conversion fallback was performed.");
-        CopyTrimmedWindow(
-            compactSource,
-            destination,
-            blockDestinationOffset,
-            windowOffset);
-    }
-
-    private void CopyVideoLowPassWindow(
-        RfDemodulatedBlock source,
-        float[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.VideoLowPassFloat32 is { } compactSource)
-        {
-            CopyTrimmedWindow(
-                compactSource,
-                destination,
-                blockDestinationOffset,
-                windowOffset);
-            return;
-        }
-
-        CopyTrimmedWindow(
-            source.VideoLowPass,
-            destination,
-            blockDestinationOffset,
-            windowOffset);
-    }
-
-    private void CopyTrimmedWindow(
-        double[] source,
-        double[] destination,
-        int blockDestinationOffset,
-        int windowOffset,
-        int? sourceOffset = null,
-        bool copyOutput = true)
-    {
-        if (source.Length != BlockLength)
-        {
-            throw new ArgumentException("Decoded block length did not match the configured block length.", nameof(source));
-        }
-
-        int actualSourceOffset = sourceOffset ?? BlockCut;
-        if (actualSourceOffset < 0 || actualSourceOffset + BlockStride > source.Length)
-        {
-            throw new InvalidOperationException("RF high-pass delay exceeds the overlap-save block cuts.");
-        }
-
-        int copyStart = Math.Max(blockDestinationOffset, windowOffset);
-        int copyEnd = Math.Min(
-            checked(blockDestinationOffset + BlockStride),
-            checked(windowOffset + destination.Length));
-        if (copyStart >= copyEnd)
-        {
-            return;
-        }
-
-        if (!copyOutput)
-        {
-            int sourceIndex = actualSourceOffset + (copyStart - blockDestinationOffset);
-            int destinationIndex = copyStart - windowOffset;
-            int count = copyEnd - copyStart;
-            if ((uint)sourceIndex <= (uint)source.Length
-                && (uint)destinationIndex <= (uint)destination.Length
-                && (uint)count <= (uint)(source.Length - sourceIndex)
-                && (uint)count <= (uint)(destination.Length - destinationIndex))
-            {
-                return;
-            }
-
-            // Invalid ranges still use Array.Copy's original validation and errors.
-        }
-
-        Array.Copy(
-            source,
-            actualSourceOffset + (copyStart - blockDestinationOffset),
-            destination,
-            copyStart - windowOffset,
-            copyEnd - copyStart);
-    }
-
-    private unsafe void CopyTrimmedWindow(
-        float[] source,
-        double[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.Length != BlockLength)
-        {
-            throw new ArgumentException("Decoded block length did not match the configured block length.", nameof(source));
-        }
-
-        int copyStart = Math.Max(blockDestinationOffset, windowOffset);
-        int copyEnd = Math.Min(
-            checked(blockDestinationOffset + BlockStride),
-            checked(windowOffset + destination.Length));
-        if (copyStart >= copyEnd)
-        {
-            return;
-        }
-
-        int sourceStart = BlockCut + (copyStart - blockDestinationOffset);
-        int destinationStart = copyStart - windowOffset;
-        int count = copyEnd - copyStart;
-        int index = 0;
-        if (Avx.IsSupported)
-        {
-            fixed (float* sourcePointer = source)
-            fixed (double* destinationPointer = destination)
-            {
-                int vectorizedEnd = count - (count % 4);
-                for (; index < vectorizedEnd; index += 4)
-                {
-                    Avx.Store(
-                        destinationPointer + destinationStart + index,
-                        Avx.ConvertToVector256Double(
-                            Sse.LoadVector128(sourcePointer + sourceStart + index)));
-                }
-            }
-        }
-
-        for (; index < count; index++)
-        {
-            destination[destinationStart + index] = source[sourceStart + index];
-        }
-    }
-
-    private void CopyTrimmedWindow(
-        float[] source,
-        float[] destination,
-        int blockDestinationOffset,
-        int windowOffset,
-        int? sourceOffset = null)
-    {
-        if (source.Length != BlockLength)
-        {
-            throw new ArgumentException("Decoded block length did not match the configured block length.", nameof(source));
-        }
-
-        int actualSourceOffset = sourceOffset ?? BlockCut;
-        if (sourceOffset.HasValue && (actualSourceOffset < 0 || actualSourceOffset + BlockStride > source.Length))
-        {
-            throw new InvalidOperationException("RF high-pass delay exceeds the overlap-save block cuts.");
-        }
-
-        int copyStart = Math.Max(blockDestinationOffset, windowOffset);
-        int copyEnd = Math.Min(
-            checked(blockDestinationOffset + BlockStride),
-            checked(windowOffset + destination.Length));
-        if (copyStart >= copyEnd)
-        {
-            return;
-        }
-
-        Array.Copy(
-            source,
-            actualSourceOffset + (copyStart - blockDestinationOffset),
-            destination,
-            copyStart - windowOffset,
-            copyEnd - copyStart);
-    }
-
-    private void CopyTrimmedWindow(
-        double[] source,
-        float[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.Length != BlockLength)
-        {
-            throw new ArgumentException("Decoded block length did not match the configured block length.", nameof(source));
-        }
-
-        int copyStart = Math.Max(blockDestinationOffset, windowOffset);
-        int copyEnd = Math.Min(
-            checked(blockDestinationOffset + BlockStride),
-            checked(windowOffset + destination.Length));
-        if (copyStart >= copyEnd)
-        {
-            return;
-        }
-
-        int sourceStart = BlockCut + (copyStart - blockDestinationOffset);
-        int destinationStart = copyStart - windowOffset;
-        for (int index = 0; index < copyEnd - copyStart; index++)
-        {
-            destination[destinationStart + index] = (float)source[sourceStart + index];
-        }
-    }
-
-    private void CopyTrimmedWindow(
-        short[] source,
-        short[] destination,
-        int blockDestinationOffset,
-        int windowOffset)
-    {
-        if (source.Length != BlockLength)
-        {
-            throw new ArgumentException("Decoded block length did not match the configured block length.", nameof(source));
-        }
-
-        int copyStart = Math.Max(blockDestinationOffset, windowOffset);
-        int copyEnd = Math.Min(
-            checked(blockDestinationOffset + BlockStride),
-            checked(windowOffset + destination.Length));
-        if (copyStart >= copyEnd)
-        {
-            return;
-        }
-
-        Array.Copy(
-            source,
-            BlockCut + (copyStart - blockDestinationOffset),
-            destination,
-            copyStart - windowOffset,
-            copyEnd - copyStart);
-    }
-
-    private void CopyTrimmedMaskWindow(byte[] source, byte[] destination, int blockDestination, int offset)
-    {
-        if (source.Length != BlockLength)
-        {
-            throw new ArgumentException("Decoded block length did not match the configured block length.", nameof(source));
-        }
-
-        int copyStart = Math.Max(blockDestination, offset);
-        int copyEnd = Math.Min(checked(blockDestination + BlockStride), checked(offset + destination.Length));
-        if (copyStart < copyEnd)
-        {
-            Array.Copy(source, BlockCut + (copyStart - blockDestination), destination,
-                copyStart - offset, copyEnd - copyStart);
-        }
-    }
-
-    private void CopyTrimmed(
-        LaserDiscAnalogAudioBlock source,
-        double[] leftDestination,
-        double[] rightDestination,
-        int destinationOffset)
-    {
-        if (source.Left.Length != source.Right.Length)
-        {
-            throw new ArgumentException("LD analog audio channel lengths did not match.", nameof(source));
-        }
-
-        int expectedLength = BlockLength / source.DecimationFactor;
-        if (source.Left.Length != expectedLength)
-        {
-            throw new ArgumentException("LD analog audio block length did not match the configured block length.", nameof(source));
-        }
-
-        int audioBlockCut = BlockCut / source.DecimationFactor;
-        int audioStride = AudioBlockStride(source.DecimationFactor);
-        Array.Copy(source.Left, audioBlockCut, leftDestination, destinationOffset, audioStride);
-        Array.Copy(source.Right, audioBlockCut, rightDestination, destinationOffset, audioStride);
-    }
-
-    private int AudioBlockStride(int decimationFactor)
-    {
-        if (decimationFactor <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(decimationFactor));
-        }
-
-        return BlockStride / decimationFactor;
-    }
-
-    private static double[] Slice(double[] source, int offset, int length)
-    {
-        if (offset == 0 && length == source.Length)
-        {
-            return source;
-        }
-
-        var output = new double[length];
-        Array.Copy(source, offset, output, 0, length);
-        return output;
-    }
-
     internal sealed class RfDecodedSpanLease : IDisposable
     {
-        private RfBlockStreamDecoder? _owner;
-        private ReusableSpanBuffers? _buffers;
+        private RfSpanBufferPool? _pool;
+        private RfSpanBuffers? _buffers;
         private VhsPayloadMaterializer? _materializer;
 
         internal RfDecodedSpanLease(
-            RfBlockStreamDecoder? owner,
-            ReusableSpanBuffers? buffers,
+            RfSpanBufferPool? pool,
+            RfSpanBuffers? buffers,
             RfDecodedSpan span,
             VhsPayloadMaterializer? materializer = null)
         {
-            _owner = owner;
+            _pool = pool;
             _buffers = buffers;
             _materializer = materializer;
             Span = span;
@@ -2290,13 +1484,19 @@ public sealed class RfBlockStreamDecoder : IDisposable
 
         public void Dispose()
         {
-            RfBlockStreamDecoder? owner = Interlocked.Exchange(ref _owner, null);
-            ReusableSpanBuffers? buffers = Interlocked.Exchange(ref _buffers, null);
+            RfSpanBufferPool? pool = Interlocked.Exchange(ref _pool, null);
+            if (pool is null)
+            {
+                return;
+            }
+
+            RfSpanBuffers? buffers = _buffers;
+            _buffers = null;
             VhsPayloadMaterializer? materializer = Interlocked.Exchange(ref _materializer, null);
             materializer?.Dispose();
-            if (owner is not null && buffers is not null)
+            if (buffers is not null)
             {
-                owner.ReturnReusableSpanBuffers(buffers);
+                pool.Return(buffers);
             }
         }
     }
@@ -2622,7 +1822,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     ValidateEnvelopeLength(demodulated.Envelope);
                     if (_videoFloat32 is null)
                     {
-                        _owner.CopyVideoWindow(
+                        _owner._outputWindow.CopyVideoWindow(
                             demodulated,
                             _video,
                             blockDestination,
@@ -2630,7 +1830,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     }
                     else
                     {
-                        _owner.CopyVideoWindow(
+                        _owner._outputWindow.CopyVideoWindow(
                             demodulated,
                             _videoFloat32,
                             blockDestination,
@@ -2638,7 +1838,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     }
                     if (!_useSegmentedEnvelope)
                     {
-                        _owner.CopyTrimmedWindow(
+                        _owner._outputWindow.CopyTrimmedWindow(
                             demodulated.Envelope,
                             _envelope,
                             blockDestination,
@@ -2646,7 +1846,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     }
                     if (_chroma is not null && demodulated.Chroma is { } blockChroma)
                     {
-                        _owner.CopyTrimmedWindow(
+                        _owner._outputWindow.CopyTrimmedWindow(
                             blockChroma,
                             _chroma,
                             blockDestination,
@@ -2655,7 +1855,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     else if (_chroma is not null
                         && demodulated.ChromaFloat32 is { } blockChromaFloat32)
                     {
-                        _owner.CopyTrimmedWindow(
+                        _owner._outputWindow.CopyTrimmedWindow(
                             blockChromaFloat32,
                             _chroma,
                             blockDestination,
@@ -2690,7 +1890,7 @@ public sealed class RfBlockStreamDecoder : IDisposable
                 blockIndex =>
                 {
                     int blockDestination = checked(blockIndex * _owner.BlockStride);
-                    _owner.CopyTrimmedWindow(
+                    _owner._outputWindow.CopyTrimmedWindow(
                         _blocks[blockIndex].Demodulated.Envelope,
                         _envelope,
                         blockDestination,
@@ -2774,78 +1974,6 @@ public sealed class RfBlockStreamDecoder : IDisposable
                     "Decoded block length did not match the configured block length.",
                     nameof(source));
             }
-        }
-    }
-
-    internal sealed class ReusableSpanBuffers
-    {
-        private double[]? _chroma;
-        private short[]? _efm;
-        private double[]? _audioLeft;
-        private double[]? _audioRight;
-        private double[]? _videoBurst;
-        private double[]? _videoPilot;
-
-        internal ReusableSpanBuffers(
-            int length,
-            bool retainRfDiagnosticChannels,
-            bool retainApproxFloat32Sync = false,
-            bool retainApproxFloat32FieldPayloads = false,
-            bool compactRfHighPass = false,
-            bool projectRawDemod = false)
-        {
-            Length = length;
-            Input = retainRfDiagnosticChannels ? new double[length] : [];
-            Video = retainApproxFloat32FieldPayloads ? [] : new double[length];
-            VideoFloat32 = retainApproxFloat32FieldPayloads ? new float[length] : null;
-            DemodRaw = retainRfDiagnosticChannels && !projectRawDemod ? new double[length] : [];
-            LdRawDemodNyquistMask = projectRawDemod ? new byte[length] : null;
-            Envelope = new double[length];
-            VideoLowPass = retainApproxFloat32Sync ? [] : new double[length];
-            VideoLowPassFloat32 = retainApproxFloat32Sync ? new float[length] : null;
-            RfHighPass = retainRfDiagnosticChannels && !compactRfHighPass
-                ? new double[length] : [];
-            LdRfHighPassFloat32 = compactRfHighPass ? new float[length] : null;
-        }
-
-        internal int Length { get; }
-
-        internal double[] Input { get; }
-
-        internal double[] Video { get; }
-
-        internal float[]? VideoFloat32 { get; }
-
-        internal double[] DemodRaw { get; }
-
-        internal byte[]? LdRawDemodNyquistMask { get; }
-
-        internal double[] Envelope { get; }
-
-        internal double[] VideoLowPass { get; }
-
-        internal float[]? VideoLowPassFloat32 { get; }
-
-        internal double[] RfHighPass { get; }
-        internal float[]? LdRfHighPassFloat32 { get; }
-
-        internal double[] GetChroma() => _chroma ??= new double[Length];
-
-        internal short[] GetEfm() => _efm ??= new short[Length];
-
-        internal double[] GetVideoBurst() => _videoBurst ??= new double[Length];
-
-        internal double[] GetVideoPilot() => _videoPilot ??= new double[Length];
-
-        internal (double[] Left, double[] Right) GetAudio(int length)
-        {
-            if (_audioLeft?.Length != length || _audioRight?.Length != length)
-            {
-                _audioLeft = new double[length];
-                _audioRight = new double[length];
-            }
-
-            return (_audioLeft!, _audioRight!);
         }
     }
 }

@@ -1,6 +1,4 @@
 using System.Numerics;
-using System.Reflection;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
@@ -15,6 +13,9 @@ namespace VHSDecode.Tests;
 public sealed class LaserDiscEnvelopeProjectionTests
 {
     private const int BlockLength = 16;
+    private const int BlockCut = 2;
+    private const int BlockCutEnd = 2;
+    private const int BlockStride = BlockLength - BlockCut - BlockCutEnd;
     private const long CanaryBits = 0x7FF8_0123_4567_89AB;
     private static readonly double Canary = BitConverter.Int64BitsToDouble(CanaryBits);
 
@@ -222,31 +223,17 @@ public sealed class LaserDiscEnvelopeProjectionTests
     public void SkipCopyRetainsFrozenValidationArithmeticAndArrayCopyErrors(int sourceLength, int destinationLength,
         int blockOffset, int windowOffset, int? sourceOffset)
     {
-        using var fixture = new Fixture(1);
+        var window = new RfBlockOutputWindow(BlockLength, BlockCut, BlockStride);
         double[] source = Enumerable.Range(0, sourceLength).Select(index => (double)index).ToArray();
         double[] destination = Enumerable.Repeat(Canary, destinationLength).ToArray();
         Exception? expected = Capture(() => FrozenCopy(source, destination.ToArray(), blockOffset, windowOffset, sourceOffset));
-        Exception? full = Capture(() => InvokeCopy(fixture.Decoder, source, destination.ToArray(), blockOffset,
+        Exception? full = Capture(() => window.CopyTrimmedWindow(source, destination.ToArray(), blockOffset,
             windowOffset, sourceOffset, copyOutput: true));
-        Exception? omitted = Capture(() => InvokeCopy(fixture.Decoder, source, destination, blockOffset,
+        Exception? omitted = Capture(() => window.CopyTrimmedWindow(source, destination, blockOffset,
             windowOffset, sourceOffset, copyOutput: false));
         Assert.Equal(Describe(expected), Describe(full));
         Assert.Equal(Describe(expected), Describe(omitted));
         Assert.All(destination, value => Assert.Equal(CanaryBits, BitConverter.DoubleToInt64Bits(value)));
-    }
-
-    private static void InvokeCopy(RfBlockStreamDecoder decoder, double[] source, double[] destination,
-        int blockOffset, int windowOffset, int? sourceOffset, bool copyOutput)
-    {
-        MethodInfo method = typeof(RfBlockStreamDecoder).GetMethod("CopyTrimmedWindow",
-            BindingFlags.Instance | BindingFlags.NonPublic, null,
-            [typeof(double[]), typeof(double[]), typeof(int), typeof(int), typeof(int?), typeof(bool)], null)!;
-        try { method.Invoke(decoder, [source, destination, blockOffset, windowOffset, sourceOffset, copyOutput]); }
-        catch (TargetInvocationException error) when (error.InnerException is not null)
-        {
-            ExceptionDispatchInfo.Capture(error.InnerException).Throw();
-            throw;
-        }
     }
 
     // Literal pre-candidate double[] overload anchored to 7737897; no new bounds semantics.
@@ -308,7 +295,7 @@ public sealed class LaserDiscEnvelopeProjectionTests
             var filters = new DecodeFilterSet(identity, identity, identity, identity, identity, identity,
                 null, ones, ones, ones, ones, ones, ones, null);
             Pipeline = new RfBlockDecodePipeline(Loader, filters, sampleRateHz: 16.0);
-            Decoder = new RfBlockStreamDecoder(Pipeline, BlockLength, 2, 2, workerThreads: workers);
+            Decoder = new RfBlockStreamDecoder(Pipeline, BlockLength, BlockCut, BlockCutEnd, workerThreads: workers);
         }
         public void Dispose() { Decoder.Dispose(); Pipeline.Dispose(); Stream.Dispose(); }
     }
