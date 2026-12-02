@@ -41,8 +41,6 @@ internal sealed class VhsFieldChroma
         _chromaRotationIndex = options?.InitialChromaRotationIndex;
     }
 
-    internal int? RotationIndex => _chromaRotationIndex;
-
     internal void ResetBurstDetection() => _previousBurstDetectedLine = 0;
 
     internal VhsFieldChromaState Capture()
@@ -77,14 +75,39 @@ internal sealed class VhsFieldChroma
             previousChromaAfcPhaseRadians: _chromaAfcPhaseRadians,
             outputDestination: destination);
 
-    internal bool CanRefineLines(ChromaPhaseSequenceResult? phase)
+    internal (VhsChromaPhaseAnalysis? Analysis, int? TrackPhase, double[]? RefinedLocations) PreparePhase(
+        double[]? chroma,
+        IReadOnlyList<double> lineLocations,
+        IReadOnlyList<double> renderLineLocations,
+        double nominalLineLength)
     {
-        return phase is not null
+        const int firstPhaseLine = 1;
+        double[]? phaseSamples = ResampleBurst(chroma, renderLineLocations, firstPhaseLine);
+        VhsChromaPhaseAnalysis? analysis = Analyze(phaseSamples, lineLocations, nominalLineLength, firstPhaseLine);
+        ChromaPhaseSequenceResult? phase = analysis?.Phase;
+
+        // Capture the field's phase before starting its potentially overlapped render.
+        int? trackPhase = phase?.NextChromaRotationIndex;
+        if (trackPhase is null && _upstreamBehaviorProfile == UpstreamBehaviorProfile.Current)
+        {
+            trackPhase = _chromaRotationIndex;
+        }
+
+        double[]? refinedLocations = phase is { BurstDetectedLine: not -1 }
             && _options is { DisableBurstHsync: false }
-            && phase.BurstDetectedLine != -1;
+            ? VhsChromaDecoder.RefineLineLocationsFromBurst(
+                lineLocations,
+                _renderer.FrameSpec.OutputLineLength,
+                (_renderer.FrameSpec.OutputSampleRateHz / 1_000_000.0) / _options.FscMHz,
+                phase,
+                _options.ColorSystem,
+                useCurrentFrequencyDrift: _upstreamBehaviorProfile == UpstreamBehaviorProfile.Current,
+                fscHz: _options.FscMHz * 1_000_000.0)
+            : null;
+        return (analysis, trackPhase, refinedLocations);
     }
 
-    internal double[]? ResampleBurst(
+    private double[]? ResampleBurst(
         double[]? chroma,
         IReadOnlyList<double> lineLocations,
         int outputFirstLine)
@@ -117,7 +140,7 @@ internal sealed class VhsFieldChroma
         return output;
     }
 
-    internal VhsChromaPhaseAnalysis? Analyze(
+    private VhsChromaPhaseAnalysis? Analyze(
         double[]? chromaBurstSamples,
         IReadOnlyList<double> lineLocations,
         double meanLineLength,

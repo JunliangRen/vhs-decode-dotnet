@@ -292,6 +292,125 @@ public sealed class VhsSessionReaderOutputBufferPoolIntegrationTests
         }
     }
 
+    [Fact]
+    public void WavefrontFieldSurvivesReuseOfItsStagedRfBuffersBeforeCompletion()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using DecodeSession serialSession = CreateSession(Path.Combine(directory, "serial"), "v0.4.0", threads: 1, dspBackend: "exact");
+            using DecodeSession stagedSession = CreateSession(Path.Combine(directory, "staged"), "v0.4.0", threads: 5, dspBackend: "exact");
+            byte[] input = BuildPalVhsRf(serialSession);
+            using var serialInput = new MemoryStream(input, writable: false);
+            using var stagedInput = new MemoryStream(input, writable: false);
+            var attemptedReads = new List<(long Begin, int Length, int FieldNumber)>();
+            var serial = new TbcFieldSequenceDecodeEngine(
+                readField: (session, stream, begin, length, fieldNumber) =>
+                {
+                    attemptedReads.Add((begin, length, fieldNumber));
+                    return TbcManagedFieldReader.ReadForSequence(
+                        session, stream, begin, length, fieldNumber,
+                        retainVhsChromaBurstSamples: true, overlapLaserDiscRenderDropout: false);
+                });
+            TbcDecodedField expected = Assert.Single(serial.DecodeFields(serialSession, serialInput, maxFields: 1));
+
+            CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+            foreach (var attempt in attemptedReads.Take(attemptedReads.Count - 1))
+            {
+                using TbcVhsFieldLookahead.ReadSlot failed = TbcVhsFieldLookahead.BeginRead(
+                    stagedSession, stagedInput, attempt.Begin, attempt.Length, attempt.FieldNumber, cancellationToken);
+                Assert.Throws<TbcFieldDecodeRecoveryException>(() => failed.Complete());
+            }
+
+            var successful = attemptedReads[^1];
+            using TbcVhsFieldLookahead.ReadSlot slot = TbcVhsFieldLookahead.BeginRead(
+                stagedSession, stagedInput, successful.Begin, successful.Length, successful.FieldNumber, cancellationToken);
+            Assert.True(slot.TryEstimateNextBegin(out long nextBegin));
+            Assert.True(nextBegin > successful.Begin);
+            int cachedSpanCount = stagedSession.StreamDecoder.CachedReusableSpanBufferSetCount;
+            Assert.InRange(cachedSpanCount, 1, 2);
+            DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(stagedSession, successful.Begin, successful.Length);
+            using (var recycled = Assert.IsType<RfBlockStreamDecoder.RfDecodedSpanLease>(
+                TbcManagedFieldReader.AcquireStagedVhs(stagedSession, stagedInput, window)))
+            {
+                Assert.NotNull(recycled.Span.DeferredVhsPayload);
+                Assert.Equal(cachedSpanCount - 1, stagedSession.StreamDecoder.CachedReusableSpanBufferSetCount);
+                Array.Fill(recycled.Span.Video, double.NaN);
+                Array.Fill(Assert.IsType<double[]>(recycled.Span.Chroma), double.NaN);
+                Array.Fill(Assert.IsType<double[]>(recycled.Span.Envelope), double.NaN);
+            }
+
+            TbcDecodedField actual = Assert.IsType<TbcDecodedField>(slot.Complete());
+            try
+            {
+                Assert.NotNull(actual.OutputBufferLease);
+                Assert.Equal(expected.Samples, actual.Samples);
+                Assert.Equal(expected.ChromaSamples, actual.ChromaSamples);
+                Assert.Equal(expected.LineLocations.Locations, actual.LineLocations.Locations);
+                Assert.Equal(expected.Dropouts?.FieldLine, actual.Dropouts?.FieldLine);
+                Assert.Equal(expected.Dropouts?.StartX, actual.Dropouts?.StartX);
+                Assert.Equal(expected.Dropouts?.EndX, actual.Dropouts?.EndX);
+            }
+            finally
+            {
+                actual.ReleaseOutputBuffers();
+            }
+
+            AssertWavefrontWorkspacesReturned(stagedSession, expectedActive: true);
+            Assert.Equal(1, stagedSession.TbcFieldDecoder.RetainedFieldOutputLumaBufferCount);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmptyOrCancelledStagedVhsReadRestoresBothDiagnosticSinks(bool cancel)
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using DecodeSession session = CreateSession(Path.Combine(directory, "pending"), "v0.4.0", threads: 5, dspBackend: "exact");
+            using var empty = new MemoryStream();
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            Action<string, string> fieldLogger = static (_, _) => { };
+            Action<string, string> renderLogger = static (_, _) => { };
+            session.TbcFieldDecoder.DiagnosticLogger = fieldLogger;
+            session.TbcRenderer.DiagnosticLogger = renderLogger;
+            if (cancel)
+            {
+                cancellation.Cancel();
+            }
+
+            int readLength = DecodeReadWindowPlanner.EstimateReadSampleCount(session, extraReadLines: 3);
+            using TbcVhsFieldLookahead.ReadSlot slot = TbcVhsFieldLookahead.BeginRead(
+                session, empty, 0, readLength, fieldNumber: 0, cancellation.Token);
+            Assert.NotNull(slot.Diagnostics);
+            Assert.Same(fieldLogger, session.TbcFieldDecoder.DiagnosticLogger);
+            Assert.Same(renderLogger, session.TbcRenderer.DiagnosticLogger);
+            Assert.Equal(!cancel, slot.EndOfInput);
+            Assert.False(slot.TryEstimateNextBegin(out _));
+            if (cancel)
+            {
+                OperationCanceledException failure = Assert.ThrowsAny<OperationCanceledException>(() => slot.Complete());
+                Assert.Equal(cancellation.Token, failure.CancellationToken);
+            }
+            else
+            {
+                Assert.Null(slot.Complete());
+            }
+
+            Assert.Equal(0, session.TbcFieldDecoder.CreatedFieldOutputLumaBufferCount);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static byte[] BuildPalVhsRf(
         DecodeSession session,
         bool paintSecondField = true,

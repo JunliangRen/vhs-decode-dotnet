@@ -1675,10 +1675,30 @@ public void DecodeSessionFactoryAppliesLdAudioOptions()
     AssertEqual(null, defaults.Filters.LdAc3);
     AssertTrue(defaultAudio.UseAgc);
     AssertFalse(defaultAudio.AudioFilterWidthHz.HasValue);
-    var analogOutput = (LaserDiscAnalogAudioOutputOptions)PrivateFieldValue(
-        defaults.TbcFieldDecoder,
-        "_analogAudioOptions")!;
+    LaserDiscAnalogAudioOutputOptions analogOutput = LaserDiscAnalogAudioOutputOptions.Create(
+        defaults.Spec.Name, defaults.Parameters, defaults.Filters, defaults.TbcFrameSpec, defaultAudio)!;
     AssertClose(JsonDouble(defaults.Parameters.SysParams, "FPS"), analogOutput.FramesPerSecond, 1e-12);
+    double nominalLineLength = SyncAnalyzer.FromParameters(defaults.Parameters, defaults.DecodeSampleRateHz)
+        .NominalLineLength;
+    // This synthetic seek distinguishes the configured fractional NTSC rate from 30 fps.
+    const int skippedFieldIntervals = 670;
+    long nextRead = (long)Math.Round(
+        defaults.DecodeSampleRateHz / analogOutput.FramesPerSecond / 2.0 * skippedFieldIntervals);
+    TbcFieldDecodePipeline fieldDecoder = defaults.TbcFieldDecoder;
+    fieldDecoder.RestoreStateForRetry(fieldDecoder.CaptureState() with
+    {
+        PreviousAnalogAudioStartSample = 0,
+        PreviousAnalogAudioFieldNumber = 1,
+    });
+    var audioProbe = new LaserDiscAnalogAudioBlock(
+        Enumerable.Repeat(analogOutput.LeftCarrierHz + 1_000.0, 1_024).ToArray(),
+        Enumerable.Repeat(analogOutput.RightCarrierHz - 1_000.0, 1_024).ToArray(),
+        32);
+    // A committed-field anchor makes the configured frame rate affect the audio clock.
+    short[]? pcm = fieldDecoder.DownscaleAnalogAudio(
+        audioProbe, [0, nominalLineLength, nominalLineLength * 2, nominalLineLength * 3],
+        fieldLineCount: 1, fieldStartSample: nextRead, decodedFieldNumber: 0, isFirstField: false);
+    Assert.Equal(new short[] { -88, 88, -88, 88 }, pcm);
     WindowsFrozenBitOracle.Equal(
         "D3311591D460B00BBC7CA2401EE502637BCEBF2F666D7D124B2B3D1EE29F53DA",
         ComplexBitsSha256(defaults.Filters.LdAnalogAudio!.Left.Stage2Filter));

@@ -1,6 +1,4 @@
 using System.Numerics;
-using VHSDecode.Core.Dsp;
-using VHSDecode.Core.Rf;
 using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
@@ -78,7 +76,7 @@ public sealed class TbcFieldSequenceDecodeEngine
         _cancellationToken = cancellationToken;
         _usesSessionReader = readField is null;
         _readField = readField is null
-            ? ReadFieldFromSession
+            ? TbcManagedFieldReader.ReadForSequence
             : (session, input, begin, readLength, fieldNumber, _, _) =>
                 readField(session, input, begin, readLength, fieldNumber);
     }
@@ -99,7 +97,7 @@ public sealed class TbcFieldSequenceDecodeEngine
         // Preserve _usesSessionReader=true and every default writer/option.
         // Only this read closure receives the private cache-domain capability.
         _readField = (session, input, begin, length, number, _, overlapLaserDiscRenderDropout) =>
-            ReadOwnedImmediateLaserDiscField(
+            TbcManagedFieldReader.ReadOwnedImmediateLaserDiscField(
                 session, input, begin, length, number, ownedReader, overlapLaserDiscRenderDropout);
     }
 
@@ -323,118 +321,6 @@ public sealed class TbcFieldSequenceDecodeEngine
         return !(fieldLength >= outputLines - 2 && fieldLength <= outputLines + 2);
     }
 
-    private static TbcDecodedField? ReadOwnedImmediateLaserDiscField(
-        DecodeSession session,
-        Stream input,
-        long begin,
-        int readLength,
-        int fieldNumber,
-        RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader ownedReader,
-        bool overlapLaserDiscRenderDropout)
-    {
-        DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(session, begin, readLength);
-        TbcFieldDecodePipeline fieldDecoder = session.TbcFieldDecoder;
-        if (!ownedReader.IsFor(session.StreamDecoder)
-            || session.Spec.Name != "ld"
-            || !fieldDecoder.CanOmitEnvelopeForImmediateLaserDiscField)
-        {
-            throw new InvalidOperationException("The private LD reader's immutable field capability changed.");
-        }
-
-        using RfBlockStreamDecoder.RfDecodedSpanLease? lease = ownedReader.Read(
-            input,
-            window.StartSample,
-            window.SampleCount);
-        if (lease is null)
-        {
-            return null;
-        }
-
-        bool overlapOwnedCpuRenderDropout = overlapLaserDiscRenderDropout
-            && (fieldDecoder.CanOverlapOwnedLaserDiscRenderDropout
-                || (ownedReader.CompactRfHighPass && ownedReader.CudaEfm is null && ownedReader.CudaVideo is null
-                    && fieldDecoder.CanOverlapOwnedIppLaserDiscRenderDropout));
-        bool overlapCudaRenderDropout = (ownedReader.CudaRfHighPassOverlapToken.HasValue
-            || (ownedReader.UsesCudaEfmIppRfFft
-                && session.ExecutionOptions.SeekFrame == -BigInteger.One
-                && !session.ExecutionOptions.IgnoreLeadOut))
-            && input.CanSeek && fieldDecoder.CanOverlapOwnedLaserDiscRenderDropout;
-        if (overlapOwnedCpuRenderDropout && !overlapCudaRenderDropout
-            && ownedReader.CompactRfHighPass && ownedReader.CudaEfm is null && ownedReader.CudaVideo is null
-            && session.ExecutionOptions.DspBackend == DspBackend.IppFast && input.CanSeek
-            && session.DecodeSampleRateHz == 40_000_000.0 && session.BlockLength == 32_768
-            && session.StreamDecoder.BlockStride == 31_712 && session.StreamDecoder.PrefetchBlocks == 0
-            && session.LaserDiscAudioOptions is { DecodeDigitalAudio: true, DecodeAnalogAudio: true }
-            && StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.ActiveMappedReadAhead is not null)
-        {
-            return fieldDecoder.DecodeOwnedIppLaserDiscWithParallelLines(lease.Span, fieldNumber);
-        }
-
-        return overlapOwnedCpuRenderDropout || overlapCudaRenderDropout
-            ? fieldDecoder.DecodeOwnedLaserDiscWithRenderDropoutOverlap(lease.Span, fieldNumber)
-            : fieldDecoder.Decode(lease.Span, fieldNumber: fieldNumber);
-    }
-
-    private static TbcDecodedField? ReadFieldFromSession(
-        DecodeSession session,
-        Stream input,
-        long begin,
-        int readLength,
-        int fieldNumber,
-        bool retainVhsChromaBurstSamples,
-        bool overlapLaserDiscRenderDropout)
-    {
-        DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(session, begin, readLength);
-        if (session.Spec.Name == "vhs")
-        {
-            using RfBlockStreamDecoder.RfDecodedSpanLease? lease = session.StreamDecoder.ReadVhsStagedLeased(
-                input,
-                window.StartSample,
-                window.SampleCount);
-            if (lease is null)
-            {
-                return null;
-            }
-
-            TbcVhsFieldLookahead.ConfigureInitialPayload(session, lease.Span, begin);
-            return session.TbcFieldDecoder.DecodeVhsForSequence(
-                lease.Span,
-                fieldNumber,
-                retainVhsChromaBurstSamples,
-                usePooledOutputBuffers: !retainVhsChromaBurstSamples);
-        }
-
-        if (session.Spec.Name == "ld" && !session.TbcFieldDecoder.PreservesRawMetricSources)
-        {
-            // LD materializes every field payload before Decode returns. Verbose
-            // VITS retains raw input/video arrays and must keep owning its span.
-            TbcFieldDecodePipeline fieldDecoder = session.TbcFieldDecoder;
-            using RfBlockStreamDecoder.RfDecodedSpanLease? lease =
-                fieldDecoder.CanOmitEnvelopeForImmediateLaserDiscField
-                    ? session.StreamDecoder.ReadLeasedForImmediateLaserDiscField(
-                        input,
-                        window.StartSample,
-                        window.SampleCount)
-                    : session.StreamDecoder.ReadLeased(
-                        input,
-                        window.StartSample,
-                        window.SampleCount);
-            return lease is null
-                ? null
-                : fieldDecoder.Decode(lease.Span, fieldNumber: fieldNumber);
-        }
-
-        RfDecodedSpan? span = session.StreamDecoder.Read(input, window.StartSample, window.SampleCount);
-        if (span is null)
-        {
-            return null;
-        }
-
-        return ShouldDeferCvbsOutputConversion(session)
-            ? session.TbcFieldDecoder.DecodeForSequence(span, fieldNumber)
-            : session.TbcFieldDecoder.Decode(span, fieldNumber: fieldNumber);
-    }
-
     private TbcDecodedField? ReadFieldWithContext(
         DecodeSession session,
         Stream input,
@@ -556,10 +442,7 @@ public sealed class TbcFieldSequenceDecodeEngine
     }
 
     internal static bool ShouldDeferCvbsOutputConversion(DecodeSession session)
-    {
-        return session.Spec.Name == "cvbs"
-            && session.TbcFieldDecoder.CanDeferCvbsOutputConversion;
-    }
+        => TbcManagedFieldReader.ShouldDeferCvbsOutputConversion(session);
 
     public TbcFieldSequenceDecodeResult WriteDecodedFields(DecodeSession session, IReadOnlyList<TbcDecodedField> fields)
         => TbcFieldBatchWriter.Write(session, fields, _efmOutputWriter);

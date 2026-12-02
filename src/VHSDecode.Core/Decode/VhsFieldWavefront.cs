@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Tbc;
 
@@ -22,38 +21,43 @@ internal sealed class VhsFieldWavefront(
 
     internal int RetainedVideoWorkspaceCount => _videoWorkspaces.RetainedCount;
 
+    // Takes ownership on entry. Each scheduled worker returns its own temporary
+    // resources, and the pending field owns the output after a successful start.
     internal PendingVhsField Begin(
-        RfDecodedSpan span,
-        LineLocationResult lineLocations,
-        SyncTiming timing,
-        FieldParityDetection parity,
+        in TbcReconstructedField reconstructed,
+        TbcFieldRenderGeometry geometry,
         TbcLineResampler.ResamplingPlan renderResamplingPlan,
         double[] chromaBurstSamples,
         VhsChromaPhaseAnalysis chromaAnalysis,
-        int? fieldTrackPhase,
-        int fieldNumber,
-        int outputFirstLine,
-        VideoOutputConverter? fieldConverter,
         TbcFieldOutputBufferPool.TbcFieldOutputBufferLease outputBufferLease,
         ExactLengthDoubleWorkspacePool.Lease chromaWorkspaceLease,
         int syncConfidence,
-        double nextFieldOffsetSamples,
-        int currentFieldLineCount,
-        double threshold,
-        double meanLineLength,
-        int rawPulseCount,
-        int classifiedPulseCount,
         bool laserDiscAgcAdjusted)
     {
-        ExactLengthDoubleWorkspacePool.Lease? videoWorkspaceLease =
-            renderer.CanConvertPreparedFieldDirectly()
-                ? null
-                : _videoWorkspaces.Rent(renderResamplingPlan.DestinationLength);
-        Action<string, string> renderDiagnosticLogger =
-            renderer.DiagnosticLogger ?? IgnoreDiagnostic;
-        Task<TbcRenderedField> renderTask;
+        RfDecodedSpan span = reconstructed.Span;
+        LineLocationResult lineLocations = geometry.LineLocations;
+        SyncTiming timing = geometry.Timing;
+        FieldParityDetection parity = reconstructed.Parity;
+        int fieldNumber = geometry.FieldNumber;
+        VideoOutputConverter? fieldConverter = geometry.Converter;
+        int? fieldTrackPhase = geometry.TrackPhase;
+        int outputFirstLine = geometry.FirstLine;
+        double nextFieldOffsetSamples = reconstructed.NextFieldOffsetSamples;
+        int lineCount = reconstructed.LineCount;
+        double threshold = reconstructed.Threshold;
+        double meanLineLength = reconstructed.MeanLineLength;
+        int rawPulseCount = reconstructed.RawPulseCount;
+        int classifiedPulseCount = reconstructed.ClassifiedPulseCount;
+        ExactLengthDoubleWorkspacePool.Lease? videoWorkspaceLease = null;
+        Task<TbcRenderedField>? renderTask = null;
+        Task<VhsChromaFieldResult>? chromaDecodeTask = null;
+        Task<TbcDropoutMap?>? dropoutDetectionTask = null;
         try
         {
+            videoWorkspaceLease = renderer.CanConvertPreparedFieldDirectly()
+                ? null
+                : _videoWorkspaces.Rent(renderResamplingPlan.DestinationLength);
+            Action<string, string> renderDiagnosticLogger = renderer.DiagnosticLogger ?? IgnoreDiagnostic;
             renderTask = Task.Run(() =>
             {
                 try
@@ -84,80 +88,43 @@ internal sealed class VhsFieldWavefront(
                     renderResamplingPlan.Dispose();
                 }
             });
-        }
-        catch
-        {
-            videoWorkspaceLease?.Dispose();
-            renderResamplingPlan.Dispose();
-            chromaWorkspaceLease.Dispose();
-            outputBufferLease.Dispose();
-            throw;
-        }
 
-        VhsChromaDecoder.PreparedOwnedField preparedChroma;
-        try
-        {
-            preparedChroma = chroma.PrepareOwned(
-                chromaBurstSamples, chromaAnalysis, parity.IsFirstField, fieldNumber,
-                outputFirstLine, outputBufferLease.Chroma);
-        }
-        catch (Exception preparationException)
-        {
-            ExceptionDispatchInfo preparationFailure = ExceptionDispatchInfo.Capture(preparationException);
+            VhsChromaDecoder.PreparedOwnedField preparedChroma;
             try
             {
-                _ = TbcFieldWorkerCompletion.Await(renderTask);
+                preparedChroma = chroma.PrepareOwned(
+                    chromaBurstSamples, chromaAnalysis, parity.IsFirstField, fieldNumber,
+                    outputFirstLine, outputBufferLease.Chroma);
             }
             catch
             {
-                chromaWorkspaceLease.Dispose();
-                outputBufferLease.Dispose();
+                // A failed luma render takes precedence over chroma preparation.
+                _ = TbcFieldWorkerCompletion.Await(renderTask);
                 throw;
             }
 
-            chromaWorkspaceLease.Dispose();
-            outputBufferLease.Dispose();
-            preparationFailure.Throw();
-            throw;
-        }
-
-        chroma.Commit(preparedChroma);
-        history.PreviousSyncConfidence = syncConfidence;
-
-        Task<VhsChromaFieldResult> chromaDecodeTask;
-        try
-        {
-            chromaDecodeTask = Task.Run(() =>
-            {
-                try
-                {
-                    return preparedChroma.Complete();
-                }
-                finally
-                {
-                    chromaWorkspaceLease.Dispose();
-                }
-            });
-        }
-        catch
-        {
+            chroma.Commit(preparedChroma);
+            history.PreviousSyncConfidence = syncConfidence;
             try
             {
-                _ = TbcFieldWorkerCompletion.Await(renderTask);
+                chromaDecodeTask = Task.Run(() =>
+                {
+                    try
+                    {
+                        return preparedChroma.Complete();
+                    }
+                    finally
+                    {
+                        chromaWorkspaceLease.Dispose();
+                    }
+                });
             }
-            finally
+            catch
             {
-                chromaWorkspaceLease.Dispose();
-                outputBufferLease.Dispose();
+                _ = TbcFieldWorkerCompletion.Await(renderTask);
+                throw;
             }
 
-            throw;
-        }
-
-        Task<TbcDropoutMap?>? dropoutDetectionTask = null;
-        bool tailTransferred = false;
-        try
-        {
             bool parallelizeVhsDropoutDetection = dropoutOptions is
             {
                 Enabled: true,
@@ -184,7 +151,7 @@ internal sealed class VhsFieldWavefront(
                 ? renderTask
                 : Task.WhenAll(renderTask, dropoutDetectionTask);
 
-            var pending = new PendingVhsField(
+            return new PendingVhsField(
                 span.StartSample,
                 nextFieldOffsetSamples,
                 () => Complete(
@@ -201,26 +168,39 @@ internal sealed class VhsFieldWavefront(
                     outputBufferLease,
                     syncConfidence,
                     nextFieldOffsetSamples,
-                    currentFieldLineCount,
+                    lineCount,
                     threshold,
                     meanLineLength,
                     rawPulseCount,
                     classifiedPulseCount,
                     laserDiscAgcAdjusted),
                 inputDependentWork);
-            tailTransferred = true;
-            return pending;
         }
-        finally
+        catch
         {
-            if (!tailTransferred)
+            // No pending field owns the output. Drain the borrowers before returning it.
+            if (renderTask is null)
             {
-                // The caller still owns the pooled buffers. Finish every task that
-                // can reference them before its outer finally returns those buffers.
-                TbcFieldWorkerCompletion.Drain(renderTask);
-                TbcFieldWorkerCompletion.Drain(chromaDecodeTask);
-                TbcFieldWorkerCompletion.Drain(dropoutDetectionTask);
+                videoWorkspaceLease?.Dispose();
+                renderResamplingPlan.Dispose();
             }
+            else
+            {
+                TbcFieldWorkerCompletion.Drain(renderTask);
+            }
+
+            if (chromaDecodeTask is null)
+            {
+                chromaWorkspaceLease.Dispose();
+            }
+            else
+            {
+                TbcFieldWorkerCompletion.Drain(chromaDecodeTask);
+            }
+
+            TbcFieldWorkerCompletion.Drain(dropoutDetectionTask);
+            outputBufferLease.Dispose();
+            throw;
         }
     }
 
