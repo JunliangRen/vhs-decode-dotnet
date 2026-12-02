@@ -1,45 +1,27 @@
-using System.Collections.Concurrent;
 using System.Runtime.ExceptionServices;
 
 namespace VHSDecode.Core.Decode;
 
 internal sealed class TbcFieldOutputSession : IDisposable
 {
-    private enum OutputWorkKind
-    {
-        Field,
-        MetadataSnapshot
-    }
-
-    private sealed record OutputWorkItem(
-        OutputWorkKind Kind,
-        TbcDecodedField? Field = null,
-        TbcFieldOrderDecision? Decision = null,
-        int ReportFieldsWrittenCount = 0,
-        TaskCompletionSource? Completion = null,
-        TbcFieldFileWriter.PreparedField? Prepared = null);
-
-    private static readonly OutputWorkItem MetadataSnapshotWork = new(OutputWorkKind.MetadataSnapshot);
+    private static readonly TbcFieldOutputQueue.WorkItem MetadataSnapshotWork = new();
     private readonly DecodeSession _session;
     private readonly TbcFieldFileWriter _files;
     private readonly bool _overlapLaserDiscTail;
-    private readonly BlockingCollection<OutputWorkItem>? _outputQueue;
-    private readonly Thread? _outputThread;
-    private ExceptionDispatchInfo? _outputFailure;
-    private bool _outputWorkerStopped;
-    private TaskCompletionSource? _pendingLaserDiscTail;
+    private readonly TbcFieldOutputQueue? _outputQueue;
+    private Task? _pendingLaserDiscTail;
 
     internal int WrittenFieldCount => _files.WrittenFieldCount;
 
     public bool ShouldReadWhileLaserDiscTailPending()
     {
-        ThrowIfOutputFailed();
+        _outputQueue?.ThrowIfFailed();
         if (_pendingLaserDiscTail is not { } pending)
         {
             return false;
         }
 
-        if (!pending.Task.IsCompleted)
+        if (!pending.IsCompleted)
         {
             return true;
         }
@@ -50,12 +32,27 @@ internal sealed class TbcFieldOutputSession : IDisposable
 
     public void WaitForLaserDiscTail()
     {
-        if (_pendingLaserDiscTail is { } pending)
+        if (_pendingLaserDiscTail is not { } pending)
         {
-            pending.Task.GetAwaiter().GetResult();
-            _pendingLaserDiscTail = null;
-            ThrowIfOutputFailed();
+            return;
         }
+
+        try
+        {
+            TbcFieldWorkerCompletion.Await(pending);
+        }
+        catch (ThreadInterruptedException)
+        {
+            // The queued write was issued before the producer was interrupted.
+            _outputQueue!.ThrowIfFailed();
+            throw;
+        }
+        finally
+        {
+            _pendingLaserDiscTail = null;
+        }
+
+        _outputQueue!.ThrowIfFailed();
     }
 
     internal TbcFieldOutputSession(
@@ -76,17 +73,10 @@ internal sealed class TbcFieldOutputSession : IDisposable
         {
             try
             {
-                _outputQueue = new BlockingCollection<OutputWorkItem>(boundedCapacity: 1);
-                _outputThread = new Thread(ConsumeOutputWork)
-                {
-                    IsBackground = true,
-                    Name = "vhs-decode-payload-writer"
-                };
-                _outputThread.Start();
+                _outputQueue = new TbcFieldOutputQueue(WriteQueuedWork);
             }
             catch
             {
-                _outputQueue?.Dispose();
                 _files.AbortOpen();
                 throw;
             }
@@ -115,21 +105,17 @@ internal sealed class TbcFieldOutputSession : IDisposable
                 }
 
                 // LD prepares metadata on the reader thread before queueing the payload.
-                TbcFieldFileWriter.PreparedField prepared = _files.PrepareField(field, decision);
+                TbcPreparedFieldOutput prepared = _files.PrepareField(field, decision);
                 var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 int reportCount = --remaining == 0 ? writes.Count : 0;
-                var work = new OutputWorkItem(
-                    OutputWorkKind.Field, field, ReportFieldsWrittenCount: reportCount,
-                    Completion: completion, Prepared: prepared);
-                field.RetainOutputBuffers();
-                EnqueueOutput(work);
-                _pendingLaserDiscTail = completion;
+                var work = new TbcFieldOutputQueue.WorkItem(
+                    field, ReportFieldsWrittenCount: reportCount, Completion: completion, Prepared: prepared);
+                _outputQueue.Enqueue(work);
+                _pendingLaserDiscTail = completion.Task;
             }
             else
             {
-                var work = new OutputWorkItem(OutputWorkKind.Field, field, decision);
-                field.RetainOutputBuffers();
-                EnqueueOutput(work);
+                _outputQueue.Enqueue(new TbcFieldOutputQueue.WorkItem(field, decision));
             }
         }
     }
@@ -148,134 +134,65 @@ internal sealed class TbcFieldOutputSession : IDisposable
         }
         else
         {
-            EnqueueOutput(MetadataSnapshotWork);
+            _outputQueue.Enqueue(MetadataSnapshotWork);
         }
     }
 
-    public void DrainPendingWrites() => StopOutputWorker()?.Throw();
+    public void DrainPendingWrites() => StopOutput()?.Throw();
 
     internal TbcFieldSequenceDecodeResult Complete(bool validateOutputConsistency = true)
-        => _files.Complete(validateOutputConsistency, StopOutputWorker());
+        => _files.Complete(validateOutputConsistency, StopOutput());
 
     public void Dispose()
     {
-        _ = StopOutputWorker();
-        _files.Dispose();
-        _outputQueue?.Dispose();
-    }
-
-    private void ConsumeOutputWork()
-    {
-        TaskCompletionSource? activeCompletion = null;
+        ExceptionDispatchInfo? failure = StopOutputWorker(out ExceptionDispatchInfo? interruption);
+        ExceptionDispatchInfo? stopFailure = failure is null ? interruption : null;
         try
         {
-            foreach (OutputWorkItem work in _outputQueue!.GetConsumingEnumerable())
-            {
-                activeCompletion = work.Completion;
-                try
-                {
-                    if (work.Kind == OutputWorkKind.MetadataSnapshot)
-                    {
-                        _files.WriteSnapshot();
-                        continue;
-                    }
-
-                    TbcDecodedField field = work.Field
-                        ?? throw new InvalidOperationException("Field output work was missing its field.");
-                    if (work.Prepared is { } prepared)
-                    {
-                        _files.WritePayload(field, prepared);
-                    }
-                    else
-                    {
-                        _files.WriteField(field, work.Decision
-                            ?? throw new InvalidOperationException("Field output work was missing its decision."));
-                    }
-
-                    if (work.ReportFieldsWrittenCount != 0)
-                    {
-                        _session.RuntimeReporter?.FieldsWritten(work.ReportFieldsWrittenCount);
-                    }
-                }
-                finally
-                {
-                    work.Field?.ReleaseOutputBuffers();
-                }
-
-                activeCompletion?.TrySetResult();
-                activeCompletion = null;
-            }
+            _files.Dispose();
         }
-        catch (Exception exception)
+        catch when (stopFailure is not null)
         {
-            Volatile.Write(ref _outputFailure, ExceptionDispatchInfo.Capture(exception));
-            activeCompletion?.TrySetResult();
-            try
-            {
-                _outputQueue!.CompleteAdding();
-            }
-            catch (InvalidOperationException)
-            {
-                // Another shutdown path already completed the queue.
-            }
-
-            while (_outputQueue!.TryTake(out OutputWorkItem? abandoned))
-            {
-                abandoned.Field?.ReleaseOutputBuffers();
-                abandoned.Completion?.TrySetResult();
-            }
-        }
-    }
-
-    private void EnqueueOutput(OutputWorkItem work)
-    {
-        bool added = false;
-        try
-        {
-            while (true)
-            {
-                ThrowIfOutputFailed();
-                try
-                {
-                    if (_outputQueue!.TryAdd(work, millisecondsTimeout: 50))
-                    {
-                        added = true;
-                        break;
-                    }
-                }
-                catch (InvalidOperationException) when (Volatile.Read(ref _outputFailure) is { } failure)
-                {
-                    failure.Throw();
-                    throw;
-                }
-            }
-
-            ThrowIfOutputFailed();
+            // An interruption while draining precedes a later close failure.
         }
         finally
         {
-            if (!added)
-            {
-                work.Field?.ReleaseOutputBuffers();
-            }
+            _outputQueue?.Dispose();
         }
+
+        stopFailure?.Throw();
     }
 
-    public ExceptionDispatchInfo? StopOutputWorker()
+    internal ExceptionDispatchInfo? StopOutputWorker(out ExceptionDispatchInfo? interruption)
     {
-        if (_outputQueue is null || _outputWorkerStopped)
+        interruption = null;
+        return _outputQueue?.Stop(out interruption);
+    }
+
+    private ExceptionDispatchInfo? StopOutput()
+        => StopOutputWorker(out ExceptionDispatchInfo? interruption) ?? interruption;
+
+    private void WriteQueuedWork(TbcFieldOutputQueue.WorkItem work)
+    {
+        if (work.Field is not { } field)
         {
-            return Volatile.Read(ref _outputFailure);
+            _files.WriteSnapshot();
+            return;
         }
 
-        _outputQueue.CompleteAdding();
-        _outputThread!.Join();
-        _outputWorkerStopped = true;
-        return Volatile.Read(ref _outputFailure);
-    }
+        if (work.Prepared is { } prepared)
+        {
+            _files.WritePayload(field, prepared);
+        }
+        else
+        {
+            _files.WriteField(field, work.Decision
+                ?? throw new InvalidOperationException("Field output work was missing its decision."));
+        }
 
-    private void ThrowIfOutputFailed()
-    {
-        Volatile.Read(ref _outputFailure)?.Throw();
+        if (work.ReportFieldsWrittenCount != 0)
+        {
+            _session.RuntimeReporter?.FieldsWritten(work.ReportFieldsWrittenCount);
+        }
     }
 }

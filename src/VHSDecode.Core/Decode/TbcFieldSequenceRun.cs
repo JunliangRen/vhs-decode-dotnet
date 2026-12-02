@@ -42,8 +42,8 @@ internal delegate TbcDecodedField? TbcSequenceDiagnosticReader(
     out DeferredFieldDiagnostics? diagnostics,
     bool overlapLaserDiscRenderDropout);
 
-// One instance coordinates one read loop. The planner counts planned emissions,
-// while the file output session owns the queued and committed payloads.
+// Coordinates one read loop and its producer lookahead. Acceptance owns the
+// decoded/planned counts; the output session owns queued and committed payloads.
 internal sealed class TbcFieldSequenceRun(
     DecodeSession session,
     Stream input,
@@ -58,8 +58,8 @@ internal sealed class TbcFieldSequenceRun(
     bool limitByDecodedFields,
     TbcSequenceReadModes readModes)
 {
-    private readonly List<TbcDecodedField>? fields = target.RetainFields ? [] : null;
-    private readonly TbcSequenceWritePlanner writePlanner = new(session, deferTapeDiagnostics: true);
+    private readonly TbcSequenceFieldAcceptance acceptance =
+        new(session, target.RetainFields, requestedFields, limitByDecodedFields);
     private readonly TbcCvbsFieldPrefetch cvbsPrefetch = new();
     private readonly TbcVhsFieldLookahead vhsWavefront = new();
     private readonly LaserDiscAutoMtfController? autoMtf = session.Spec.Name == "ld" ? new() : null;
@@ -70,7 +70,6 @@ internal sealed class TbcFieldSequenceRun(
         : null;
     private readonly long initialSample = startSample;
     private long begin;
-    private int decodedFieldCount;
     private int laserDiscSpeculativeWrittenFieldCount;
     private DeferredFieldDiagnostics? pendingVhsRenderDiagnostics;
     private (TbcDecodedField Field, int DecodedIndex)? pendingCvbsField;
@@ -142,18 +141,14 @@ internal sealed class TbcFieldSequenceRun(
         return run.Run();
     }
 
-    private bool HasFieldBudget => limitByDecodedFields
-        ? decodedFieldCount < requestedFields
-        : writePlanner.WrittenFieldCount < requestedFields;
-
     private TbcSequenceSummary Run()
     {
-        using var plannerLifetime = writePlanner;
+        using var acceptanceLifetime = acceptance;
         using var cvbsPrefetchLifetime = cvbsPrefetch;
         using var vhsWavefrontLifetime = vhsWavefront;
 
         begin = initialSample;
-        while (HasFieldBudget)
+        while (acceptance.HasFieldBudget)
         {
             bool hasPendingFrameStatus = laserDiscProgress?.HasPendingFrameStatus == true;
             if (cancellationToken.IsCancellationRequested)
@@ -218,7 +213,7 @@ internal sealed class TbcFieldSequenceRun(
                 }
                 else
                 {
-                    progress.Checkpoint(writePlanner.WrittenFieldCount);
+                    progress.Checkpoint(acceptance.PlannedFieldCount);
                 }
 
                 break;
@@ -235,7 +230,7 @@ internal sealed class TbcFieldSequenceRun(
         if (pendingCvbsField is not null)
         {
             bool belongsToRequestedOutput = limitByDecodedFields
-                || writePlanner.WrittenFieldCount < requestedFields;
+                || acceptance.PlannedFieldCount < requestedFields;
             if (belongsToRequestedOutput)
             {
                 CompleteField(TbcCvbsFieldPrefetch.FinalizeRender(
@@ -243,13 +238,13 @@ internal sealed class TbcFieldSequenceRun(
                     pendingCvbsField.Value.Field,
                     pendingCvbsField.Value.Field.OutputConverter),
                     pendingCvbsField.Value.DecodedIndex);
-                progress.Checkpoint(writePlanner.WrittenFieldCount);
+                progress.Checkpoint(acceptance.PlannedFieldCount);
             }
-            else if (fields is not null)
+            else if (target.RetainFields)
             {
                 // DecodeFields retains decoded producer lookahead, but normal
                 // streaming output must not write beyond --length.
-                fields.Add(TbcCvbsFieldPrefetch.FinalizeRender(
+                acceptance.RetainField(TbcCvbsFieldPrefetch.FinalizeRender(
                     session,
                     pendingCvbsField.Value.Field,
                     pendingCvbsField.Value.Field.OutputConverter));
@@ -258,12 +253,12 @@ internal sealed class TbcFieldSequenceRun(
 
         if (pendingCvbsEndOfInputCheckpoint)
         {
-            progress.Checkpoint(writePlanner.WrittenFieldCount);
+            progress.Checkpoint(acceptance.PlannedFieldCount);
         }
 
         bool reachedRequestedTapeOutput = !limitByDecodedFields
             && session.Spec.Name == "vhs"
-            && writePlanner.WrittenFieldCount >= requestedFields;
+            && acceptance.PlannedFieldCount >= requestedFields;
         if (reachedRequestedTapeOutput)
         {
             ReadTerminalVhsLookahead();
@@ -273,8 +268,8 @@ internal sealed class TbcFieldSequenceRun(
         progress.FlushPendingTapeOutput();
 
         return new TbcSequenceSummary(
-            fields ?? [],
-            decodedFieldCount,
+            acceptance.Fields,
+            acceptance.DecodedFieldCount,
             initialSample,
             begin);
     }
@@ -291,7 +286,7 @@ internal sealed class TbcFieldSequenceRun(
         Task<TbcDecodedField?>? prefetchedField = cvbsPrefetch.Take();
         int initialReadWrittenFieldCount = session.Spec.Name == "ld"
             ? laserDiscSpeculativeWrittenFieldCount
-            : writePlanner.WrittenFieldCount;
+            : acceptance.PlannedFieldCount;
         if (overlappedRead is not null)
         {
             field = overlappedRead.Complete();
@@ -304,7 +299,7 @@ internal sealed class TbcFieldSequenceRun(
                     input,
                     begin,
                     readLength,
-                    decodedFieldCount, cancellationToken);
+                    acceptance.DecodedFieldCount, cancellationToken);
             if (currentVhsSlot.RequestedBegin != begin)
             {
                 throw new InvalidOperationException(
@@ -313,7 +308,7 @@ internal sealed class TbcFieldSequenceRun(
 
             deferredVhsFieldDiagnostics = currentVhsSlot.Diagnostics;
             bool mayStartNextVhsField = !limitByDecodedFields
-                || decodedFieldCount + 1 < requestedFields;
+                || acceptance.DecodedFieldCount + 1 < requestedFields;
             if (mayStartNextVhsField
                 && currentVhsSlot.TryEstimateNextBegin(out long estimatedNextBegin)
                 && estimatedNextBegin > begin)
@@ -323,7 +318,7 @@ internal sealed class TbcFieldSequenceRun(
                     input,
                     estimatedNextBegin,
                     readLength,
-                    fieldNumber: decodedFieldCount + 1, cancellationToken));
+                    fieldNumber: acceptance.DecodedFieldCount + 1, cancellationToken));
                 vhsSpeculativeNextBegin = estimatedNextBegin;
             }
 
@@ -337,7 +332,7 @@ internal sealed class TbcFieldSequenceRun(
                 input,
                 begin,
                 readLength,
-                decodedFieldCount,
+                acceptance.DecodedFieldCount,
                 initialReadWrittenFieldCount,
                 retainVhsChromaBurstSamples: target.RetainFields,
                 out deferredVhsFieldDiagnostics,
@@ -358,7 +353,7 @@ internal sealed class TbcFieldSequenceRun(
         {
             // v0.4.0 starts the next LD decode before writing the
             // current field, so its Field sees the pre-write count.
-            laserDiscSpeculativeWrittenFieldCount = writePlanner.WrittenFieldCount;
+            laserDiscSpeculativeWrittenFieldCount = acceptance.PlannedFieldCount;
         }
 
         if (autoMtf is not null)
@@ -395,10 +390,10 @@ internal sealed class TbcFieldSequenceRun(
                     input,
                     begin,
                     readLength,
-                    decodedFieldCount,
-                    writePlanner.WrittenFieldCount,
+                    acceptance.DecodedFieldCount,
+                    acceptance.PlannedFieldCount,
                     overlapLaserDiscRenderDropout: readModes.OverlapLaserDiscRenderDropout));
-                laserDiscSpeculativeWrittenFieldCount = writePlanner.WrittenFieldCount;
+                laserDiscSpeculativeWrittenFieldCount = acceptance.PlannedFieldCount;
             }
         }
 
@@ -415,7 +410,7 @@ internal sealed class TbcFieldSequenceRun(
                 "WARNING: Possible player skip detected - check output");
         }
 
-        decodedFieldCount++;
+        acceptance.CountDecodedField();
         long nextBegin = TbcFieldSequenceDecodeEngine.EstimateNextFieldStart(session, field);
         if (nextBegin <= begin)
         {
@@ -430,7 +425,7 @@ internal sealed class TbcFieldSequenceRun(
                 "Speculative VHS field start did not match the completed field result.");
         }
 
-        bool mayPrefetchNextField = !limitByDecodedFields || decodedFieldCount < requestedFields;
+        bool mayPrefetchNextField = !limitByDecodedFields || acceptance.DecodedFieldCount < requestedFields;
         if (readModes.UseCvbsWorkerPrefetch && mayPrefetchNextField)
         {
             cvbsPrefetch.Start(
@@ -440,8 +435,8 @@ internal sealed class TbcFieldSequenceRun(
                 input,
                 nextBegin,
                 readLength,
-                fieldNumber: decodedFieldCount,
-                writtenFieldCount: writePlanner.WrittenFieldCount);
+                fieldNumber: acceptance.DecodedFieldCount,
+                writtenFieldCount: acceptance.PlannedFieldCount);
         }
 
         if (pendingCvbsField is not null)
@@ -452,7 +447,7 @@ internal sealed class TbcFieldSequenceRun(
                 field.OutputConverter),
                 pendingCvbsField.Value.DecodedIndex);
             pendingCvbsField = null;
-            progress.Checkpoint(writePlanner.WrittenFieldCount);
+            progress.Checkpoint(acceptance.PlannedFieldCount);
         }
 
         bool completedCurrentField = false;
@@ -465,33 +460,33 @@ internal sealed class TbcFieldSequenceRun(
                     cvbsPrefetch.FinalizeWorkerRender(
                         session,
                         field,
-                        waitForInitialProducer: decodedFieldCount == 1),
-                    decodedFieldCount - 1);
+                        waitForInitialProducer: acceptance.DecodedFieldCount == 1),
+                    acceptance.DecodedFieldCount - 1);
                 completedCurrentField = true;
             }
             else
             {
                 // v0.4.0 with --threads 0 synchronously decodes the next field
                 // before downscaling the current one, exposing the next levels.
-                pendingCvbsField = (field, decodedFieldCount - 1);
+                pendingCvbsField = (field, acceptance.DecodedFieldCount - 1);
             }
         }
         else
         {
-            currentFieldOrderDecision = CompleteField(field, decodedFieldCount - 1);
+            currentFieldOrderDecision = CompleteField(field, acceptance.DecodedFieldCount - 1);
             completedCurrentField = true;
         }
 
-        bool isFirstField = field.DetectedFirstField ?? ((decodedFieldCount - 1) % 2 == 0);
+        bool isFirstField = field.DetectedFirstField ?? ((acceptance.DecodedFieldCount - 1) % 2 == 0);
         if (session.Spec.Name == "vhs")
         {
             progress.ReportVhsField(
-                field, isFirstField, currentFieldOrderDecision, writePlanner.LastDiagnostics,
-                writePlanner.WrittenFieldCount);
+                field, isFirstField, currentFieldOrderDecision, acceptance.LastDiagnostics,
+                acceptance.PlannedFieldCount);
         }
         else if (completedCurrentField)
         {
-            progress.Checkpoint(writePlanner.WrittenFieldCount);
+            progress.Checkpoint(acceptance.PlannedFieldCount);
         }
 
         if (target.StopRequested?.Invoke() == true)
@@ -527,7 +522,7 @@ internal sealed class TbcFieldSequenceRun(
                         input,
                         begin,
                         readLength,
-                        decodedFieldCount, cancellationToken);
+                        acceptance.DecodedFieldCount, cancellationToken);
                 if (terminalSlot.RequestedBegin != begin)
                 {
                     throw new InvalidOperationException(
@@ -544,8 +539,8 @@ internal sealed class TbcFieldSequenceRun(
                     input,
                     begin,
                     readLength,
-                    decodedFieldCount,
-                    writePlanner.WrittenFieldCount,
+                    acceptance.DecodedFieldCount,
+                    acceptance.PlannedFieldCount,
                     retainVhsChromaBurstSamples: false,
                     out terminalLookaheadDiagnostics,
                     readModes.OverlapLaserDiscRenderDropout));
@@ -585,7 +580,7 @@ internal sealed class TbcFieldSequenceRun(
                     : null;
                 overlappedRead = TbcLaserDiscTailRead.Capture(
                     readWithContext,
-                    session, input, begin, readLength, decodedFieldCount,
+                    session, input, begin, readLength, acceptance.DecodedFieldCount,
                     laserDiscSpeculativeWrittenFieldCount, readModes.OverlapLaserDiscRenderDropout);
                 fieldOutputOwner.Replace(overlappedRead.Field);
                 if (!hasPendingFrameStatus)
@@ -626,7 +621,7 @@ internal sealed class TbcFieldSequenceRun(
         deferredVhsFieldDiagnostics?.FlushFieldDiagnostics();
         deferredVhsFieldDiagnostics?.FlushRenderDiagnostics();
         TbcFieldReadRecovery recovery = TbcFieldReadRecovery.ReportFailure(
-            session, exception, decodedFieldCount, writePlanner.WrittenFieldCount);
+            session, exception, acceptance.DecodedFieldCount, acceptance.PlannedFieldCount);
         pendingVhsRenderDiagnostics?.FlushRenderDiagnostics();
         pendingVhsRenderDiagnostics = null;
         progress.FlushPendingTapeOutput();
@@ -640,7 +635,7 @@ internal sealed class TbcFieldSequenceRun(
                     session.TbcFieldDecoder.CurrentCvbsOutputConverter),
                     pendingCvbsField.Value.DecodedIndex);
                 pendingCvbsField = null;
-                progress.Checkpoint(writePlanner.WrittenFieldCount);
+                progress.Checkpoint(acceptance.PlannedFieldCount);
             }
 
             session.TbcFieldDecoder.DiscardCvbsPreviousFieldContextAfterRecovery();
@@ -648,7 +643,7 @@ internal sealed class TbcFieldSequenceRun(
         else if (session.Spec.Name == "ld")
         {
             session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
-            laserDiscSpeculativeWrittenFieldCount = writePlanner.WrittenFieldCount;
+            laserDiscSpeculativeWrittenFieldCount = acceptance.PlannedFieldCount;
             ApplyDeferredLaserDiscMtf();
         }
 
@@ -682,20 +677,15 @@ internal sealed class TbcFieldSequenceRun(
 
     private TbcFieldOrderDecision? CompleteField(TbcDecodedField completedField, int decodedIndex)
     {
-        fields?.Add(completedField);
-        int fieldsWrittenBeforeAdd = writePlanner.WrittenFieldCount;
-        IReadOnlyList<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> writes =
-            writePlanner.Add(completedField);
-        bool acceptedLaserDiscFrameState = session.Spec.Name == "ld"
-            && writes.Any(write => ReferenceEquals(write.Field, completedField)
-                && !write.Decision.IsDuplicateField);
+        TbcFieldEmissionPlan emission = acceptance.Plan(completedField);
+        IReadOnlyList<(TbcDecodedField Field, TbcFieldOrderDecision Decision)> writes = emission.Writes;
         if (writes.Count > 0)
         {
-            if (session.Spec.Name == "ld" && acceptedLaserDiscFrameState)
+            if (emission.AcceptsLaserDiscState)
             {
                 session.TbcFieldDecoder.CommitLaserDiscAnalogAudioWrite(
                     completedField,
-                    fieldsWrittenBeforeAdd);
+                    emission.PlannedCountBefore);
             }
 
             if (target.WriteFields is { } writeFields)
@@ -709,15 +699,15 @@ internal sealed class TbcFieldSequenceRun(
         }
 
         bool isFirstField = completedField.DetectedFirstField ?? ((decodedIndex & 1) == 0);
-        if (acceptedLaserDiscFrameState)
+        if (emission.AcceptsLaserDiscState)
         {
             bool mayDeferFrameStatus = !isFirstField
                 && (readModes.AllowSecondFieldTailRead || readModes.AllowExactBufferedCpuTail)
                 && writes.Count == 1 && writes[0].Decision.DecodeFaults == 0
-                && HasFieldBudget;
+                && acceptance.HasFieldBudget;
             laserDiscProgress!.AcceptField(
                 completedField, isFirstField, mayDeferFrameStatus,
-                fieldsWrittenBeforeAdd, writePlanner.WrittenFieldCount, autoMtf!);
+                emission.PlannedCountBefore, acceptance.PlannedFieldCount, autoMtf!);
         }
         else if (session.Spec.Name == "cvbs" && !isFirstField && writes.Count == 1)
         {
@@ -728,7 +718,7 @@ internal sealed class TbcFieldSequenceRun(
                 $"File Frame {rawFrame}: CAV Pulldown/Telecine Frame");
         }
 
-        return writePlanner.LastDecision;
+        return acceptance.LastDecision;
     }
 
 }

@@ -26,9 +26,10 @@ public sealed class LaserDiscRfScratchOwnershipTests
 
         RfDemodulatedBlock deferred = session.Pipeline.DecodePreparedStreamBlock(
             BuildInput(session),
-            ownedImmediateEnvelopeShape: reader.EnvelopeShape,
-            deferEfm: true,
-            deferPostFmVideo: true).Demodulated;
+            ownedOptions: new(
+                EnvelopeShape: reader.EnvelopeShape,
+                DeferEfm: true,
+                DeferPostFmVideo: true)).Demodulated;
 
         Assert.Empty(deferred.Video);
         Assert.Empty(deferred.VideoLowPass);
@@ -39,6 +40,35 @@ public sealed class LaserDiscRfScratchOwnershipTests
         Assert.Equal(Length, deferred.RfHighPass.Length);
         Assert.Equal(Length, deferred.DemodRaw.Length);
         Assert.Contains(deferred.DemodRaw, sample => double.IsFinite(sample) && sample != (double)(float)sample);
+    }
+
+    [Fact]
+    public void InvalidOwnedBlockOptionsFailInPipelineValidationOrder()
+    {
+        using DecodeSession session = CreateSession("NTSC", DspBackend.Exact);
+        double[] input = [1.0];
+        RfOwnedBlockDecodeOptions invalid = new(
+            DeferredHighPass: [],
+            DeferPostFmVideo: true,
+            CompactPostFmVideo: true,
+            CompactRfHighPass: true,
+            ProjectRawDemod: true);
+        Reject(invalid, "RF high-pass deferral");
+        invalid = invalid with { DeferredHighPass = null };
+        Reject(invalid, "Compact post-FM video");
+        invalid = invalid with { CompactPostFmVideo = false };
+        Reject(invalid, "Compact RF high-pass");
+        invalid = invalid with { CompactRfHighPass = false };
+        Reject(invalid, "Raw demod projection");
+        invalid = invalid with { ProjectRawDemod = false };
+        Reject(invalid, "Post-FM video");
+
+        void Reject(RfOwnedBlockDecodeOptions options, string messagePrefix)
+        {
+            InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+                () => session.Pipeline.DecodePreparedStreamBlock(input, ownedOptions: options));
+            Assert.StartsWith(messagePrefix, error.Message);
+        }
     }
 
     [Theory(DisplayName = "LD streaming omits only analytic output and keeps public RF diagnostics")]

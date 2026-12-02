@@ -1213,12 +1213,11 @@ public void TbcFieldDecodePipelineBuildsLdRfTbc()
     AssertEqual((short)104, decoded.RfTbc[99]);
     AssertEqual((short)105, decoded.RfTbc[100]);
 
-    short[] nominalLength = (short[])InvokePrivateMethod(
-        pipeline,
-        "BuildRfTbc",
-        input,
-        new double[] { 10.0, 130.0, 250.0 },
-        2)!;
+    var payload = new LaserDiscFieldPayloadBuilder(
+        analyzer.SampleRateHz, analyzer.NominalLineLength, isNtsc: true, [2, 2],
+        analogAudioOptions: null,
+        rfTbcOptions: new LaserDiscRfTbcOptions(WriteRfTbc: true, VideoWhiteOffsetSamples: 5));
+    short[] nominalLength = payload.BuildRfTbc(input, [10.0, 130.0, 250.0], fieldLineCount: 2)!;
     AssertEqual(200, nominalLength.Length);
     AssertEqual((short)5, nominalLength[0]);
     AssertEqual((short)124, nominalLength[99]);

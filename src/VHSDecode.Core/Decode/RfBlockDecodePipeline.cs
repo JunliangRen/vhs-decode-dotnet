@@ -309,9 +309,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
         long sample,
         int blockLength,
         Complex[]? rfMtfOverride = null,
-        double[]? ownedImmediateEnvelopeShape = null,
-        bool compactRfHighPass = false,
-        bool projectRawDemod = false)
+        in RfOwnedBlockDecodeOptions ownedOptions = default)
     {
         double[]? input = LoadStreamBlockInput(stream, sample, blockLength);
         if (input is null)
@@ -321,10 +319,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
 
         try
         {
-            return DecodePreparedStreamBlock(input, rfMtfOverride: rfMtfOverride,
-                ownedImmediateEnvelopeShape: ownedImmediateEnvelopeShape,
-                compactRfHighPass: compactRfHighPass,
-                projectRawDemod: projectRawDemod);
+            return DecodePreparedStreamBlock(input, rfMtfOverride: rfMtfOverride, ownedOptions: in ownedOptions);
         }
         finally
         {
@@ -388,15 +383,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
         double[] input,
         bool reportDiagnostics = true,
         Complex[]? rfMtfOverride = null,
-        double[]? ownedImmediateEnvelopeShape = null,
-        bool deferEfm = false,
-        bool deferPostFmVideo = false,
-        bool compactPostFmVideo = false,
-        bool reuseOwnedLaserDiscS0 = false,
-        RfDemodulator.DeferredLaserDiscHighPass[]? deferredHighPass = null,
-        int deferredHighPassOrdinal = -1,
-        bool compactRfHighPass = false,
-        bool projectRawDemod = false)
+        in RfOwnedBlockDecodeOptions ownedOptions = default)
         => DecodePreparedBlockCore(
             input,
             reportDiagnostics,
@@ -404,15 +391,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
             reuseStreamOutputBuffers: !_retainRfDiagnosticChannels,
             includeAnalyticOutput: !_filterOptions.LdClipDemodForVideo,
             rfMtfOverride,
-            ownedImmediateEnvelopeShape,
-            deferEfm,
-            deferPostFmVideo,
-            compactPostFmVideo,
-            reuseOwnedLaserDiscS0,
-            deferredHighPass,
-            deferredHighPassOrdinal,
-            compactRfHighPass,
-            projectRawDemod);
+            in ownedOptions);
 
     private RfPipelineBlock DecodePreparedBlockCore(
         double[] input,
@@ -421,17 +400,18 @@ public sealed class RfBlockDecodePipeline : IDisposable
         bool reuseStreamOutputBuffers,
         bool includeAnalyticOutput,
         Complex[]? rfMtfOverride = null,
-        double[]? ownedImmediateEnvelopeShape = null,
-        bool deferEfm = false,
-        bool deferPostFmVideo = false,
-        bool compactPostFmVideo = false,
-        bool reuseOwnedLaserDiscS0 = false,
-        RfDemodulator.DeferredLaserDiscHighPass[]? deferredHighPass = null,
-        int deferredHighPassOrdinal = -1,
-        bool compactRfHighPass = false,
-        bool projectRawDemod = false)
+        in RfOwnedBlockDecodeOptions ownedOptions = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+        double[]? ownedImmediateEnvelopeShape = ownedOptions.EnvelopeShape;
+        RfDemodulator.DeferredLaserDiscHighPass[]? deferredHighPass = ownedOptions.DeferredHighPass;
+        int deferredHighPassOrdinal = ownedOptions.DeferredHighPassOrdinal;
+        bool deferEfm = ownedOptions.DeferEfm;
+        bool deferPostFmVideo = ownedOptions.DeferPostFmVideo;
+        bool compactPostFmVideo = ownedOptions.CompactPostFmVideo;
+        bool reuseOwnedLaserDiscS0 = ownedOptions.ReuseExactLaserDiscS0;
+        bool compactRfHighPass = ownedOptions.CompactRfHighPass;
+        bool projectRawDemod = ownedOptions.ProjectRawDemod;
         if (deferredHighPass is not null
             && (!deferPostFmVideo || deferEfm || reuseOwnedLaserDiscS0 || !CanDeferOwnedCudaRfHighPass
                 || (uint)deferredHighPassOrdinal >= (uint)deferredHighPass.Length))

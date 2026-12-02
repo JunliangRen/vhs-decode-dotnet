@@ -273,7 +273,7 @@ public sealed class LaserDiscEfmScratchHandoffTests
         RfDemodulatedBlock ordinary = pipeline.DecodePreparedStreamBlock(fixture.Input, reportDiagnostics: false).Demodulated;
         double[] shape = PoisonShape(Length);
         RfDemodulatedBlock owned = pipeline.DecodePreparedStreamBlock(fixture.Input, reportDiagnostics: false,
-            ownedImmediateEnvelopeShape: shape).Demodulated;
+            ownedOptions: new(EnvelopeShape: shape)).Demodulated;
         Assert.Same(shape, owned.Envelope);
         Bits(PoisonShape(Length), shape);
         Assert.Empty(owned.Analytic);
@@ -281,7 +281,7 @@ public sealed class LaserDiscEfmScratchHandoffTests
         Assert.Equal(hasEfm, owned.Efm is not null);
         Assert.NotNull(owned.AnalogAudio);
         _ = pipeline.DecodePreparedStreamBlock(fixture.Input, reportDiagnostics: false,
-            ownedImmediateEnvelopeShape: PoisonShape(Length));
+            ownedOptions: new(EnvelopeShape: PoisonShape(Length)));
         Blocks(saved, full);
         fixture.Unchanged();
         // Branch eligibility comes from the frozen source/producer publication tests;

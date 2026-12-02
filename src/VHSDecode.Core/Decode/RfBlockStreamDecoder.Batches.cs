@@ -40,9 +40,10 @@ public sealed partial class RfBlockStreamDecoder
                             stream,
                             warmSample,
                             BlockLength,
-                            ownedImmediateEnvelopeShape: _ownedImmediateReader?.EnvelopeShape,
-                            compactRfHighPass: compactRfHighPass,
-                            projectRawDemod: projectRawDemod);
+                            ownedOptions: new(
+                                EnvelopeShape: _ownedImmediateReader?.EnvelopeShape,
+                                CompactRfHighPass: compactRfHighPass,
+                                ProjectRawDemod: projectRawDemod));
                         if (warmed is null)
                         {
                             return false;
@@ -72,9 +73,10 @@ public sealed partial class RfBlockStreamDecoder
                         sample,
                         BlockLength,
                         LaserDiscCompatibilityMtfForBlock(block),
-                        ownedImmediateEnvelopeShape: _ownedImmediateReader?.EnvelopeShape,
-                        compactRfHighPass: compactRfHighPass,
-                        projectRawDemod: projectRawDemod);
+                        ownedOptions: new(
+                            EnvelopeShape: _ownedImmediateReader?.EnvelopeShape,
+                            CompactRfHighPass: compactRfHighPass,
+                            ProjectRawDemod: projectRawDemod));
                     if (pipelineBlock is not null && _pipeline.RequiresSequentialBlockDecode)
                     {
                         BlockCache.StoreSequential(block, pipelineBlock);
@@ -279,11 +281,12 @@ public sealed partial class RfBlockStreamDecoder
                             seedTask = Task.Run(() => _pipeline.DecodePreparedStreamBlock(
                                 seedInput,
                                 rfMtfOverride: seedFilter,
-                                ownedImmediateEnvelopeShape: seedEnvelopeShape,
-                                compactPostFmVideo: compactPostFmVideo,
-                                reuseOwnedLaserDiscS0: reuseExactLaserDiscS0,
-                                compactRfHighPass: compactRfHighPass,
-                                projectRawDemod: projectRawDemod));
+                                ownedOptions: new(
+                                    EnvelopeShape: seedEnvelopeShape,
+                                    CompactPostFmVideo: compactPostFmVideo,
+                                    ReuseExactLaserDiscS0: reuseExactLaserDiscS0,
+                                    CompactRfHighPass: compactRfHighPass,
+                                    ProjectRawDemod: projectRawDemod)));
                             seedBlockIndex = i;
                         }
                         catch (TaskSchedulerException)
@@ -356,15 +359,16 @@ public sealed partial class RfBlockStreamDecoder
                     decodedBlocks[blockIndex] = _pipeline.DecodePreparedStreamBlock(
                         preparedInputs[blockIndex],
                         rfMtfOverride: laserDiscCompatibilityMtf?[blockIndex],
-                        ownedImmediateEnvelopeShape: _ownedImmediateReader?.EnvelopeShape,
-                        deferEfm: deferEfm,
-                        deferPostFmVideo: deferPostFmVideo,
-                        compactPostFmVideo: compactPostFmVideo,
-                        reuseOwnedLaserDiscS0: reuseExactLaserDiscS0,
-                        deferredHighPass: highPassJobs,
-                        deferredHighPassOrdinal: blockIndex,
-                        compactRfHighPass: compactRfHighPass,
-                        projectRawDemod: projectRawDemod);
+                        ownedOptions: new(
+                            EnvelopeShape: _ownedImmediateReader?.EnvelopeShape,
+                            DeferEfm: deferEfm,
+                            DeferPostFmVideo: deferPostFmVideo,
+                            CompactPostFmVideo: compactPostFmVideo,
+                            ReuseExactLaserDiscS0: reuseExactLaserDiscS0,
+                            DeferredHighPass: highPassJobs,
+                            DeferredHighPassOrdinal: blockIndex,
+                            CompactRfHighPass: compactRfHighPass,
+                            ProjectRawDemod: projectRawDemod));
                 });
             if (efmTask is not null)
             {

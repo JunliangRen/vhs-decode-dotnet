@@ -92,7 +92,7 @@ internal static class TbcSequenceFileOutput
             {
                 // Pending LD writes were issued before the failing producer action.
                 // The ordered writer's primary fault takes precedence over that later fault.
-                primaryFailure = output.StopOutputWorker()
+                primaryFailure = output.StopOutputWorker(out _)
                     ?? ExceptionDispatchInfo.Capture(producerFailure);
             }
             if (!outputCompleted)

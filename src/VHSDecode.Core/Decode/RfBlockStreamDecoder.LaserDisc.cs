@@ -293,7 +293,7 @@ public sealed partial class RfBlockStreamDecoder
                     }
                 }
 
-                return _owner.ReadLeasedCore(stream, begin, length, includeEnvelope: false, ownedReader: this);
+                return _owner.ReadLeasedCore(stream, begin, length, SpanReadPlan.OwnedImmediateLaserDisc(this));
             }
             finally
             {

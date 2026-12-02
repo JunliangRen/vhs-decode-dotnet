@@ -107,12 +107,7 @@ public sealed class DecodeRunner
             return WriteInputOutputArgumentFailure(command, output);
         }
 
-        bool cudaFastLaserDisc = command.Spec == CliSpecs.LaserDisc
-            && string.Equals(
-                command.Get<string>("dsp_backend"),
-                DspBackendParser.CudaFastValue,
-                StringComparison.OrdinalIgnoreCase);
-        bool cudaFastLaserDiscVideoOnly = cudaFastLaserDisc && command.Get<bool>("noefm");
+        bool cudaFastLaserDisc = DecodeFileExecutionPlan.RequestsCudaLaserDisc(command);
         if (cudaFastLaserDisc && command.Get<bool>("preview_server"))
         {
             error.WriteLine("'cuda-fast' does not support LaserDisc preview.");
@@ -165,7 +160,8 @@ public sealed class DecodeRunner
                 }
             }
 
-            command = ResolveDefaultDspBackend(command);
+            DecodeFileExecutionPlan plan = DecodeFileExecutionPlan.Resolve(new FileDecodeRequest(command));
+            command = plan.Command;
             var runtimeReporter = new DecodeRuntimeReporter(output, error);
             var execution = new DecodeFileExecution(
                 _engineFactory,
@@ -176,7 +172,7 @@ public sealed class DecodeRunner
             try
             {
                 TbcFieldSequenceDecodeResult result = execution.Execute(
-                    command, output, runtimeReporter, cudaFastLaserDisc, cudaFastLaserDiscVideoOnly, cancellationToken);
+                    plan, output, runtimeReporter, cancellationToken);
 
                 if (result.Success && command.Spec == CliSpecs.Cvbs)
                 {
@@ -260,31 +256,6 @@ public sealed class DecodeRunner
         {
             throw new NotSupportedException("'cuda-fast' LaserDisc requires 40 MSPS RF input.");
         }
-    }
-
-    private static ParsedCommand ResolveDefaultDspBackend(ParsedCommand command)
-    {
-        if (command.Spec.Name is not ("vhs" or "ld")
-            || command.GetSource("dsp_backend") != ParsedOptionSource.Default
-            || command.Get<bool>("preview_server"))
-        {
-            return command;
-        }
-
-        DspBackend backend = new FileDecodeRequest(command).ResolveBackend();
-        return backend == DspBackend.Exact
-            ? command
-            : WithDspBackend(command, DspBackendParser.ToCommandLineValue(backend));
-    }
-
-    // Use the managed Exact signal semantics for the stages outside the required CUDA provider.
-    internal static ParsedCommand WithDspBackend(ParsedCommand command, string backend)
-    {
-        var values = new Dictionary<string, object?>(command.Values, StringComparer.Ordinal)
-        {
-            ["dsp_backend"] = backend
-        };
-        return new ParsedCommand(command.Spec, values, [.. command.Positionals], command.ProgramName, command.OptionSources);
     }
 
     internal static bool HasStandardLaserDiscReadAheadOptions(ParsedCommand command)

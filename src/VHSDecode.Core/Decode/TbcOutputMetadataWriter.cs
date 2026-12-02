@@ -49,7 +49,7 @@ public static class TbcOutputMetadataWriter
         private readonly BlockingCollection<SnapshotWorkItem> _snapshotQueue = new(boundedCapacity: 1);
         private readonly ManualResetEventSlim _snapshotWriting = new();
         private readonly byte[] _snapshotCopyBuffer = new byte[1024 * 1024];
-        private readonly Thread _snapshotThread;
+        private readonly TaskCompletionSource _snapshotWorkerCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private StreamWriter? _fieldsWriter;
         private VideoOutputConverter? _lastOutputConverter;
         private ExceptionDispatchInfo? _lastSnapshotFailure;
@@ -95,12 +95,12 @@ public static class TbcOutputMetadataWriter
             _fieldsWriter = new StreamWriter(
                 fieldsOutput,
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            _snapshotThread = new Thread(ConsumeSnapshots)
+            var snapshotThread = new Thread(ConsumeSnapshots)
             {
                 IsBackground = true,
                 Name = "vhs-decode-json-dumper"
             };
-            _snapshotThread.Start();
+            snapshotThread.Start();
         }
 
         public int FieldCount { get; private set; }
@@ -285,6 +285,10 @@ public static class TbcOutputMetadataWriter
                     ref _lastSnapshotFailure,
                     ExceptionDispatchInfo.Capture(exception));
             }
+            finally
+            {
+                _snapshotWorkerCompletion.SetResult();
+            }
         }
 
         private void StopSnapshotWorker()
@@ -294,14 +298,15 @@ public static class TbcOutputMetadataWriter
                 return;
             }
 
-            _ = EnqueueWhileSnapshotWorkerIsRunning(SnapshotSentinel);
-            _snapshotThread.Join();
+            ExceptionDispatchInfo? interruption = TbcOutputWorkerShutdown.Stop(
+                _snapshotWorkerCompletion.Task, () => EnqueueWhileSnapshotWorkerIsRunning(SnapshotSentinel));
             _snapshotWorkerStopped = true;
+            interruption?.Throw();
         }
 
         private bool EnqueueWhileSnapshotWorkerIsRunning(SnapshotWorkItem snapshot)
         {
-            while (_snapshotThread.IsAlive)
+            while (!_snapshotWorkerCompletion.Task.IsCompleted)
             {
                 if (_snapshotQueue.TryAdd(snapshot, millisecondsTimeout: 50))
                 {

@@ -149,11 +149,7 @@ public void TbcLineResamplerExtractsFixedWidthLines()
     ]));
     double[] lookaheadLocations = Enumerable.Range(0, 273).Select(value => value * 1138.0).ToArray();
     var lookaheadResult = new LineLocationResult(lookaheadLocations, new bool[lookaheadLocations.Length]);
-    double[] retainedLookahead = (double[])InvokePrivateMethod(
-        splineSession.TbcFieldDecoder,
-        "RenderLineLocations",
-        lookaheadResult,
-        1)!;
+    double[] retainedLookahead = splineSession.TbcFieldDecoder.RenderLineLocations(lookaheadResult, 1);
     AssertEqual(273, retainedLookahead.Length);
     AssertEqual(lookaheadLocations[^1], retainedLookahead[^1]);
 

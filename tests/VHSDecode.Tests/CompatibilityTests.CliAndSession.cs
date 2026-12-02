@@ -1933,14 +1933,10 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "outbase"
     ]));
 
-    object? ntscBurst = PrivateFieldValue(ntsc.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions");
+    double ntscBurstFrequencyMHz = ntsc.TbcFieldDecoder.LaserDiscNtscBurstFrequencyMHz
+        ?? throw new Exception("Expected the LD NTSC burst refiner.");
     AssertTrue(ntsc.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz is null);
-    if (ntscBurst is not LaserDiscNtscBurstRefineOptions ntscBurstOptions)
-    {
-        throw new Exception($"Expected LD NTSC burst refine options, got {ntscBurst?.GetType().Name ?? "null"}.");
-    }
-
-    AssertClose(JsonDouble(ntsc.Parameters.SysParams, "fsc_mhz"), ntscBurstOptions.FscMHz, 1e-12);
+    AssertClose(JsonDouble(ntsc.Parameters.SysParams, "fsc_mhz"), ntscBurstFrequencyMHz, 1e-12);
 
     DecodeSession pal = DecodeSessionFactory.Create(Parse(CliSpecs.LaserDisc, [
         "--PAL",
@@ -1950,8 +1946,7 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "outbase"
     ]));
 
-    object? palBurst = PrivateFieldValue(pal.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions");
-    AssertTrue(palBurst is null);
+    AssertTrue(pal.TbcFieldDecoder.LaserDiscNtscBurstFrequencyMHz is null);
     double palPilotFrequencyMHz = pal.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz
         ?? throw new Exception("Expected the LD PAL pilot refiner.");
     AssertClose(JsonDouble(pal.Parameters.SysParams, "pilot_mhz"), palPilotFrequencyMHz, 1e-12);
@@ -1962,8 +1957,8 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "outbase"
     ]));
     AssertTrue(cvbsNtsc.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz is null);
-    AssertType<LaserDiscNtscBurstRefineOptions>(
-        PrivateFieldValue(cvbsNtsc.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions")!);
+    AssertClose(JsonDouble(cvbsNtsc.Parameters.SysParams, "fsc_mhz"),
+        cvbsNtsc.TbcFieldDecoder.LaserDiscNtscBurstFrequencyMHz!.Value, 1e-12);
     AssertTrue(cvbsNtsc.Filters.CvbsVideoBurst is not null);
 
     DecodeSession cvbsPal = DecodeSessionFactory.Create(Parse(CliSpecs.Cvbs, [
@@ -1972,7 +1967,7 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "outbase"
     ]));
     AssertTrue(cvbsPal.TbcFieldDecoder.LaserDiscPalPilotFrequencyMHz is null);
-    AssertTrue(PrivateFieldValue(cvbsPal.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions") is null);
+    AssertTrue(cvbsPal.TbcFieldDecoder.LaserDiscNtscBurstFrequencyMHz is null);
     AssertTrue(cvbsPal.Filters.CvbsVideoBurst is not null);
 
     DecodeSession cvbsPalM = DecodeSessionFactory.Create(Parse(CliSpecs.Cvbs, [
@@ -1980,7 +1975,7 @@ public void DecodeSessionFactoryWiresLdFieldRefiners()
         "input.s16",
         "outbase"
     ]));
-    AssertTrue(PrivateFieldValue(cvbsPalM.TbcFieldDecoder, "_laserDiscNtscBurstRefineOptions") is null);
+    AssertTrue(cvbsPalM.TbcFieldDecoder.LaserDiscNtscBurstFrequencyMHz is null);
     AssertEqual<int?>(1, TbcFieldDecodePipeline.CvbsFallbackFieldPhaseId("cvbs", "PAL", fieldNumber: 0));
     AssertEqual<int?>(8, TbcFieldDecodePipeline.CvbsFallbackFieldPhaseId("cvbs", "PAL", fieldNumber: 7));
     AssertEqual<int?>(1, TbcFieldDecodePipeline.CvbsFallbackFieldPhaseId("cvbs", "PAL", fieldNumber: 8));
