@@ -15,7 +15,7 @@ public sealed class BetaHiFiRfTests
     [InlineData(40_000_000, 10_001_251, 12002)]
     [InlineData(40_000_000, 10_003_750, 12004)]
     public void AudioClockRoundsExactHalfFramesToEven(int rate, long samples, long expected)
-        => Assert.Equal(expected, BetaHiFiRfDecoder.CalculateAudioFrames(samples, rate));
+        => Assert.Equal(expected, BetaHiFiRfGeometry.CalculateAudioFrames(samples, rate));
 
     [Theory]
     [InlineData(20_000_000)]
@@ -26,8 +26,8 @@ public sealed class BetaHiFiRfTests
         long start = 0, frames = 0;
         foreach (long count in counts)
         {
-            frames += BetaHiFiRfDecoder.CalculateAudioFrames(start + count, rate)
-                - BetaHiFiRfDecoder.CalculateAudioFrames(start, rate);
+            frames += BetaHiFiRfGeometry.CalculateAudioFrames(start + count, rate)
+                - BetaHiFiRfGeometry.CalculateAudioFrames(start, rate);
             start += count;
         }
 
@@ -37,9 +37,9 @@ public sealed class BetaHiFiRfTests
         System.Numerics.BigInteger numerator = new System.Numerics.BigInteger(samples) * 48_000;
         System.Numerics.BigInteger quotient = System.Numerics.BigInteger.DivRem(numerator, rate, out System.Numerics.BigInteger remainder);
         if (remainder * 2 > rate || (remainder * 2 == rate && !quotient.IsEven)) quotient++;
-        Assert.Equal((long)quotient, BetaHiFiRfDecoder.CalculateAudioFrames(samples, rate));
-        Assert.Equal(0, BetaHiFiRfDecoder.CalculateAudioFrames(0, rate));
-        Assert.Throws<ArgumentOutOfRangeException>(() => BetaHiFiRfDecoder.CalculateAudioFrames(-1, rate));
+        Assert.Equal((long)quotient, BetaHiFiRfGeometry.CalculateAudioFrames(samples, rate));
+        Assert.Equal(0, BetaHiFiRfGeometry.CalculateAudioFrames(0, rate));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BetaHiFiRfGeometry.CalculateAudioFrames(-1, rate));
     }
 
     [Theory]
@@ -48,10 +48,10 @@ public sealed class BetaHiFiRfTests
     public void EverySubIqEofTailIsAcceptedWithoutInventingAudioFrames(int rate)
     {
         var decoder = new BetaHiFiRfDecoder(rate);
-        int rfSamplesPerIq = rate / BetaHiFiRfDecoder.IqRate;
-        BetaHiFiIqBlock context = AnchorTestIq(2 * BetaHiFiRfDecoder.ContextIqSamples);
+        int rfSamplesPerIq = rate / BetaHiFiRfGeometry.IqRate;
+        BetaHiFiIqBlock context = AnchorTestIq(2 * BetaHiFiRfGeometry.ContextIqSamples);
         long emitted = rate * 8L;
-        long before = BetaHiFiRfDecoder.CalculateAudioFrames(emitted, rate);
+        long before = BetaHiFiRfGeometry.CalculateAudioFrames(emitted, rate);
 
         for (int tail = 1; tail <= rfSamplesPerIq; tail++)
         {
@@ -60,7 +60,7 @@ public sealed class BetaHiFiRfTests
 
             Assert.Empty(decoded.Left);
             Assert.Empty(decoded.Right);
-            Assert.Equal(before, BetaHiFiRfDecoder.CalculateAudioFrames(emitted + tail, rate));
+            Assert.Equal(before, BetaHiFiRfGeometry.CalculateAudioFrames(emitted + tail, rate));
         }
     }
 
@@ -109,7 +109,7 @@ public sealed class BetaHiFiRfTests
         Assert.Equal(expectedFrames, decoded.Right.Length);
         Assert.All(decoded.Left, sample => Assert.Equal(0, sample));
         Assert.All(decoded.Right, sample => Assert.Equal(0, sample));
-        Assert.Equal(384_000 + expectedFrames, BetaHiFiRfDecoder.CalculateAudioFrames(emitted + tail, rate));
+        Assert.Equal(384_000 + expectedFrames, BetaHiFiRfGeometry.CalculateAudioFrames(emitted + tail, rate));
     }
 
     [Theory]
@@ -118,8 +118,8 @@ public sealed class BetaHiFiRfTests
     public void EofTailStillRejectsMismatchedDiscriminatorGeometry(int rate)
     {
         var decoder = new BetaHiFiRfDecoder(rate);
-        int tail = rate / BetaHiFiRfDecoder.IqRate + 1;
-        BetaHiFiIqBlock block = AnchorTestIq(2 * BetaHiFiRfDecoder.ContextIqSamples)
+        int tail = rate / BetaHiFiRfGeometry.IqRate + 1;
+        BetaHiFiIqBlock block = AnchorTestIq(2 * BetaHiFiRfGeometry.ContextIqSamples)
             with { RfSamples = rate / 2 + tail };
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -134,7 +134,7 @@ public sealed class BetaHiFiRfTests
         // Independent SciPy 1.18 float32 resample_poly/complex64 discriminator.
         // The two programme offsets differ; neither may be auto-cancelled as DC.
         var decoder = new BetaHiFiRfDecoder(rate, threads: 2);
-        double[] carriers = BetaHiFiRfDecoder.CarrierFrequenciesHz;
+        double[] carriers = BetaHiFiIqAnalyzer.CarrierFrequenciesHz;
         var rf = new float[rate / 2 + rate / 500];
         for (int i = 0; i < rf.Length; i++)
         {
@@ -208,8 +208,9 @@ public sealed class BetaHiFiRfTests
         Assert.Equal<double>([1, 2, 3, 4], calibration.CarrierReferencePower);
         Assert.Equal(0, calibration.AToBGap.Left);
         Assert.Equal(0, calibration.AToBGap.Right);
-        bool[] heads = BetaHiFiRfDecoder.HeadsFromPower(block, calibration);
-        (double[] left, double[] right) = decoder.SelectAndRepair(block, heads, calibration);
+        bool[] heads = BetaHiFiHeadTiming.HeadsFromPower(block, calibration);
+        var repair = new BetaHiFiHeadRepair(dropoutCompensation: true, muteDropouts: false);
+        (double[] left, double[] right) = repair.SelectAndRepair(block, heads, calibration);
         Assert.All(left, x => Assert.Equal(1234, x));
         Assert.All(right, x => Assert.Equal(-2345, x));
     }
@@ -224,7 +225,7 @@ public sealed class BetaHiFiRfTests
         invalid[20] = true;
         Array.Fill(invalid, true, 50, 60);
         audio[20] = double.NaN;
-        BetaHiFiRfDecoder.RepairInvalid(audio, invalid);
+        BetaHiFiHeadRepair.RepairInvalid(audio, invalid);
         Assert.Equal(0, audio[0]);
         Assert.Equal(0, audio[159]);
         Assert.Equal(20, audio[20]);
@@ -240,14 +241,14 @@ public sealed class BetaHiFiRfTests
     [InlineData("off", 300000)]
     public void DropoutModesDistinguishShortInterpolationMuteAndUnmodifiedSamples(string mode, double expected)
     {
-        var decoder = new BetaHiFiRfDecoder(40_000_000, dropoutCompensation: mode != "off", muteDropouts: mode == "mute");
+        var repair = new BetaHiFiHeadRepair(dropoutCompensation: mode != "off", muteDropouts: mode == "mute");
         BetaHiFiIqBlock block = SyntheticIq(alternating: false);
         bool[] heads = Enumerable.Repeat(true, block.Length).ToArray();
         var calibration = new BetaHiFiRfCalibration(0, -40, 40, [1, 2, 3, 4], "A", -20,
             false, default, default, 0, 1);
         Array.Fill(block.FmHz[0], 300000, 200, 3);
 
-        (double[] left, double[] right) = decoder.SelectAndRepair(block, heads, calibration);
+        (double[] left, double[] right) = repair.SelectAndRepair(block, heads, calibration);
 
         Assert.Equal(expected, left[201]);
         Assert.Equal(1234, left[199]);
@@ -267,11 +268,11 @@ public sealed class BetaHiFiRfTests
             right[edge] = -40_000;
         }
 
-        BetaHiFiGap gap = BetaHiFiRfDecoder.LearnGap(left, right, heads, incomingA: true);
+        BetaHiFiGap gap = BetaHiFiHeadRepair.LearnGap(left, right, heads, incomingA: true);
         Assert.Equal(-5, gap.Left);
         Assert.Equal(6, gap.Right);
         Assert.True(gap.Events >= 4);
-        Assert.Equal(new BetaHiFiGap(0, 0, 0), BetaHiFiRfDecoder.LearnGap(left, right, new bool[left.Length], true));
+        Assert.Equal(new BetaHiFiGap(0, 0, 0), BetaHiFiHeadRepair.LearnGap(left, right, new bool[left.Length], true));
     }
 
     [Theory]
@@ -289,7 +290,7 @@ public sealed class BetaHiFiRfTests
         for (int branch = 0; branch < 4; branch += 2)
             Array.Fill(block.InstantPower[branch], .01f, lowStart, 5);
 
-        (int start, int end) = BetaHiFiRfDecoder.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120);
+        (int start, int end) = BetaHiFiHeadRepair.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120);
 
         Assert.Equal(corruptLeft ? 95 : 100, start);
         Assert.Equal(corruptLeft ? 120 : 125, end);
@@ -305,11 +306,11 @@ public sealed class BetaHiFiRfTests
         bool[] heads = Enumerable.Repeat(true, left.Length).ToArray();
         BetaHiFiIqBlock block = AnchorTestIq(left.Length);
         left[99] = 50_000;
-        Assert.Equal((100, 120), BetaHiFiRfDecoder.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120));
+        Assert.Equal((100, 120), BetaHiFiHeadRepair.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120));
         left[99] = 1000;
         for (int branch = 0; branch < 4; branch += 2)
             Array.Fill(block.InstantPower[branch], .01f, 90, 35);
-        Assert.Equal((100, 120), BetaHiFiRfDecoder.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120));
+        Assert.Equal((100, 120), BetaHiFiHeadRepair.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120));
     }
 
     [Fact]
@@ -323,7 +324,7 @@ public sealed class BetaHiFiRfTests
         left[119] = -80_000;
         for (int branch = 0; branch < 4; branch += 2)
             Array.Fill(block.InstantPower[branch], .01f, 90, 35);
-        Assert.Equal((100, 120), BetaHiFiRfDecoder.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120));
+        Assert.Equal((100, 120), BetaHiFiHeadRepair.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 120));
     }
 
     [Fact]
@@ -336,8 +337,8 @@ public sealed class BetaHiFiRfTests
         left[99] = 50_000;
         for (int branch = 0; branch < 4; branch += 2)
             Array.Fill(block.InstantPower[branch], .01f, 90, 10);
-        Assert.Equal((100, 175), BetaHiFiRfDecoder.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 175));
-        Assert.Equal((1, 20), BetaHiFiRfDecoder.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 1, 20));
+        Assert.Equal((100, 175), BetaHiFiHeadRepair.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 100, 175));
+        Assert.Equal((1, 20), BetaHiFiHeadRepair.RefineGapAnchors(left, right, heads, block, AnchorTestCalibration(), 1, 20));
     }
 
     [Theory]
@@ -358,9 +359,9 @@ public sealed class BetaHiFiRfTests
         BetaHiFiIqBlock block = AnchorTestIq(left.Length);
         Array.Fill(block.InstantPower[(damagedChannel * 2) + 1], .01f, 175, 5);
         BetaHiFiRfCalibration calibration = AnchorTestCalibration() with { BToAGap = new BetaHiFiGap(-20, 13, 20) };
-        BetaHiFiRfDecoder.ApplyGaps(expectedLeft, expectedRight, heads, calibration);
+        BetaHiFiHeadRepair.ApplyGaps(expectedLeft, expectedRight, heads, calibration);
 
-        BetaHiFiRfDecoder.ApplyGaps(left, right, heads, calibration, block);
+        BetaHiFiHeadRepair.ApplyGaps(left, right, heads, calibration, block);
 
         Assert.Equal<double>(damagedChannel == 0 ? expectedRight : expectedLeft,
             damagedChannel == 0 ? right : left);
@@ -384,8 +385,8 @@ public sealed class BetaHiFiRfTests
         var decoder = new BetaHiFiRfDecoder(inputRate);
         Assert.Equal((int)inputRate / 4, decoder.ContextRfSamples);
         Assert.Equal((int)inputRate * 2, decoder.EmitRfSamples);
-        Assert.Equal(1_380_681.8181818181, BetaHiFiRfDecoder.CarrierFrequenciesHz[0], 6);
-        Assert.Equal(1_829_108.3916083917, BetaHiFiRfDecoder.CarrierFrequenciesHz[3], 6);
+        Assert.Equal(1_380_681.8181818181, BetaHiFiIqAnalyzer.CarrierFrequenciesHz[0], 6);
+        Assert.Equal(1_829_108.3916083917, BetaHiFiIqAnalyzer.CarrierFrequenciesHz[3], 6);
         Assert.Throws<ArgumentException>(() => decoder.Analyze([]));
     }
 
