@@ -340,42 +340,7 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
     }
 
     internal static bool TryGetInputSampleCount(string path, out long sampleCount)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (path.EndsWith(".ldf", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".flac", StringComparison.OrdinalIgnoreCase))
-        {
-            if (RawFlacFrameIndex.TryOpen(path, out RawFlacFrameIndex? index)
-                && index is not null)
-            {
-                sampleCount = index.TotalSamples;
-                return true;
-            }
-            if (RawFlacStreamInfo.TryRead(path, out RawFlacStreamInfo info)
-                && info.TotalSamples is > 0 and long headerTotalSamples)
-            {
-                sampleCount = headerTotalSamples;
-                return true;
-            }
-        }
-
-        int bytesPerSample = Path.GetExtension(path).ToLowerInvariant() switch
-        {
-            ".s16" or ".raw" or ".r16" or ".u16" => 2,
-            ".rf" => 4,
-            ".s8" or ".r8" or ".u8" => 1,
-            _ => 0
-        };
-        if (bytesPerSample == 0)
-        {
-            sampleCount = 0;
-            return false;
-        }
-
-        long bytes = new FileInfo(path).Length;
-        sampleCount = bytes / bytesPerSample;
-        return sampleCount > 0;
-    }
+        => RfInputFile.TryGetCudaPhysicalSampleCount(path, out sampleCount);
 
     internal static long ResolveDecodeSampleCount(
         long availableSamples,
@@ -560,72 +525,15 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
         int fastContainerRewindSize,
         string? disableMappedIndexedFlac)
     {
-        string extension = Path.GetExtension(path).ToLowerInvariant();
-        IRfSampleLoader loader;
-        if (extension is ".raw" or ".s16")
-        {
-            loader = new DirectInt16SampleLoader();
-        }
-        else if (extension == ".s8")
-        {
-            loader = new Int8SampleLoader();
-        }
-        else if (TryCreateMappedIndexedRawFlacLoader(
+        IRfSampleLoader loader = RfLoaderFactory.CreateCudaSource(
             path,
             fastContainerSeeking,
             fastContainerRewindSize,
-            disableMappedIndexedFlac,
-            out FfmpegPcm16SampleLoader? mappedIndexedLoader))
-        {
-            loader = mappedIndexedLoader
-                ?? throw new InvalidOperationException(
-                    "Mapped indexed raw FLAC routing returned no loader.");
-        }
-        else
-        {
-            loader = RfLoaderFactory.CreateNative(
-                path,
-                preferPyAvMappedRawFlacSeeking: false,
-                fastContainerSeeking: fastContainerSeeking,
-                ignoreExtensionCase: true,
-                fastContainerRewindSize: fastContainerRewindSize);
-        }
+            allowMappedIndexedFlac: !string.Equals(disableMappedIndexedFlac, "1", StringComparison.Ordinal));
 
         return loader is FfmpegPcm16SampleLoader ffmpeg
             ? new FfmpegPcm16InputAdapter(ffmpeg)
             : loader;
-    }
-
-    private static bool TryCreateMappedIndexedRawFlacLoader(
-        string path,
-        bool fastContainerSeeking,
-        int rewindSize,
-        string? disableMappedIndexedFlac,
-        out FfmpegPcm16SampleLoader? loader)
-    {
-        loader = null;
-        string extension = Path.GetExtension(path).ToLowerInvariant();
-        if (fastContainerSeeking
-            || string.Equals(disableMappedIndexedFlac, "1", StringComparison.Ordinal)
-            || extension is not (".ldf" or ".flac")
-            || !RawFlacStreamInfo.TryRead(path, out RawFlacStreamInfo info)
-            || !info.SupportsPyAvMappedLibsndfileSeeking
-            || info.FixedBlockSize is not int blockSize
-            || !RawFlacFrameIndex.TryOpen(path, out RawFlacFrameIndex? frameIndex)
-            || frameIndex is null)
-        {
-            return false;
-        }
-
-        // Run bounds deliberately retain the existing physical sample total from
-        // TryGetInputSampleCount. Only restart coordinates are mapped; reaching
-        // physical EOF remains a short read instead of redefining global length.
-        loader = new FfmpegPcm16SampleLoader(
-            path,
-            frameIndex,
-            new PyAvRawFlacSampleMapper(info.SampleRateHz, blockSize),
-            rewindSize);
-        return true;
     }
 
     internal static int ReadInt16WithFallback(

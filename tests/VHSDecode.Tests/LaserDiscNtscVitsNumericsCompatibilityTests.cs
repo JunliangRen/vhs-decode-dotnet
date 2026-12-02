@@ -38,13 +38,13 @@ public sealed class LaserDiscNtscVitsNumericsCompatibilityTests
             samples[index] = (ushort)(41 + ((state >> 32) % 59));
         }
 
-        bool computed = TbcOutputMetadataWriter.TryComputeNtscLine19ColorInfo(
+        bool computed = TbcVitsMetrics.TryComputeNtscLine19ColorInfo(
             session,
             samples,
             fieldPhaseId: 1,
             previousSamples: null,
             previousFieldPhaseId: null,
-            out TbcOutputMetadataWriter.LaserDiscNtscLine19ColorInfo info);
+            out TbcVitsMetrics.LaserDiscNtscLine19ColorInfo info);
 
         Assert.True(computed);
         Assert.Equal(0x3FA2ACE616DB6DB7UL, BitConverter.DoubleToUInt64Bits(info.Level));

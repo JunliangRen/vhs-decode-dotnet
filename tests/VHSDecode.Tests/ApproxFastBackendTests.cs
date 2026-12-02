@@ -1404,7 +1404,7 @@ public sealed class ApproxFastBackendTests
     }
 
     private static JsonObject GetVideoParameters(DecodeSession session)
-        => TbcOutputMetadataWriter.BuildHeader(session, fieldCount: 0)["videoParameters"]?.AsObject()
+        => TbcMetadataProjection.BuildHeader(session, fieldCount: 0)["videoParameters"]?.AsObject()
             ?? throw new InvalidOperationException("Metadata omitted videoParameters.");
 
     private static void SkipUnlessProviderAvailable(ApproxProvider provider)

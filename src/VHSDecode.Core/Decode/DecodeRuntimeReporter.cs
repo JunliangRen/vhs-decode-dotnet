@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using VHSDecode.Core.CommandLine;
+using VHSDecode.Core.Dsp;
+using VHSDecode.Core.Dsp.Ipp;
 using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
@@ -35,6 +38,52 @@ public sealed class DecodeRuntimeReporter
         _error = error;
         _elapsedSeconds = elapsedSeconds ?? StopwatchElapsedSeconds;
         _startSeconds = _elapsedSeconds();
+    }
+
+    internal void AttachSession(ParsedCommand command, DecodeSession session, DspBackend dspBackend)
+    {
+        session.RuntimeReporter = this;
+        DecodeSessionLogWriter.Write(
+            session,
+            VhsInitializationDiagnostics.Build(command, session));
+        if (command.Spec == CliSpecs.Vhs
+            && command.Get<bool>(CliSpecs.DecodeAt20MspsDestination))
+        {
+            DecodeSessionLogWriter.Append(
+                session,
+                "INFO",
+                session.SourceSamplesPerDecodeSample == 2
+                    ? "VHS decode rate: anti-aliased 40-to-20 MSPS."
+                    : "VHS decode rate: native 20 MSPS input.");
+        }
+        if (dspBackend == DspBackend.ApproxFast)
+        {
+            DecodeSessionLogWriter.Append(
+                session,
+                session.ExecutionOptions.ApproxProviderFellBackFromIpp
+                    ? "WARNING"
+                    : "INFO",
+                DecodeRunner.FormatApproxDiagnostic(session.ExecutionOptions));
+        }
+
+        if (DspBackendKernelPolicy.UsesIpp(
+            dspBackend,
+            session.ExecutionOptions.ApproxProvider))
+        {
+            DecodeSessionLogWriter.Append(
+                session,
+                "INFO",
+                DecodeRunner.FormatIppDiagnostic(IppRuntime.RequireAvailable()));
+        }
+
+        if (dspBackend == DspBackend.VdspFast)
+        {
+            DecodeSessionLogWriter.Append(session, "INFO", "vDSP-fast: Accelerate FP64 VHS real FFT active.");
+        }
+        else if (dspBackend == DspBackend.ArmPlFast)
+        {
+            DecodeSessionLogWriter.Append(session, "INFO", "ArmPL-fast: Arm Performance Libraries FP64 VHS real FFT active.");
+        }
     }
 
     public void Status(string message)

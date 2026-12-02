@@ -77,12 +77,9 @@ public sealed class Int8SampleLoader : IRfSampleLoader
 
 public sealed class Int16SampleLoader : IReusableRfSampleLoader
 {
-    internal const int MaximumRetainedDecodedBufferLength = 32 * 1024;
-    internal const int MaximumRetainedDecodedBufferCount = 48;
-    private readonly object _decodedBufferLock = new();
-    private readonly double[]?[] _decodedBuffers =
-        new double[]?[MaximumRetainedDecodedBufferCount];
-    private int _decodedBufferCount;
+    internal const int MaximumRetainedDecodedBufferLength = ReusableRfDecodeBuffers.MaximumLength;
+    internal const int MaximumRetainedDecodedBufferCount = ReusableRfDecodeBuffers.MaximumCount;
+    private readonly ReusableRfDecodeBuffers _decodedBuffers = new();
 
     public double[]? Read(Stream stream, long sample, int readLength)
     {
@@ -131,10 +128,10 @@ public sealed class Int16SampleLoader : IReusableRfSampleLoader
                 return null;
             }
 
-            output = TakeDecodedBuffer(readLength);
+            output = _decodedBuffers.Rent(readLength);
             if (BitConverter.IsLittleEndian)
             {
-                LibsndfilePcm16SampleLoader.ConvertPcm16ToDouble(
+                Pcm16SampleConversion.ToDouble(
                     MemoryMarshal.Cast<byte, short>(readBuffer.AsSpan(0, byteCount)),
                     output);
             }
@@ -167,52 +164,12 @@ public sealed class Int16SampleLoader : IReusableRfSampleLoader
         int readLength)
         => ReadReusable(stream, sample, readLength);
 
-    internal int CachedReusableDecodedBufferCount
-    {
-        get
-        {
-            lock (_decodedBufferLock)
-            {
-                return _decodedBufferCount;
-            }
-        }
-    }
+    internal int CachedReusableDecodedBufferCount => _decodedBuffers.Count;
 
-    internal void ReturnReusable(double[] buffer)
-    {
-        ArgumentNullException.ThrowIfNull(buffer);
-        lock (_decodedBufferLock)
-        {
-            if (buffer.Length <= MaximumRetainedDecodedBufferLength
-                && _decodedBufferCount < _decodedBuffers.Length)
-            {
-                _decodedBuffers[_decodedBufferCount++] = buffer;
-            }
-        }
-    }
+    internal void ReturnReusable(double[] buffer) => _decodedBuffers.Return(buffer);
 
     void IReusableRfSampleLoader.ReturnReusable(double[] buffer)
         => ReturnReusable(buffer);
-
-    private double[] TakeDecodedBuffer(int length)
-    {
-        lock (_decodedBufferLock)
-        {
-            for (int i = _decodedBufferCount - 1; i >= 0; i--)
-            {
-                double[] candidate = _decodedBuffers[i]!;
-                if (candidate.Length == length)
-                {
-                    int last = --_decodedBufferCount;
-                    _decodedBuffers[i] = _decodedBuffers[last];
-                    _decodedBuffers[last] = null;
-                    return candidate;
-                }
-            }
-        }
-
-        return GC.AllocateUninitializedArray<double>(length);
-    }
 }
 
 internal sealed class DirectInt16SampleLoader : IInt16RfSampleLoader

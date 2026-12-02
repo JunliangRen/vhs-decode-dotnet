@@ -329,11 +329,6 @@ public sealed class RfContainerLoaderIntegrationTests
         return (ushort)crc;
     }
 
-    private delegate VHSDecode.Core.Decode.DecodeSession ExactRfSixOwnedFactory(
-        VHSDecode.Core.CommandLine.ParsedCommand command,
-        bool isRequestedExact,
-        out VHSDecode.Core.Decode.RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? reader);
-
     [Theory(DisplayName = "Explicit Exact LD six retains its request and changes only the admitted downstream worker profile")]
     [InlineData("wrapped", 6, null, null, true)]
     [InlineData("wrapped", 4, null, null, false)]
@@ -392,12 +387,9 @@ public sealed class RfContainerLoaderIntegrationTests
                     == System.Runtime.InteropServices.Architecture.X64
                 && System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported;
             int expected = supported && structurallyEligible ? 4 : requested;
-            var factory = typeof(VHSDecode.Core.Decode.DecodeRunner)
-                .GetMethod("CreatePrivateDefaultRunnerSessionCore",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-                .CreateDelegate<ExactRfSixOwnedFactory>();
-
-            using VHSDecode.Core.Decode.DecodeSession privateSession = factory(command, true, out _);
+            using VHSDecode.Core.Decode.DecodeSession privateSession =
+                VHSDecode.Core.Decode.DecodeFileExecution.CreatePrivateDefaultRunnerSession(
+                    command, isRequestedExact: true, out _);
             Assert.Equal(requested, privateSession.ExecutionOptions.RequestedThreads);
             Assert.Equal(expected, privateSession.ExecutionOptions.WorkerThreads);
             Assert.Equal(expected, privateSession.StreamDecoder.WorkerThreads);

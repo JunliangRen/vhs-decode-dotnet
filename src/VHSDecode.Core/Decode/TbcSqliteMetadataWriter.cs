@@ -209,7 +209,7 @@ public static class TbcSqliteMetadataWriter
                     $"SQLite metadata field count {fieldCount} did not follow committed field count {_fieldIndex}.");
             }
 
-            JsonObject header = TbcOutputMetadataWriter.BuildHeader(
+            JsonObject header = TbcMetadataProjection.BuildHeader(
                 _session,
                 fieldCount,
                 converter ?? _session.VideoOutput);
@@ -331,11 +331,12 @@ public static class TbcSqliteMetadataWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
 
-        JsonObject metadata = TbcOutputMetadataWriter.BuildJson(
+        JsonObject metadata = TbcMetadataProjection.BuildDocument(
             session,
             fields,
             fieldOrder,
-            fieldIdentities);
+            fieldIdentities,
+            message => DecodeSessionLogWriter.Append(session, "WARNING", message));
         JsonArray metadataFields = RequiredArray(metadata, "fields");
         using var writer = new SequenceWriter(session, dbPath);
         VideoOutputConverter? converter = null;

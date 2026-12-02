@@ -429,7 +429,9 @@ public sealed class CvbsFieldStateCompatibilityTests
                 "--ntsc", "--50ohms", "input.s16", outputBase
             ]);
             using DecodeSession session = DecodeSessionFactory.Create(command);
-            var builder = new TbcOutputMetadataWriter.FieldObjectBuilder(session);
+            var builder = new TbcMetadataProjection.FieldObjectBuilder(
+                session,
+                message => DecodeSessionLogWriter.Append(session, "WARNING", message));
 
             var start = Add(1, phase: 3);
             var unlocked = Add(2, phase: null);

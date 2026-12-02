@@ -1,10 +1,8 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Json;
 using System.Threading.Channels;
 using VHSDecode.Core.Processes;
 
@@ -41,16 +39,13 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
     private Stream? _output;
     private Process? _process;
     private long _positionBytes;
-    private byte[]? _rewindBuffer;
+    private RfRewindBuffer<byte> _rewind;
     private byte[]? _discardBuffer;
     private byte[]? _blockPcmBuffer;
     private double[]? _returnedBlock;
-    private int _rewindStart;
-    private int _rewindCount;
     private bool _disposed;
     private CancellationToken? _readAheadToken;
-    private BoundedPcmReadAheadStream? _readAheadOutput;
-    private Task<Exception?>? _readAheadClose;
+    private FfmpegMappedReadAhead? _readAhead;
 
     public FfmpegPcm16SampleLoader(string filename)
         : this(filename, fastInputSeek: false)
@@ -302,113 +297,21 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
     public static string FormatSeekSeconds(
         long sample,
         int containerAudioSampleRateHz = ContainerAudioSampleRateHz)
-    {
-        if (sample < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(sample), "Sample offset must be non-negative.");
-        }
-
-        if (containerAudioSampleRateHz <= 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(containerAudioSampleRateHz),
-                "Container audio sample rate must be positive.");
-        }
-
-        return ((double)sample / containerAudioSampleRateHz).ToString("0.#########", CultureInfo.InvariantCulture);
-    }
+        => FfmpegPcm16InputProtocol.FormatSeekSeconds(sample, containerAudioSampleRateHz);
 
     public static IReadOnlyList<string> BuildFfmpegArguments(
         string filename,
         long sample,
         int containerAudioSampleRateHz = ContainerAudioSampleRateHz,
         bool fastInputSeek = false)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(filename);
-        var arguments = new List<string>
-        {
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin"
-        };
-        if (fastInputSeek)
-        {
-            arguments.Add("-ss");
-            arguments.Add(FormatSeekSeconds(sample, containerAudioSampleRateHz));
-        }
-
-        arguments.Add("-i");
-        arguments.Add(filename);
-        if (!fastInputSeek)
-        {
-            arguments.Add("-ss");
-            arguments.Add(FormatSeekSeconds(sample, containerAudioSampleRateHz));
-        }
-
-        arguments.AddRange(
-        [
-            "-map",
-            "0:a:0",
-            "-f",
-            "s16le",
-            "-acodec",
-            "pcm_s16le",
-            "-ac",
-            "1",
-            "-"
-        ]);
-        return arguments;
-    }
+        => FfmpegPcm16InputProtocol.BuildFfmpegArguments(
+            filename, sample, containerAudioSampleRateHz, fastInputSeek);
 
     internal static IReadOnlyList<string> BuildPyAvFramedFfmpegArguments(
         string filename,
         long targetSample,
         int sampleRateHz)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(filename);
-        if (targetSample < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(targetSample));
-        }
-
-        if (sampleRateHz <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(sampleRateHz));
-        }
-
-        var arguments = new List<string>
-        {
-            "-hide_banner",
-            "-loglevel",
-            "level+info",
-            "-nostdin",
-            "-copyts"
-        };
-        long seekTimestamp = Math.Max(0, (targetSample / 1000) - sampleRateHz);
-        if (seekTimestamp > 0)
-        {
-            arguments.Add("-ss");
-            arguments.Add(FormatSeekSeconds(seekTimestamp, 1_000_000));
-            arguments.Add("-noaccurate_seek");
-            arguments.Add("-seek_timestamp");
-            arguments.Add("1");
-            arguments.Add("-seek2any");
-            arguments.Add("1");
-        }
-
-        arguments.AddRange(
-        [
-            "-i", filename,
-            "-map", "0:a:0",
-            "-af", "aformat=sample_fmts=s16:channel_layouts=mono,ashowinfo",
-            "-f", "s16le",
-            "-acodec", "pcm_s16le",
-            "-ac", "1",
-            "-"
-        ]);
-        return arguments;
-    }
+        => FfmpegPcm16InputProtocol.BuildPyAvFramedFfmpegArguments(filename, targetSample, sampleRateHz);
 
     private double[]? ReadSegment(long sample, int readLength)
     {
@@ -449,7 +352,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
 
         if (sampleBytes < _positionBytes)
         {
-            long rewindStart = _positionBytes - _rewindCount;
+            long rewindStart = _positionBytes - _rewind.Count;
             if (sampleBytes < rewindStart)
             {
                 RestartAt(sample);
@@ -457,7 +360,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
             else
             {
                 rewindOffset = checked((int)(sampleBytes - rewindStart));
-                bufferedBytes = Math.Min(remainingBytes, _rewindCount - rewindOffset);
+                bufferedBytes = Math.Min(remainingBytes, _rewind.Count - rewindOffset);
                 sampleBytes += bufferedBytes;
                 remainingBytes -= bufferedBytes;
             }
@@ -483,7 +386,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
             }
         }
 
-        CopyRewind(rewindOffset, destination[..bufferedBytes]);
+        _rewind.Copy(rewindOffset, destination[..bufferedBytes]);
         int freshBytes = remainingBytes > 0
             ? ReadData(destination.Slice(bufferedBytes, remainingBytes))
             : 0;
@@ -494,7 +397,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
     {
         if (output is not null && BitConverter.IsLittleEndian)
         {
-            LibsndfilePcm16SampleLoader.ConvertPcm16ToDouble(MemoryMarshal.Cast<byte, short>(buffer), output);
+            Pcm16SampleConversion.ToDouble(MemoryMarshal.Cast<byte, short>(buffer), output);
             return output;
         }
 
@@ -535,8 +438,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
 
         _output = openOutput(_filename, inputSample);
         _positionBytes = checked(sample * 2);
-        _rewindStart = 0;
-        _rewindCount = 0;
+        _rewind.Clear();
     }
 
     private Stream OpenFfmpegOutput(string filename, long sample)
@@ -808,52 +710,8 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         }
     }
 
-    internal static bool TryParsePyAvAudioFrameGeometry(
-        string line,
-        out PyAvAudioFrameGeometry geometry)
-    {
-        geometry = default;
-        if (!line.Contains("Parsed_ashowinfo_", StringComparison.Ordinal)
-            || !TryParseInt64Field(line, "nb_samples:", out long logicalSamples)
-            || logicalSamples <= 0
-            || logicalSamples > int.MaxValue)
-        {
-            return false;
-        }
-
-        long? presentationRfSample = null;
-        if (TryParseInt64Field(line, "pts:", out long presentationSample)
-            && presentationSample is >= long.MinValue / 1000 and <= long.MaxValue / 1000)
-        {
-            presentationRfSample = presentationSample * 1000;
-        }
-
-        geometry = new PyAvAudioFrameGeometry(
-            checked((int)logicalSamples),
-            presentationRfSample);
-        return true;
-    }
-
-    private static bool TryParseInt64Field(string line, string field, out long value)
-    {
-        int start = line.IndexOf(field, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            value = 0;
-            return false;
-        }
-
-        start += field.Length;
-        int end = line.IndexOf(' ', start);
-        ReadOnlySpan<char> token = end < 0
-            ? line.AsSpan(start)
-            : line.AsSpan(start, end - start);
-        return long.TryParse(
-            token,
-            NumberStyles.Integer,
-            CultureInfo.InvariantCulture,
-            out value);
-    }
+    internal static bool TryParsePyAvAudioFrameGeometry(string line, out PyAvAudioFrameGeometry geometry)
+        => FfmpegPcm16InputProtocol.TryParsePyAvAudioFrameGeometry(line, out geometry);
 
     private static PyAvAudioFrameGeometry? ReadNextFrameGeometry(
         ChannelReader<PyAvAudioFrameGeometry> reader)
@@ -880,87 +738,9 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
             return _containerAudioInfo;
         }
 
-        _containerAudioInfo = ProbeContainerAudioInfo(filename)
+        _containerAudioInfo = FfmpegPcm16InputProtocol.ProbeContainerAudioInfo(filename)
             ?? ContainerAudioInfo.Default;
         return _containerAudioInfo;
-    }
-
-    private static ContainerAudioInfo? ProbeContainerAudioInfo(string filename)
-    {
-        var startInfo = new ProcessStartInfo("ffprobe")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        ExternalToolProcess.Configure(startInfo);
-        foreach (string argument in new[]
-        {
-            "-v", "error",
-            "-select_streams", "a:0",
-            "-show_entries", "stream=sample_rate,channels,sample_fmt",
-            "-of", "json",
-            filename
-        })
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        try
-        {
-            ProcessTextOutput result = ExternalToolProcess.Capture(startInfo);
-            return result.ExitStatus.ExitCode == 0
-                ? ParseContainerAudioInfo(result.StandardOutput)
-                : null;
-        }
-        catch (Exception ex) when (ex is Win32Exception
-            or InvalidOperationException
-            or JsonException
-            or FormatException
-            or OverflowException)
-        {
-            return null;
-        }
-    }
-
-    private static ContainerAudioInfo? ParseContainerAudioInfo(string json)
-    {
-        using JsonDocument document = JsonDocument.Parse(json);
-        JsonElement root = document.RootElement;
-        if (!root.TryGetProperty("streams", out JsonElement streams)
-            || streams.ValueKind != JsonValueKind.Array
-            || streams.GetArrayLength() == 0)
-        {
-            return null;
-        }
-
-        JsonElement stream = streams[0];
-        string? sampleRateText = stream.TryGetProperty("sample_rate", out JsonElement sampleRateValue)
-            ? sampleRateValue.GetString()
-            : null;
-        if (!int.TryParse(
-                sampleRateText,
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out int sampleRate)
-            || sampleRate <= 0)
-        {
-            return null;
-        }
-
-        int channels = stream.TryGetProperty("channels", out JsonElement channelValue)
-            ? channelValue.GetInt32()
-            : 1;
-        string sampleFormat = stream.TryGetProperty("sample_fmt", out JsonElement sampleFormatValue)
-            ? sampleFormatValue.GetString() ?? string.Empty
-            : string.Empty;
-        bool requiresPadding = channels > 0
-            && sampleFormat.Length > 0
-            && (channels != 1 || !string.Equals(sampleFormat, "s16", StringComparison.Ordinal));
-        return new ContainerAudioInfo(
-            sampleRate,
-            requiresPadding);
     }
 
     private int DiscardData(int count)
@@ -1000,75 +780,17 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         }
 
         _positionBytes += total;
-        AppendRewind(destination[..total]);
-        if (total == destination.Length && _readAheadOutput is null && _readAheadToken is { } cancellationToken)
+        _rewind.Append(destination[..total], RewindSize);
+        if (total == destination.Length && _readAhead is null && _readAheadToken is { } cancellationToken)
         {
             // The first full foreground read has consumed any indexed prefix
             // and committed the original rewind. Continue this exact pipe.
-            _readAheadOutput = new BoundedPcmReadAheadStream(output, cancellationToken);
-            _output = _readAheadOutput;
+            var ring = new BoundedPcmReadAheadStream(output, cancellationToken);
+            _readAhead = new FfmpegMappedReadAhead(ring, _process, _rawFlacPumpCancellation, _rawFlacPumpTask);
+            _output = ring;
         }
 
         return total;
-    }
-
-    private void AppendRewind(ReadOnlySpan<byte> data)
-    {
-        if (data.IsEmpty)
-        {
-            return;
-        }
-
-        _rewindBuffer ??= GC.AllocateUninitializedArray<byte>(RewindSize);
-        if (data.Length >= _rewindBuffer.Length)
-        {
-            data[^_rewindBuffer.Length..].CopyTo(_rewindBuffer);
-            _rewindStart = 0;
-            _rewindCount = _rewindBuffer.Length;
-            return;
-        }
-
-        int writeStart = (_rewindStart + _rewindCount) % _rewindBuffer.Length;
-        CopyToCircularBuffer(data, _rewindBuffer, writeStart);
-        int combinedCount = _rewindCount + data.Length;
-        if (combinedCount > _rewindBuffer.Length)
-        {
-            int overwritten = combinedCount - _rewindBuffer.Length;
-            _rewindStart = (_rewindStart + overwritten) % _rewindBuffer.Length;
-            _rewindCount = _rewindBuffer.Length;
-        }
-        else
-        {
-            _rewindCount = combinedCount;
-        }
-    }
-
-    private void CopyRewind(int offset, Span<byte> destination)
-    {
-        if (destination.IsEmpty)
-        {
-            return;
-        }
-
-        byte[] buffer = _rewindBuffer
-            ?? throw new InvalidOperationException("FFmpeg rewind buffer was not initialized.");
-        int sourceStart = (_rewindStart + offset) % buffer.Length;
-        int firstLength = Math.Min(destination.Length, buffer.Length - sourceStart);
-        buffer.AsSpan(sourceStart, firstLength).CopyTo(destination);
-        if (firstLength < destination.Length)
-        {
-            buffer.AsSpan(0, destination.Length - firstLength).CopyTo(destination[firstLength..]);
-        }
-    }
-
-    private static void CopyToCircularBuffer(ReadOnlySpan<byte> source, byte[] destination, int start)
-    {
-        int firstLength = Math.Min(source.Length, destination.Length - start);
-        source[..firstLength].CopyTo(destination.AsSpan(start));
-        if (firstLength < source.Length)
-        {
-            source[firstLength..].CopyTo(destination);
-        }
     }
 
     private void ThrowIfProcessFailed()
@@ -1126,7 +848,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
 
     private void CloseProcess(bool restarting = false)
     {
-        if (_readAheadOutput is { } buffered)
+        if (_readAhead is { } buffered)
         {
             if (CloseReadAheadProcess(buffered, requireCompletion: restarting) is { } failure && restarting)
             {
@@ -1175,13 +897,13 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         }
     }
 
-    internal bool HasActiveMappedReadAhead => _readAheadOutput is not null;
+    internal bool HasActiveMappedReadAhead => _readAhead is not null;
 
     internal bool TryConsumeExact(long sample, int readLength, out double[]? result)
     {
         result = null;
-        if (_disposed || _seekMode != FfmpegPcm16SeekMode.MappedIndexedRawFlac || _readAheadClose is not null
-            || _readAheadOutput is not { } ring || !ReferenceEquals(_output, ring)
+        if (_disposed || _seekMode != FfmpegPcm16SeekMode.MappedIndexedRawFlac
+            || _readAhead is not { IsClosing: false } readAhead || !ReferenceEquals(_output, readAhead.Output)
             || sample < 0 || readLength is <= 0 or > 32_768
             || sample > (long.MaxValue - readLength * sizeof(short)) / sizeof(short))
         {
@@ -1189,7 +911,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         }
 
         long start = sample * sizeof(short);
-        long rewindStart = _positionBytes - _rewindCount;
+        long rewindStart = _positionBytes - _rewind.Count;
         if (start < rewindStart || start > _positionBytes)
         {
             return false;
@@ -1199,187 +921,45 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         int rewound = (int)Math.Min(data.Length, _positionBytes - start);
         if (rewound != 0)
         {
-            CopyRewind((int)(start - rewindStart), data.AsSpan(0, rewound));
+            _rewind.Copy((int)(start - rewindStart), data.AsSpan(0, rewound));
         }
 
         Span<byte> fresh = data.AsSpan(rewound);
-        if (!ring.TryConsumeExact(fresh))
+        if (!readAhead.Output.TryConsumeExact(fresh))
         {
             return false;
         }
 
         _positionBytes += fresh.Length;
-        AppendRewind(fresh);
+        _rewind.Append(fresh, RewindSize);
         result = DecodePcm16(data, readLength);
         return true;
     }
 
     internal void CompleteMappedReadAhead()
     {
-        if (_readAheadOutput is not { } output)
+        if (_readAhead is not { } readAhead)
         {
             return;
         }
 
-        int? processId = _readAheadClose is null ? _process?.Id : null;
-        if (CloseReadAheadProcess(output, requireCompletion: true) is { } failure)
+        int? processId = readAhead.IsClosing ? null : _process?.Id;
+        if (CloseReadAheadProcess(readAhead, requireCompletion: true) is { } failure)
         {
             string process = processId.HasValue ? $" (PID {processId.Value})" : string.Empty;
             throw new IOException($"Could not close the mapped FFmpeg PCM stream{process}: {failure.Message}", failure);
         }
     }
 
-    private Exception? CloseReadAheadProcess(BoundedPcmReadAheadStream output, bool requireCompletion)
+    private Exception? CloseReadAheadProcess(FfmpegMappedReadAhead readAhead, bool requireCompletion)
     {
-        output.RequestStop();
-        Task<Exception?>? close = _readAheadClose;
-        if (close is null)
-        {
-            // Only this generation owns the process and its pipes until it exits.
-            Process? process = _process;
-            CancellationTokenSource? inputCancellation = _rawFlacPumpCancellation;
-            Task? inputPump = _rawFlacPumpTask;
-            close = _readAheadClose = Task.Run(() => FinishReadAheadProcessAsync(output, process, inputCancellation, inputPump));
-        }
-        else if (!requireCompletion && !close.IsCompleted)
-        {
-            // Disposal after a failed read or finish must preserve the primary
-            // result and leave the already-started cleanup in charge.
-            return null;
-        }
-
-        Exception? failure;
-        try
-        {
-            failure = close.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-        }
-        catch (Exception error) when (error is TimeoutException or IOException or InvalidOperationException
-            or Win32Exception or AggregateException)
-        {
-            failure = error;
-        }
-
-        if (close.IsCompletedSuccessfully && (failure is null || !requireCompletion))
+        Exception? failure = readAhead.Close(requireCompletion, out bool release);
+        if (release)
         {
             ResetProcessState();
         }
 
         return failure;
-    }
-
-    private static async Task<Exception?> FinishReadAheadProcessAsync(
-        BoundedPcmReadAheadStream output, Process? process, CancellationTokenSource? inputCancellation, Task? inputPump)
-    {
-        Exception? failure = null;
-        try
-        {
-            inputCancellation?.Cancel();
-        }
-        catch (Exception error) when (error is AggregateException or ObjectDisposedException)
-        {
-            failure = error;
-        }
-
-        try
-        {
-            if (process is { HasExited: false })
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or AggregateException)
-        {
-            if (!ReadAheadProcessHasExited(process) || error is AggregateException)
-            {
-                failure ??= error;
-                // Tree enumeration can fail even when the direct child still
-                // accepts termination. Do not signal another process.
-                try
-                {
-                    if (process is { HasExited: false })
-                    {
-                        process.Kill();
-                    }
-                }
-                catch (Exception retryError) when (retryError is Win32Exception or InvalidOperationException)
-                {
-                    // The existing failure records the failed tree stop.
-                }
-            }
-        }
-
-        try
-        {
-            output.Dispose();
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException)
-        {
-            failure ??= error;
-        }
-
-        try
-        {
-            await output.Producer.ConfigureAwait(false);
-            if (inputPump is not null)
-            {
-                await inputPump.ConfigureAwait(false);
-            }
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException or Win32Exception)
-        {
-            failure ??= error;
-        }
-        finally
-        {
-            if (process is not null)
-            {
-                try
-                {
-                    await WaitForReadAheadProcessExitAsync(process).ConfigureAwait(false);
-                }
-                catch (Exception error) when (error is Win32Exception or InvalidOperationException)
-                {
-                    failure ??= error;
-                }
-
-                process.Dispose();
-            }
-
-            inputCancellation?.Dispose();
-        }
-
-        return failure;
-    }
-
-    private static async Task WaitForReadAheadProcessExitAsync(Process process)
-    {
-        while (true)
-        {
-            try
-            {
-                // Keep the original child owned after a foreground timeout.
-                // This also drains the old stderr reader before releasing it.
-                await process.WaitForExitAsync().ConfigureAwait(false);
-                return;
-            }
-            catch (Exception error) when ((error is Win32Exception or InvalidOperationException)
-                && !ReadAheadProcessHasExited(process))
-            {
-                await Task.Delay(250).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private static bool ReadAheadProcessHasExited(Process? process)
-    {
-        try
-        {
-            return process is { HasExited: true };
-        }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
-        {
-            return false;
-        }
     }
 
     private void ResetProcessState()
@@ -1389,12 +969,9 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         _rawFlacPumpException = null;
         _process = null;
         _output = null;
-        _readAheadOutput = null;
-        _readAheadClose = null;
+        _readAhead = null;
         _positionBytes = 0;
-        _rewindStart = 0;
-        _rewindCount = 0;
-        _rewindBuffer = null;
+        _rewind = default;
         _discardBuffer = null;
     }
 
@@ -1472,166 +1049,6 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         }
         catch (InvalidOperationException)
         {
-        }
-    }
-
-    private sealed record ContainerAudioInfo(
-        int SampleRateHz,
-        bool RequiresPyAvPlanePadding)
-    {
-        public static ContainerAudioInfo Default { get; } = new(
-            ContainerAudioSampleRateHz,
-            false);
-    }
-}
-
-internal sealed class PrefixSkippingStream : Stream
-{
-    private readonly Stream _source;
-    private long _remainingBytes;
-    private byte[]? _discardBuffer;
-    private bool _disposed;
-
-    internal PrefixSkippingStream(Stream source, long bytesToSkip)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-        ArgumentOutOfRangeException.ThrowIfNegative(bytesToSkip);
-        if (!source.CanRead)
-        {
-            throw new ArgumentException("Source stream must be readable.", nameof(source));
-        }
-
-        _source = source;
-        _remainingBytes = bytesToSkip;
-    }
-
-    public override bool CanRead => !_disposed;
-
-    public override bool CanSeek => false;
-
-    public override bool CanWrite => false;
-
-    public override long Length => throw new NotSupportedException();
-
-    public override long Position
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
-    public override int Read(byte[] buffer, int offset, int count)
-        => Read(buffer.AsSpan(offset, count));
-
-    public override int Read(Span<byte> buffer)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        while (_remainingBytes > 0)
-        {
-            int discardLength = checked((int)Math.Min(_remainingBytes, 64 * 1024));
-            _discardBuffer ??= GC.AllocateUninitializedArray<byte>(64 * 1024);
-            int read = _source.Read(_discardBuffer, 0, discardLength);
-            if (read == 0)
-            {
-                return 0;
-            }
-
-            _remainingBytes -= read;
-        }
-
-        return _source.Read(buffer);
-    }
-
-    public override void Flush()
-        => throw new NotSupportedException();
-
-    public override long Seek(long offset, SeekOrigin origin)
-        => throw new NotSupportedException();
-
-    public override void SetLength(long value)
-        => throw new NotSupportedException();
-
-    public override void Write(byte[] buffer, int offset, int count)
-        => throw new NotSupportedException();
-
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        if (disposing)
-        {
-            _source.Dispose();
-        }
-
-        base.Dispose(disposing);
-    }
-}
-
-internal sealed class FfmpegDiagnosticTailBuffer
-{
-    internal const int DefaultMaximumLines = 64;
-    internal const int DefaultMaximumCharacters = 32 * 1024;
-
-    private readonly object _gate = new();
-    private readonly Queue<string> _lines = new();
-    private readonly int _maximumLines;
-    private readonly int _maximumCharacters;
-    private int _storedCharacters;
-
-    public FfmpegDiagnosticTailBuffer(
-        int maximumLines = DefaultMaximumLines,
-        int maximumCharacters = DefaultMaximumCharacters)
-    {
-        _maximumLines = maximumLines > 0
-            ? maximumLines
-            : throw new ArgumentOutOfRangeException(nameof(maximumLines));
-        _maximumCharacters = maximumCharacters > Environment.NewLine.Length
-            ? maximumCharacters
-            : throw new ArgumentOutOfRangeException(nameof(maximumCharacters));
-    }
-
-    public void Clear()
-    {
-        lock (_gate)
-        {
-            _lines.Clear();
-            _storedCharacters = 0;
-        }
-    }
-
-    public void AppendLine(string line)
-    {
-        if (line.Length == 0)
-        {
-            return;
-        }
-
-        int maximumLineCharacters = _maximumCharacters - Environment.NewLine.Length;
-        string retained = line.Length <= maximumLineCharacters
-            ? line
-            : line[^maximumLineCharacters..];
-        int retainedCharacters = retained.Length + Environment.NewLine.Length;
-
-        lock (_gate)
-        {
-            _lines.Enqueue(retained);
-            _storedCharacters += retainedCharacters;
-            while (_lines.Count > _maximumLines || _storedCharacters > _maximumCharacters)
-            {
-                string removed = _lines.Dequeue();
-                _storedCharacters -= removed.Length + Environment.NewLine.Length;
-            }
-        }
-    }
-
-    public string GetText()
-    {
-        lock (_gate)
-        {
-            return string.Join(Environment.NewLine, _lines);
         }
     }
 }

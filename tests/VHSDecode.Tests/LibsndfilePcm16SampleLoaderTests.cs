@@ -78,7 +78,7 @@ public sealed class LibsndfilePcm16SampleLoaderTests
         {
             int length = ValueCount + tail;
             var actual = new double[length];
-            LibsndfilePcm16SampleLoader.ConvertPcm16ToDouble(
+            Pcm16SampleConversion.ToDouble(
                 source.AsSpan(0, length),
                 actual);
 
@@ -103,7 +103,7 @@ public sealed class LibsndfilePcm16SampleLoaderTests
         {
             int length = ValueCount + tail;
             var actual = new float[length];
-            LibsndfilePcm16SampleLoader.ConvertPcm16ToFloat(
+            Pcm16SampleConversion.ToFloat(
                 source.AsSpan(0, length),
                 actual);
 
@@ -224,7 +224,7 @@ public sealed class LibsndfilePcm16SampleLoaderTests
                 source[i + 1] = unchecked((short)(short.MinValue + (i * 4099)));
             }
 
-            LibsndfilePcm16SampleLoader.ConvertPcm16ToDouble(
+            Pcm16SampleConversion.ToDouble(
                 source.AsSpan(1, length),
                 destination.AsSpan(1, length));
 
@@ -241,7 +241,7 @@ public sealed class LibsndfilePcm16SampleLoaderTests
     public void Pcm16ConversionRejectsShortDestination()
     {
         var exception = Assert.Throws<ArgumentException>(() =>
-            LibsndfilePcm16SampleLoader.ConvertPcm16ToDouble(
+            Pcm16SampleConversion.ToDouble(
                 new short[] { short.MinValue, short.MaxValue },
                 new double[1]));
 

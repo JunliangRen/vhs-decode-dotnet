@@ -19,10 +19,8 @@ public sealed class FfmpegStreamSampleLoader : IRfSampleLoader, IDisposable
     private Process? _process;
     private Task? _inputPump;
     private long _position;
-    private byte[]? _rewindBuffer;
+    private RfRewindBuffer<byte> _rewind;
     private byte[]? _discardBuffer;
-    private int _rewindStart;
-    private int _rewindCount;
     private bool _disposed;
 
     public FfmpegStreamSampleLoader(
@@ -88,14 +86,14 @@ public sealed class FfmpegStreamSampleLoader : IRfSampleLoader, IDisposable
 
         if (sampleBytes < _position)
         {
-            long rewindStart = _position - _rewindCount;
+            long rewindStart = _position - _rewind.Count;
             if (sampleBytes < rewindStart)
             {
                 throw new IOException("Seeking too far backwards with ffmpeg");
             }
 
             rewindOffset = checked((int)(sampleBytes - rewindStart));
-            bufferedBytes = Math.Min(remainingBytes, _rewindCount - rewindOffset);
+            bufferedBytes = Math.Min(remainingBytes, _rewind.Count - rewindOffset);
             sampleBytes += bufferedBytes;
             remainingBytes -= bufferedBytes;
         }
@@ -110,7 +108,7 @@ public sealed class FfmpegStreamSampleLoader : IRfSampleLoader, IDisposable
         }
 
         byte[] data = GC.AllocateUninitializedArray<byte>(totalBytes);
-        CopyRewind(rewindOffset, data.AsSpan(0, bufferedBytes));
+        _rewind.Copy(rewindOffset, data.AsSpan(0, bufferedBytes));
         int freshBytes = remainingBytes > 0
             ? ReadData(data.AsSpan(bufferedBytes, remainingBytes))
             : 0;
@@ -290,67 +288,8 @@ public sealed class FfmpegStreamSampleLoader : IRfSampleLoader, IDisposable
         }
 
         _position += total;
-        AppendRewind(destination[..total]);
+        _rewind.Append(destination[..total], RewindSize);
         return total;
-    }
-
-    private void AppendRewind(ReadOnlySpan<byte> data)
-    {
-        if (data.IsEmpty)
-        {
-            return;
-        }
-
-        _rewindBuffer ??= GC.AllocateUninitializedArray<byte>(RewindSize);
-        if (data.Length >= _rewindBuffer.Length)
-        {
-            data[^_rewindBuffer.Length..].CopyTo(_rewindBuffer);
-            _rewindStart = 0;
-            _rewindCount = _rewindBuffer.Length;
-            return;
-        }
-
-        int writeStart = (_rewindStart + _rewindCount) % _rewindBuffer.Length;
-        CopyToCircularBuffer(data, _rewindBuffer, writeStart);
-        int combinedCount = _rewindCount + data.Length;
-        if (combinedCount > _rewindBuffer.Length)
-        {
-            int overwritten = combinedCount - _rewindBuffer.Length;
-            _rewindStart = (_rewindStart + overwritten) % _rewindBuffer.Length;
-            _rewindCount = _rewindBuffer.Length;
-        }
-        else
-        {
-            _rewindCount = combinedCount;
-        }
-    }
-
-    private void CopyRewind(int offset, Span<byte> destination)
-    {
-        if (destination.IsEmpty)
-        {
-            return;
-        }
-
-        byte[] buffer = _rewindBuffer
-            ?? throw new InvalidOperationException("FFmpeg rewind buffer was not initialized.");
-        int sourceStart = (_rewindStart + offset) % buffer.Length;
-        int firstLength = Math.Min(destination.Length, buffer.Length - sourceStart);
-        buffer.AsSpan(sourceStart, firstLength).CopyTo(destination);
-        if (firstLength < destination.Length)
-        {
-            buffer.AsSpan(0, destination.Length - firstLength).CopyTo(destination[firstLength..]);
-        }
-    }
-
-    private static void CopyToCircularBuffer(ReadOnlySpan<byte> source, byte[] destination, int start)
-    {
-        int firstLength = Math.Min(source.Length, destination.Length - start);
-        source[..firstLength].CopyTo(destination.AsSpan(start));
-        if (firstLength < source.Length)
-        {
-            source[firstLength..].CopyTo(destination);
-        }
     }
 
     private void ThrowIfProcessFailed()
@@ -419,9 +358,7 @@ public sealed class FfmpegStreamSampleLoader : IRfSampleLoader, IDisposable
             _output = null;
             _inputPump = null;
             _position = 0;
-            _rewindStart = 0;
-            _rewindCount = 0;
-            _rewindBuffer = null;
+            _rewind = default;
             _discardBuffer = null;
         }
     }
