@@ -1217,7 +1217,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
         ReadOnlySpan<Complex> spectrum,
         LaserDiscAnalogAudioChannelFilter filter)
     {
-        Complex[] sliced = DecodeFilterSetBuilder.SliceSpectrum(spectrum, filter.LowBin, filter.BinCount, spectrum.Length);
+        Complex[] sliced = RfSpectrumSlice.Slice(spectrum, filter.LowBin, filter.BinCount, spectrum.Length);
         if (filter.Stage1Filter is { } stage1 && stage1.Length == sliced.Length)
         {
             ComplexMultiply.ApplyInPlace(sliced, stage1);

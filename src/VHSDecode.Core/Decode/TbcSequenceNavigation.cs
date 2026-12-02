@@ -214,7 +214,7 @@ internal static class TbcSequenceNavigation
         double targetMtf,
         bool invalidateCachedBlocks)
     {
-        Complex[] response = DecodeFilterSetBuilder.BuildLaserDiscMtf(
+        Complex[] response = LaserDiscRfFilterBuilder.BuildLaserDiscMtf(
             session.Parameters,
             session.FilterOptions,
             targetMtf,

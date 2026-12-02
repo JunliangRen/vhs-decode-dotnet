@@ -3234,7 +3234,7 @@ public void PalVhsChromaBurstProbeMatchesReleaseBits()
         DisableBurstHsync: false,
         DisablePhaseCorrection: false,
         UseOldRawChromaOutput: false);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         "PAL",
         parameters,
         frameSpec,
@@ -3321,7 +3321,7 @@ public void PalVhsChromaPhaseSequenceMatchesReleaseBits()
         DisableBurstHsync: false,
         DisablePhaseCorrection: false,
         UseOldRawChromaOutput: false);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         "PAL",
         parameters,
         frameSpec,
@@ -3402,7 +3402,7 @@ public void PalVhsChromaTrackPhaseSequenceMatchesReleaseBits()
         DisableBurstHsync: false,
         DisablePhaseCorrection: false,
         UseOldRawChromaOutput: false);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         "PAL",
         parameters,
         frameSpec,
@@ -3858,7 +3858,7 @@ public void FormatSpecificChromaFieldMatchesReleaseBits(
         DisableBurstHsync: false,
         DisablePhaseCorrection: false,
         UseOldRawChromaOutput: false);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         system,
         parameters,
         frameSpec,
@@ -3929,7 +3929,7 @@ public void PalBetamaxChromaAfcFieldMatchesReleaseBits()
         DisableBurstHsync: false,
         DisablePhaseCorrection: false,
         UseOldRawChromaOutput: false);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         "PAL",
         parameters,
         frameSpec,
@@ -4068,7 +4068,7 @@ public void PalVideo8ChromaAfcNotchStagesMatchReleaseBits()
         VideoNotchHz: 2_500_000.0,
         VideoNotchQ: 20.0,
         UseChromaAfc: true);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         "PAL",
         parameters,
         frameSpec,
@@ -4250,7 +4250,7 @@ public void NtscVideo8ChromaAfcNotchFieldMatchesReleaseBits()
         VideoNotchHz: 2_500_000.0,
         VideoNotchQ: 20.0,
         UseChromaAfc: true);
-    VhsChromaFieldOptions options = TbcFieldDecodePipeline.BuildChromaFieldOptions(
+    VhsChromaFieldOptions options = VhsChromaFieldOptionsBuilder.Build(
         "NTSC",
         parameters,
         frameSpec,
