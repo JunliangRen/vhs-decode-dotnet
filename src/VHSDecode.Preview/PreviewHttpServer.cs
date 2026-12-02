@@ -171,7 +171,7 @@ public sealed class PreviewHttpServer : IAsyncDisposable
                             && IPAddress.IsLoopback(ip));
                     return new PreviewHttpServer(app, cache, baseAddress, provider.MediaInfo);
                 }
-                catch (Exception ex) when (candidatePort < lastPort && IsAddressInUse(ex))
+                catch (Exception ex) when (candidatePort < lastPort && IsPortUnavailable(ex))
                 {
                     await app.DisposeAsync().ConfigureAwait(false);
                 }
@@ -191,13 +191,21 @@ public sealed class PreviewHttpServer : IAsyncDisposable
         }
     }
 
-    private static bool IsAddressInUse(Exception exception)
+    private static bool IsPortUnavailable(Exception exception)
     {
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
             if (current is AddressInUseException
                 || current is SocketException socket
                     && socket.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+                return true;
+            }
+
+            // Winsock can report access denied for an exclusive bind or a
+            // reserved port. This filter only runs for opted-in fallback.
+            if (OperatingSystem.IsWindows()
+                && current is SocketException { SocketErrorCode: SocketError.AccessDenied })
             {
                 return true;
             }

@@ -12,16 +12,8 @@ namespace VHSDecode.Preview;
 
 public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
 {
-    private const double PrerollSeconds = PreviewFileDecoder.PrerollSeconds;
-    private readonly FileDecodeRequest _template;
-    private readonly PreviewServerOptions _options;
-    private readonly double _baseStartSeconds;
-    private readonly double _decodeSampleRateHz;
-    private readonly PreviewEncoderBackend _encoderBackend;
-    private readonly CudaFastPreviewDecodeSession? _cudaSession;
-    private readonly ApproxProviderSelection? _approxProviderSelection;
-    private readonly SemaphoreSlim _windowConcurrency;
-    private bool _disposed;
+    private readonly PreviewWindowSource _source;
+    private readonly PreviewWindowBuilds _windowBuilds;
 
     private DecodePreviewSegmentProvider(
         FileDecodeRequest template,
@@ -37,13 +29,9 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         ApproxProviderSelection? approxProviderSelection,
         double sourceSampleRateHz)
     {
-        _template = template;
-        _options = options;
-        _baseStartSeconds = baseStartSeconds;
-        _decodeSampleRateHz = decodeSampleRateHz;
-        _encoderBackend = encoderBackend;
-        _cudaSession = cudaSession;
-        _approxProviderSelection = approxProviderSelection;
+        _source = new PreviewWindowSource(
+            template, options, baseStartSeconds, sourceSampleRateHz, decodeSampleRateHz,
+            timeline, mediaInfo, encoderBackend, cudaSession, approxProviderSelection);
         Timeline = timeline;
         MediaInfo = mediaInfo;
         DecoderThreads = decoderThreads;
@@ -56,9 +44,8 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         ApproxProviderDiagnostic = approxProviderSelection?.Diagnostic;
         SourceSampleRateHz = sourceSampleRateHz;
         DecodeSampleRateHz = decodeSampleRateHz;
-        _windowConcurrency = new SemaphoreSlim(
-            cudaSession is null ? options.MaximumConcurrentWindowBuilds : 1,
-            cudaSession is null ? options.MaximumConcurrentWindowBuilds : 1);
+        _windowBuilds = new PreviewWindowBuilds(
+            cudaSession is null ? options.MaximumConcurrentWindowBuilds : 1, _source);
     }
 
     public PreviewMediaInfo MediaInfo { get; }
@@ -83,7 +70,7 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
 
     public string? ApproxProviderDiagnostic { get; }
 
-    public bool CudaFastEnabled => _cudaSession is not null;
+    public bool CudaFastEnabled => _source.CudaFastEnabled;
 
     public double SourceSampleRateHz { get; }
 
@@ -106,11 +93,12 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
             throw new NotSupportedException("Full-raster preview requires a CPU decode backend.");
         }
         cancellationToken.ThrowIfCancellationRequested();
-        FileDecodeRequest template = PreviewDecodeCommandFactory.CreateFastTemplate(new FileDecodeRequest(command));
+        PreviewDecodeSourcePlan source = PreviewDecodeCommandFactory.PlanSource(new FileDecodeRequest(command));
+        FileDecodeRequest template = source.Template;
 
         using DecodeSession session = DecodeSessionFactory.Create(template);
         double framesPerSecond = session.Parameters.SysParams.GetProperty("FPS").GetDouble();
-        double inputSampleRateHz = template.PreviewSourceRateMHz * 1_000_000.0;
+        double inputSampleRateHz = source.SourceSampleRateHz;
         double sourceDuration = await PreviewSourceProbe.GetDurationSecondsAsync(
             command.InputFile,
             inputSampleRateHz,
@@ -238,43 +226,41 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         int windowIndex,
         CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_windowBuilds.IsClosing, this);
         if ((uint)windowIndex >= (uint)Timeline.WindowCount)
         {
             throw new ArgumentOutOfRangeException(nameof(windowIndex));
         }
 
-        await _windowConcurrency.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await _windowBuilds.RunAsync(
+            token => BuildWindowAsync(windowIndex, token), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<PreviewSegmentWindow> BuildWindowAsync(int windowIndex, CancellationToken cancellationToken)
+    {
         long startedTimestamp = Stopwatch.GetTimestamp();
         NotifyWindowGenerationUpdated(
             PreviewWindowGenerationUpdate.Started(windowIndex, startedTimestamp));
+        PreviewSegmentWindow window;
         try
         {
-            PreviewSegmentWindow window;
-            try
-            {
-                window = await Task.Run(
-                    () => GenerateWindow(windowIndex, cancellationToken),
-                    cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                NotifyWindowGenerationUpdated(
-                    PreviewWindowGenerationUpdate.Abandoned(windowIndex, startedTimestamp));
-                throw;
-            }
-
-            NotifyWindowGenerationUpdated(PreviewWindowGenerationUpdate.Completed(
-                windowIndex,
-                Timeline.FrameCountInWindow(windowIndex),
-                startedTimestamp,
-                Stopwatch.GetTimestamp()));
-            return window;
+            window = await Task.Run(
+                () => _source.Generate(windowIndex, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
         }
-        finally
+        catch
         {
-            _windowConcurrency.Release();
+            NotifyWindowGenerationUpdated(
+                PreviewWindowGenerationUpdate.Abandoned(windowIndex, startedTimestamp));
+            throw;
         }
+
+        NotifyWindowGenerationUpdated(PreviewWindowGenerationUpdate.Completed(
+            windowIndex,
+            Timeline.FrameCountInWindow(windowIndex),
+            startedTimestamp,
+            Stopwatch.GetTimestamp()));
+        return window;
     }
 
     private void NotifyWindowGenerationUpdated(PreviewWindowGenerationUpdate update)
@@ -291,108 +277,7 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         }
     }
 
-    private PreviewSegmentWindow GenerateWindow(
-        int windowIndex,
-        CancellationToken cancellationToken)
-    {
-        if (_cudaSession is not null)
-        {
-            return GenerateCudaWindow(windowIndex, cancellationToken);
-        }
-
-        double targetSeconds = _baseStartSeconds + Timeline.WindowStartSeconds(windowIndex);
-        double decodeStartSeconds = Math.Max(
-            _baseStartSeconds,
-            targetSeconds - PrerollSeconds);
-        long targetSample = checked((long)Math.Round(
-            targetSeconds * _decodeSampleRateHz,
-            MidpointRounding.AwayFromZero));
-        int outputFrameCount = Timeline.FrameCountInWindow(windowIndex);
-        int decodedFrameCount = outputFrameCount;
-        int prerollFieldCount = checked((int)Math.Ceiling(
-            (targetSeconds - decodeStartSeconds) * Timeline.FramesPerSecond * 2.0));
-        int prerollFrameCount = (prerollFieldCount + 1) / 2;
-        int maximumFields = checked((decodedFrameCount * 2) + prerollFieldCount + 8);
-        FileDecodeRequest window = _template.ForWindow(
-            decodeStartSeconds,
-            SourceSampleRateHz,
-            decodedFrameCount + prerollFrameCount + 8);
-        using DecodeSession session = DecodeSessionFactory.CreateForPreview(
-            window,
-            _approxProviderSelection);
-        using FileStream input = new(
-            session.InputFile,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
-        PreviewRectangle? activeField = _options.Region == PreviewRegion.FullRaster
-            ? PreviewFileDecoder.ActiveFieldRectangle(session) : null;
-        var encoder = new FfmpegHlsWindowEncoder(
-            _options.FfmpegPath,
-            MediaInfo.Width,
-            MediaInfo.Height,
-            MediaInfo.Crf,
-            MediaInfo.System,
-            Timeline,
-            _encoderBackend,
-            activeField is { } active ? $"{8 * active.Height}/{3 * active.Width}" : null);
-        return encoder.Encode(
-            windowIndex,
-            rawVideo =>
-            {
-                var assembler = new PreviewFrameAssembler(
-                    session,
-                    rawVideo,
-                    MediaInfo.Width,
-                    MediaInfo.Height,
-                    targetSample,
-                    outputFrameCount, _options.Region == PreviewRegion.FullRaster);
-                var engine = new TbcFieldSequenceDecodeEngine(cancellationToken: cancellationToken);
-                _ = engine.DecodeToSink(
-                    session,
-                    input,
-                    assembler.Accept,
-                    () => assembler.SampledFrameCount >= outputFrameCount,
-                    maximumFields);
-                assembler.Complete();
-            },
-            cancellationToken);
-    }
-
-    private PreviewSegmentWindow GenerateCudaWindow(
-        int windowIndex,
-        CancellationToken cancellationToken)
-    {
-        CudaFastPreviewDecodeSession cudaSession = _cudaSession
-            ?? throw new InvalidOperationException("CUDA preview session was not initialized.");
-        double targetSeconds = _baseStartSeconds + Timeline.WindowStartSeconds(windowIndex);
-        long targetSourceSample = checked((long)Math.Round(
-            targetSeconds * SourceSampleRateHz,
-            MidpointRounding.AwayFromZero));
-        int outputFrameCount = checked(Timeline.FrameCountInWindow(windowIndex) * 2);
-        var muxer = new FfmpegH264HlsWindowMuxer(_options.FfmpegPath, Timeline);
-        return muxer.Mux(
-            windowIndex,
-            h264 => cudaSession.DecodeWindow(
-                targetSourceSample,
-                outputFrameCount,
-                h264,
-                cancellationToken),
-            cancellationToken);
-    }
-
-    public ValueTask DisposeAsync()
-    {
-        if (_disposed)
-        {
-            return ValueTask.CompletedTask;
-        }
-
-        _disposed = true;
-        _cudaSession?.Dispose();
-        _windowConcurrency.Dispose();
-        return ValueTask.CompletedTask;
-    }
+    public ValueTask DisposeAsync() => _windowBuilds.DisposeAsync();
 
     internal static (int Width, int Height) PreviewDimensions(string system)
         => PreviewFileDecoder.Dimensions(system);
