@@ -4,6 +4,9 @@ using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.Ipp;
 using VHSDecode.Core.Formats;
 using VHSDecode.Core.Rf;
+using static VHSDecode.Core.Decode.DecodeExecutionOptionPolicy;
+using static VHSDecode.Core.Decode.DecodeFormatOptionPolicy;
+using static VHSDecode.Core.Decode.DecodeOptionValues;
 using static VHSDecode.Core.Decode.DecodeSessionOptions;
 
 namespace VHSDecode.Core.Decode;

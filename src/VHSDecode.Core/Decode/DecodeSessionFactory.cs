@@ -26,7 +26,7 @@ public static class DecodeSessionFactory
     {
         ArgumentNullException.ThrowIfNull(fft);
         if (exactComplementCommand.Spec.Name != "vhs"
-            || DecodeSessionOptions.SelectedUpstreamBehaviorProfile(exactComplementCommand) != UpstreamBehaviorProfile.Current
+            || DecodeExecutionOptionPolicy.SelectedUpstreamBehaviorProfile(exactComplementCommand) != UpstreamBehaviorProfile.Current
             || DspBackendParser.Parse(exactComplementCommand.Get<string>("dsp_backend")) != DspBackend.Exact)
         {
             throw new ArgumentException("The CUDA FFT requires the managed VHS Current pipeline.", nameof(exactComplementCommand));
