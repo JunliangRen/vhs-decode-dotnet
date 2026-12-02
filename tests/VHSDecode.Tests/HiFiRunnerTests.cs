@@ -355,7 +355,7 @@ public sealed class HiFiRunnerTests
             false,
             20_000_000);
 
-        HiFiDecodedBlock middle = HiFiStreamingDecoder.TrimDecodedBlock(
+        HiFiDecodedBlock middle = HiFiDecodedBlockTrimmer.Trim(
             decoded,
             plan,
             middleJob);
@@ -371,7 +371,7 @@ public sealed class HiFiRunnerTests
             1_000_000,
             true,
             20_000_000);
-        HiFiDecodedBlock final = HiFiStreamingDecoder.TrimDecodedBlock(
+        HiFiDecodedBlock final = HiFiDecodedBlockTrimmer.Trim(
             decoded,
             plan,
             finalJob);
@@ -381,7 +381,7 @@ public sealed class HiFiRunnerTests
 
         float[] shortLeft = Enumerable.Range(0, 1_464).Select(value => (float)value).ToArray();
         float[] shortRight = shortLeft.Select(value => -value).ToArray();
-        HiFiDecodedBlock wrapped = HiFiStreamingDecoder.TrimDecodedBlock(
+        HiFiDecodedBlock wrapped = HiFiDecodedBlockTrimmer.Trim(
             new HiFiDecodedBlock(shortLeft, shortRight, 0.25f, -0.5f),
             plan,
             finalJob);
@@ -538,6 +538,67 @@ public sealed class HiFiRunnerTests
                 diagnostics.ToString().Split(
                     "- Decoding speed:",
                     StringSplitOptions.None).Length - 1);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OutOfOrderHiFiBlocksKeepPostProcessingPreviewAndPaddingInOrder()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string path = Path.Combine(directory, "out-of-order.wav");
+            HiFiDecodeOptions options = DefaultOptions(path) with
+            {
+                EnableDeemphasis = false,
+                EnableExpander = false,
+                SpectralNoiseReductionAmount = 0.0
+            };
+            HiFiDecodePlan plan = SmallFramingPlan();
+            plan = plan with { BlockOverlap = plan.BlockOverlap with { FinalAudioSamples = 4 } };
+            using var input = new ArraySampleReader(new float[18]);
+            var framer = new HiFiBlockFramer(plan, input);
+            CancellationToken token = TestContext.Current.CancellationToken;
+            Assert.False(Assert.IsType<HiFiDecodeJob>(framer.ReadNext(token)).IsLastBlock);
+            Assert.True(Assert.IsType<HiFiDecodeJob>(framer.ReadNext(token)).IsLastBlock);
+
+            using var output = new HiFiOutputWriter(options);
+            using var preview = new RecordingPreviewSink();
+            using var reporter = new HiFiProgressReporter(TextWriter.Null, plan.InputRateHz, plan.FinalAudioRateHz, 18);
+            var writer = new HiFiOrderedAudioWriter(options, plan, output, reporter, framer, preview);
+            float[] first = Enumerable.Range(0, 120).Select(i => i % 2 == 0 ? .125f : -.125f).ToArray();
+            float[] second = Enumerable.Range(0, 31).Select(i => i % 2 == 0 ? .25f : -.25f).ToArray();
+            var block0 = new HiFiDecodedBlock(first, first, 0, 0);
+            var block1 = new HiFiDecodedBlock(second, second, 0, 0);
+
+            writer.Publish(new HiFiDecodeBlockResult(1, block1), token);
+            Assert.False(writer.HasWrittenFirstBlock());
+            Assert.Empty(preview.Blocks);
+
+            writer.Publish(new HiFiDecodeBlockResult(0, block0), token);
+            Assert.True(writer.HasWrittenFirstBlock());
+            HiFiStreamingDecodeResult result = writer.Complete();
+
+            var serial = new HiFiAudioPostProcessor(options);
+            HiFiPostProcessedBlock expected0 = serial.Process(block0, 0);
+            HiFiPostProcessedBlock expected1 = serial.Process(block1, 1);
+            Assert.Collection(preview.Blocks,
+                block => Assert.Equal(expected0.Stereo, block),
+                block => Assert.Equal(expected1.Stereo, block));
+            Assert.Equal(2, result.BlockCount);
+            Assert.Equal(18, result.InputSamples);
+            Assert.Equal(151, result.AudioFrames);
+            Assert.Equal(serial.PeakLeft, result.LeftPeak);
+            Assert.Equal(serial.PeakRight, result.RightPeak);
+            output.Complete(result.LeftPeak, result.RightPeak, TextWriter.Null);
+            int[] samples = ReadPcm24(File.ReadAllBytes(path));
+            Assert.Equal((151 + 2) * 2, samples.Length);
+            Assert.All(samples[..4], sample => Assert.Equal(0, sample));
+            Assert.NotEqual(0, samples[^1]);
         }
         finally
         {
@@ -1378,8 +1439,8 @@ public sealed class HiFiRunnerTests
             BinaryPrimitives.WriteUInt64BigEndian(bytes.AsSpan(18, 8), packed);
             File.WriteAllBytes(path, bytes);
 
-            Assert.Equal(ExpectedSamples, HiFiInputReader.TryReadFlacTotalSamples(path));
-            Assert.Null(HiFiInputReader.TryReadFlacTotalSamples(Path.Combine(directory, "missing.flac")));
+            Assert.Equal(ExpectedSamples, HiFiFlacInputMetadata.TryReadTotalSamples(path));
+            Assert.Null(HiFiFlacInputMetadata.TryReadTotalSamples(Path.Combine(directory, "missing.flac")));
         }
         finally
         {
@@ -1419,7 +1480,7 @@ public sealed class HiFiRunnerTests
             string error = process.StandardError.ReadToEnd();
             process.WaitForExit();
             Assert.True(process.ExitCode == 0, error);
-            Assert.Equal(sampleCount, HiFiInputReader.TryReadFlacTotalSamples(flac, rfRate));
+            Assert.Equal(sampleCount, HiFiFlacInputMetadata.TryReadTotalSamples(flac, rfRate));
 
             using (var stream = new FileStream(flac, FileMode.Open, FileAccess.ReadWrite))
             {
@@ -1433,8 +1494,8 @@ public sealed class HiFiRunnerTests
                 stream.Write(info);
             }
 
-            Assert.Equal(sampleCount / 1_000, HiFiInputReader.TryReadFlacTotalSamples(flac));
-            Assert.Equal(sampleCount, HiFiInputReader.TryReadFlacTotalSamples(flac, rfRate));
+            Assert.Equal(sampleCount / 1_000, HiFiFlacInputMetadata.TryReadTotalSamples(flac));
+            Assert.Equal(sampleCount, HiFiFlacInputMetadata.TryReadTotalSamples(flac, rfRate));
 
             using (var stream = new FileStream(flac, FileMode.Open, FileAccess.ReadWrite))
             {
@@ -1444,7 +1505,7 @@ public sealed class HiFiRunnerTests
                 stream.WriteByte((byte)(checksum ^ 1));
             }
 
-            Assert.Null(HiFiInputReader.TryReadFlacTotalSamples(flac, rfRate));
+            Assert.Null(HiFiFlacInputMetadata.TryReadTotalSamples(flac, rfRate));
         }
         finally
         {
@@ -1700,6 +1761,42 @@ public sealed class HiFiRunnerTests
         finally
         {
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LdfOpenFailureRespectsToolFallbackAndCancellation(bool canceled)
+    {
+        var probeResults = new Dictionary<string, HiFiToolProbeResult>
+        {
+            ["ld-ldf-reader"] = new(true, "LD reader"),
+            ["ld-ldf-reader-py"] = new(true, "Python LD reader"),
+            ["flac"] = new(true, "FLAC"),
+            ["ffmpeg"] = new(true, "FFmpeg")
+        };
+        Exception failure = canceled
+            ? new OperationCanceledException()
+            : new IOException("LD input failed at process launch");
+        var host = new RecordingInputProcessHost(probeResults,
+            tool => tool == "ld-ldf-reader" ? failure : null);
+        using var diagnostics = new StringWriter();
+        HiFiDecodeOptions options = DefaultOptions() with { InputFile = "recording.ldf" };
+
+        if (canceled)
+        {
+            Assert.Same(failure, Assert.Throws<OperationCanceledException>(() =>
+                HiFiInputReader.Open(options, diagnostics, host)));
+            Assert.Equal(["ld-ldf-reader"], host.ProbeCalls.Select(call => call.FileName));
+            Assert.DoesNotContain("LDF file format may not decode correctly", diagnostics.ToString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            using IHiFiSampleReader reader = HiFiInputReader.Open(options, diagnostics, host);
+            Assert.Equal("flac", Assert.IsType<HiFiInputProcessOpenCall>(host.OpenCall).FileName);
+            Assert.Equal(["ld-ldf-reader", "flac"], host.ProbeCalls.Select(call => call.FileName));
+            Assert.Contains("LD input failed at process launch", diagnostics.ToString(), StringComparison.Ordinal);
         }
     }
 
@@ -2051,7 +2148,8 @@ public sealed class HiFiRunnerTests
         long? TotalSamples);
 
     private sealed class RecordingInputProcessHost(
-        IReadOnlyDictionary<string, HiFiToolProbeResult> probes) : IHiFiInputProcessHost
+        IReadOnlyDictionary<string, HiFiToolProbeResult> probes,
+        Func<string, Exception?>? openFailure = null) : IHiFiInputProcessHost
     {
         public List<HiFiInputProcessProbeCall> ProbeCalls { get; } = [];
 
@@ -2073,6 +2171,11 @@ public sealed class HiFiRunnerTests
             HiFiRawSampleFormat format,
             long? totalSamples)
         {
+            if (openFailure?.Invoke(fileName) is { } failure)
+            {
+                throw failure;
+            }
+
             OpenCall = new HiFiInputProcessOpenCall(
                 fileName,
                 [.. arguments],

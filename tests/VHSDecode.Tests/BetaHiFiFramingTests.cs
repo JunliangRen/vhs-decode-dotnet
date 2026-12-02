@@ -150,7 +150,7 @@ public sealed class BetaHiFiFramingTests
         float[] originalStereo = [99, 98, 97, 96];
         var input = new HiFiPostProcessedBlock(left, right, originalStereo, 123, 456);
 
-        HiFiPostProcessedBlock output = BetaHiFiStreamingDecoder.PrepareOutput(input, mode, .5);
+        HiFiPostProcessedBlock output = BetaHiFiAudioOutputPass.PrepareOutput(input, mode, .5);
 
         Assert.NotSame(left, output.Left);
         Assert.NotSame(right, output.Right);
@@ -180,7 +180,7 @@ public sealed class BetaHiFiFramingTests
         float[] left = [.6f, -.4f];
         float[] right = [.2f, .8f];
 
-        HiFiPostProcessedBlock output = BetaHiFiStreamingDecoder.PrepareOutput(
+        HiFiPostProcessedBlock output = BetaHiFiAudioOutputPass.PrepareOutput(
             new HiFiPostProcessedBlock(left, right, [], .6f, .8f), "s", 0);
 
         Assert.All(output.Stereo, sample => Assert.Equal(0, sample));
@@ -193,7 +193,7 @@ public sealed class BetaHiFiFramingTests
     [Fact(DisplayName = "Beta final gain follows compensation and does not clip finite headroom")]
     public void FinalGainIsAppliedWithoutPrematureClipping()
     {
-        HiFiPostProcessedBlock output = BetaHiFiStreamingDecoder.PrepareOutput(
+        HiFiPostProcessedBlock output = BetaHiFiAudioOutputPass.PrepareOutput(
             new HiFiPostProcessedBlock([.75f], [-.6f], [], .75f, .6f), "s", 2);
 
         Assert.Equal(1.5f, output.Left[0]);
@@ -208,15 +208,15 @@ public sealed class BetaHiFiFramingTests
     [InlineData(double.PositiveInfinity)]
     [InlineData(double.NegativeInfinity)]
     public void OutputRejectsInvalidGain(double gain)
-        => Assert.Throws<ArgumentException>(() => BetaHiFiStreamingDecoder.PrepareOutput(
+        => Assert.Throws<ArgumentException>(() => BetaHiFiAudioOutputPass.PrepareOutput(
             new HiFiPostProcessedBlock([.1f], [.2f], [], .1f, .2f), "s", gain));
 
     [Fact(DisplayName = "Beta output rejects inconsistent channel lengths and unknown channel modes")]
     public void OutputRejectsInvalidChannelsOrMode()
     {
-        Assert.Throws<ArgumentException>(() => BetaHiFiStreamingDecoder.PrepareOutput(
+        Assert.Throws<ArgumentException>(() => BetaHiFiAudioOutputPass.PrepareOutput(
             new HiFiPostProcessedBlock([.1f], [], [], .1f, 0), "s", 1));
-        Assert.Throws<ArgumentException>(() => BetaHiFiStreamingDecoder.PrepareOutput(
+        Assert.Throws<ArgumentException>(() => BetaHiFiAudioOutputPass.PrepareOutput(
             new HiFiPostProcessedBlock([.1f], [.2f], [], .1f, .2f), "invalid", 1));
     }
 

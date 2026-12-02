@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
@@ -17,10 +16,7 @@ internal interface IHiFiCommandRunner
 
 internal sealed class HiFiDecodeRunner : IHiFiCommandRunner
 {
-    private readonly HiFiStreamingDecoder _streamingDecoder;
-    private readonly Func<HiFiDecodeOptions, TextWriter, IHiFiSampleReader> _inputFactory;
-    private readonly Func<HiFiDecodeOptions, HiFiOutputWriter> _outputFactory;
-    private readonly Func<int, IHiFiPreviewSink?> _previewFactory;
+    private readonly HiFiDecodeSession _session;
 
     public HiFiDecodeRunner()
         : this(
@@ -37,10 +33,7 @@ internal sealed class HiFiDecodeRunner : IHiFiCommandRunner
         Func<HiFiDecodeOptions, HiFiOutputWriter> outputFactory,
         Func<int, IHiFiPreviewSink?>? previewFactory = null)
     {
-        _streamingDecoder = streamingDecoder ?? throw new ArgumentNullException(nameof(streamingDecoder));
-        _inputFactory = inputFactory ?? throw new ArgumentNullException(nameof(inputFactory));
-        _outputFactory = outputFactory ?? throw new ArgumentNullException(nameof(outputFactory));
-        _previewFactory = previewFactory ?? HiFiPreviewSinkFactory.TryCreate;
+        _session = new HiFiDecodeSession(streamingDecoder, inputFactory, outputFactory, previewFactory);
     }
 
     public int Run(
@@ -88,6 +81,17 @@ internal sealed class HiFiDecodeRunner : IHiFiCommandRunner
             return 1;
         }
 
+        options = ResolveDspBackend(command, options, output);
+        ReportFormatAndValidate(options, output);
+        _session.Run(options, output, cancellationToken);
+        return 0;
+    }
+
+    private static HiFiDecodeOptions ResolveDspBackend(
+        ParsedCommand command,
+        HiFiDecodeOptions options,
+        TextWriter output)
+    {
         bool supportsIpp = options.TapeFormat != "betamax"
             && options.DemodType == HiFiConstants.DemodQuadrature;
         if (supportsIpp
@@ -108,6 +112,11 @@ internal sealed class HiFiDecodeRunner : IHiFiCommandRunner
             output.WriteLine(DecodeRunner.FormatIppDiagnostic(IppRuntime.RequireHiFiQuadrature()));
         }
 
+        return options;
+    }
+
+    private static void ReportFormatAndValidate(HiFiDecodeOptions options, TextWriter output)
+    {
         string system = options.Standard == "p" ? "PAL" : "NTSC";
         string format = options.TapeFormat == "betamax" ? "Betamax HiFi" : options.TapeFormat == "vhs" ? "VHS" : "8mm";
         output.WriteLine($"{system} {format} format selected, Audio mode is {options.AudioMode}");
@@ -130,57 +139,5 @@ internal sealed class HiFiDecodeRunner : IHiFiCommandRunner
             HiFiDecodePreflight.ValidateSharedMemorySize(preflight);
         }
         _ = options.AudioRateHz;
-        if (options.BiasGuess)
-        {
-            HiFiDecodeOptions biasInputOptions = options with { InputFormatOverride = null };
-            _ = HiFiBiasEstimator.Measure(
-                options,
-                () => _inputFactory(biasInputOptions, output),
-                output,
-                cancellationToken);
-            // Release 4.0 workers build their AFE/FM path before receiving the measured standard.
-        }
-
-        using IHiFiPreviewSink? previewSink = options.Preview
-            ? _previewFactory(options.AudioRateHz)
-            : null;
-        if (options.Preview && previewSink is null)
-        {
-            output.WriteLine("Import of sounddevice failed, preview is not available!");
-        }
-
-        if (options.GnuRadio)
-        {
-            output.WriteLine(
-                $"Set gnuradio sample rate at {HiFiDecodePlan.FromOptions(options).IfRateHz} Hz, type float");
-        }
-
-        var stopwatch = Stopwatch.StartNew();
-        output.WriteLine("Starting decode...");
-        using IHiFiSampleReader input = _inputFactory(options, output);
-        using HiFiOutputWriter audioOutput = _outputFactory(options);
-        HiFiStreamingDecodeResult result = _streamingDecoder.Decode(
-            options,
-            input,
-            audioOutput,
-            output,
-            cancellationToken,
-            previewSink,
-            () => stopwatch.Elapsed);
-
-        output.WriteLine();
-        output.WriteLine("Decode finishing up. Emptying the queue");
-        output.WriteLine();
-        audioOutput.Complete(result.LeftPeak, result.RightPeak, output);
-        stopwatch.Stop();
-        long elapsedSeconds = checked((long)Math.Round(
-            stopwatch.Elapsed.TotalSeconds,
-            MidpointRounding.ToEven));
-        output.WriteLine();
-        output.WriteLine(string.Create(
-            CultureInfo.InvariantCulture,
-            $"Decode finished, seconds elapsed: {elapsedSeconds}"));
-        output.WriteLine("Decode finished successfully");
-        return 0;
     }
 }

@@ -150,6 +150,75 @@ public sealed class BetaHiFiIoTests
         Assert.DoesNotContain("nobuffer", call.Arguments);
     }
 
+    [Fact]
+    public void BetaAudioOutputPassAppliesOneHeadroomAcrossChunksWithoutInitialPadding()
+    {
+        const int frames = 4_801;
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "compensated.wav");
+        HiFiDecodeOptions options = Options("input.s16", path) with
+        {
+            EnableDeemphasis = false,
+            EnableExpander = false,
+            Gain = .5
+        };
+        var input = new byte[frames * 8];
+        for (int i = 0; i < frames; i++)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(input.AsSpan(i * 8), i == frames - 1 ? .9375f : .25f);
+            BinaryPrimitives.WriteSingleLittleEndian(input.AsSpan(i * 8 + 4), -.5f);
+        }
+
+        using var native = new MemoryStream(input, writable: false);
+        using var compensated = new MemoryStream();
+        using var writer = new HiFiOutputWriter(options);
+        using var reporter = new HiFiProgressReporter(TextWriter.Null, 40_000_000, 48_000, 4_000_833);
+        var summary = new BetaHiFiNativeAudioSummary(4_000_833, frames, 1, .9375f);
+
+        HiFiStreamingDecodeResult result = BetaHiFiAudioOutputPass.Write(options,
+            native, compensated, summary, writer, reporter, TestContext.Current.CancellationToken);
+        writer.Complete(result.LeftPeak, result.RightPeak, TextWriter.Null);
+
+        Assert.Equal(summary.InputSamples, result.InputSamples);
+        Assert.Equal(frames, result.AudioFrames);
+        Assert.Equal(1, result.BlockCount);
+        Assert.Equal(.45f, result.LeftPeak);
+        Assert.Equal(.24f, result.RightPeak);
+        Assert.Equal(frames * 8L, compensated.Length);
+        byte[] wave = File.ReadAllBytes(path);
+        Assert.Equal(frames * 6 + 44, wave.Length);
+        Assert.Equal(1_006_633, ReadSample(wave.AsSpan(44)));
+        Assert.Equal(-2_013_266, ReadSample(wave.AsSpan(47)));
+        Assert.Equal(3_774_874, ReadSample(wave.AsSpan(wave.Length - 6)));
+        Assert.Equal(-2_013_266, ReadSample(wave.AsSpan(wave.Length - 3)));
+    }
+
+    [Fact]
+    public void BetaAudioOutputPassDoesNotPublishTruncatedNativeFrames()
+    {
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "truncated.wav");
+        HiFiDecodeOptions options = Options("input.s16", path);
+        using var native = new MemoryStream(new byte[12]);
+        using var compensated = new MemoryStream();
+        using var reporter = new HiFiProgressReporter(TextWriter.Null, 40_000_000, 48_000, 1_667);
+
+        using (var writer = new HiFiOutputWriter(options))
+        {
+            var summary = new BetaHiFiNativeAudioSummary(1_667, 2, 1, 0);
+            Assert.Throws<EndOfStreamException>(() => BetaHiFiAudioOutputPass.Write(options,
+                native, compensated, summary, writer, reporter, TestContext.Current.CancellationToken));
+            Assert.Equal(0, compensated.Length);
+        }
+
+        byte[] wave = File.ReadAllBytes(path);
+        Assert.Equal(44, wave.Length);
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(wave.AsSpan(40, 4)));
+    }
+
+    private static int ReadSample(ReadOnlySpan<byte> data)
+        => ((data[0] | (data[1] << 8) | (data[2] << 16)) << 8) >> 8;
+
     private static HiFiDecodeOptions Options(string inputPath, string outputPath, params string[] arguments)
         => HiFiDecodeOptions.FromCommand(new CommandLineParser().Parse(
             CliSpecs.HiFi, ["--betamax", .. arguments, inputPath, outputPath]));
