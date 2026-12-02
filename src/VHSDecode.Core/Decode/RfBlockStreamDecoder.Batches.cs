@@ -340,7 +340,7 @@ public sealed partial class RfBlockStreamDecoder
                     deferEfm || deferPostFmVideo)
                 && ownedReader?.ActiveExactMappedRfSixOptions is { } exactRfSixOptions
                     ? exactRfSixOptions : parallelOptions;
-            Parallel.For(
+            ParallelWithDrain.For(
                 0,
                 missingBlockCount,
                 computeOptions,

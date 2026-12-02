@@ -1,7 +1,6 @@
 using System.Numerics;
 using VHSDecode.Core.Dsp.CudaFast;
 using VHSDecode.Core.Dsp.Ipp;
-using VhsInverseCompanionScheduler = VHSDecode.Core.Dsp.RfDemodulator.VhsInverseCompanionScheduler;
 
 namespace VHSDecode.Core.Dsp;
 

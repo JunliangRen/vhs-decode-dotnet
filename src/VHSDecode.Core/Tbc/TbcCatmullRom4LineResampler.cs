@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using VHSDecode.Core.Dsp;
 using static VHSDecode.Core.Tbc.TbcLineResamplingSchedule;
 
 namespace VHSDecode.Core.Tbc;
@@ -27,7 +28,7 @@ internal static class TbcCatmullRom4LineResampler
         {
             nint sourceAddress = (nint)sourcePointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -67,7 +68,7 @@ internal static class TbcCatmullRom4LineResampler
         {
             nint sourceAddress = (nint)sourcePointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -107,7 +108,7 @@ internal static class TbcCatmullRom4LineResampler
         {
             nint sourceAddress = (nint)sourcePointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -147,7 +148,7 @@ internal static class TbcCatmullRom4LineResampler
         {
             nint sourceAddress = (nint)sourcePointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -198,7 +199,7 @@ internal static class TbcCatmullRom4LineResampler
             nint sourceAddress = (nint)sourcePointer;
             int sourceLength = source.Length;
             int workerCount = Math.Min(workerThreads, lineCount);
-            Parallel.For(
+            ParallelWithDrain.For(
                 0,
                 workerCount,
                 new ParallelOptions { MaxDegreeOfParallelism = workerCount },
@@ -256,7 +257,7 @@ internal static class TbcCatmullRom4LineResampler
         {
             nint sourceAddress = (nint)sourcePointer;
             int sourceLength = source.Length;
-            Parallel.For(
+            ParallelWithDrain.For(
                 0,
                 workerCount,
                 new ParallelOptions { MaxDegreeOfParallelism = workerCount },

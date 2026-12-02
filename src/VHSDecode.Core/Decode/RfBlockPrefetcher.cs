@@ -152,30 +152,42 @@ internal sealed class RfBlockPrefetcher(
     private void Finish(PrefetchOperation operation, bool cancel)
     {
         _operation = null;
-        if (cancel)
-        {
-            operation.Cancellation.Cancel();
-            Interlocked.Increment(ref _cancellationCount);
-        }
-
         try
         {
-            operation.Producer.GetAwaiter().GetResult();
-            if (!cancel)
+            if (cancel)
             {
-                foreach (PrefetchSlot slot in operation.Slots)
+                try
                 {
-                    if (slot.TakeAvailableBlock() is { } decoded)
+                    operation.Cancellation.Cancel();
+                }
+                catch
+                {
+                    TbcFieldWorkerCompletion.Drain(operation.Producer);
+                    throw;
+                }
+
+                Interlocked.Increment(ref _cancellationCount);
+            }
+
+            try
+            {
+                TbcFieldWorkerCompletion.Await(operation.Producer);
+                if (!cancel)
+                {
+                    foreach (PrefetchSlot slot in operation.Slots)
                     {
-                        cache.StorePrefetched(slot.Block, decoded);
+                        if (slot.TakeAvailableBlock() is { } decoded)
+                        {
+                            cache.StorePrefetched(slot.Block, decoded);
+                        }
                     }
                 }
             }
-        }
-        catch (Exception exception) when (
-            cancel && exception is not OutOfMemoryException and not AccessViolationException)
-        {
-            // A speculative failure must not fail the direct read that replaces it.
+            catch (Exception exception) when (
+                cancel && exception is not OutOfMemoryException and not AccessViolationException)
+            {
+                // A speculative failure must not fail the direct read that replaces it.
+            }
         }
         finally
         {
@@ -248,7 +260,7 @@ internal sealed class RfBlockPrefetcher(
         {
             try
             {
-                Task.WhenAll(workers).GetAwaiter().GetResult();
+                TbcFieldWorkerCompletion.Await(Task.WhenAll(workers));
             }
             catch (Exception exception)
             {

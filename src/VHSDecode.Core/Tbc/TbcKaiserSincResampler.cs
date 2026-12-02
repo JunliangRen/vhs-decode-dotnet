@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
+using VHSDecode.Core.Dsp;
 using static VHSDecode.Core.Tbc.TbcLineResamplingSchedule;
 
 namespace VHSDecode.Core.Tbc;
@@ -73,7 +74,7 @@ internal static class TbcKaiserSincResampler
             nint sourceAddress = (nint)sourcePointer;
             nint sincLookupAddress = (nint)sincLookupPointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -125,7 +126,7 @@ internal static class TbcKaiserSincResampler
             nint sourceAddress = (nint)sourcePointer;
             nint sincLookupAddress = (nint)sincLookupPointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -186,7 +187,7 @@ internal static class TbcKaiserSincResampler
             nint sourceAddress = (nint)sourcePointer;
             nint sincLookupAddress = (nint)sincLookupPointer;
             int sourceLength = source.Length;
-            Parallel.ForEach(
+            ParallelWithDrain.ForEach(
                 Partitioner.Create(0, destination.Length),
                 new ParallelOptions { MaxDegreeOfParallelism = workerThreads },
                 range =>
@@ -248,7 +249,7 @@ internal static class TbcKaiserSincResampler
             nint sincLookupAddress = (nint)sincLookupPointer;
             int sourceLength = source.Length;
             int workerCount = Math.Min(workerThreads, lineCount);
-            Parallel.For(
+            ParallelWithDrain.For(
                 0,
                 workerCount,
                 new ParallelOptions { MaxDegreeOfParallelism = workerCount },
@@ -316,7 +317,7 @@ internal static class TbcKaiserSincResampler
             nint sourceAddress = (nint)sourcePointer;
             nint sincLookupAddress = (nint)sincLookupPointer;
             int sourceLength = source.Length;
-            Parallel.For(
+            ParallelWithDrain.For(
                 0,
                 workerCount,
                 new ParallelOptions { MaxDegreeOfParallelism = workerCount },

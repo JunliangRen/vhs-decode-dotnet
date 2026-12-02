@@ -167,6 +167,67 @@ public sealed class VhsRealFftPlanTests
             fmDemodulatorMode: RfFmDemodulatorMode.VhsRustApproximation);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PostFmForwardFailureReturnsThePlanAndPreservesRetryOutput(bool streamBlock)
+    {
+        const int length = 1024;
+        var options = new DecodeFilterOptions(FmDemodulatorMode: RfFmDemodulatorMode.VhsRustApproximation);
+        DecodeFilterSet filters = DecodeFilterSetBuilder.BuildBasic(
+            FormatCatalog.Default.GetTapeParameters("NTSC", "VHS", "sp"), SampleRateHz, length, options);
+        using var reference = new RfBlockDecodePipeline(new Pcm16StreamSampleLoader(), filters, SampleRateHz, options);
+        using var input = new MemoryStream(BuildRfBlock(length), writable: false);
+        RfPipelineBlock expected = Assert.IsType<RfPipelineBlock>(reference.DecodeBlockWithInput(input, 0, length));
+
+        var failure = new InvalidOperationException("Injected post-FM forward failure.");
+        int postFmForward = streamBlock ? 1 : 2;
+        var plans = new List<RecordingPlan>();
+        using (var pipeline = new RfBlockDecodePipeline(
+            new Pcm16StreamSampleLoader(), filters, SampleRateHz, options,
+            cvbsOptions: null, inputProcessor: null, diagnosticLogger: null,
+            retainRfDiagnosticChannels: false, dspBackend: DspBackend.Exact, approxProvider: null,
+            upstreamBehaviorProfile: UpstreamBehaviorProfile.V040, parallelizeVhsInverseStaging: false,
+            vhsRealFftPlanFactory: size =>
+            {
+                var plan = new RecordingPlan(
+                    VhsRealFftPlans.CreateManaged(size),
+                    (owned, count) => owned == streamBlock && count == postFmForward ? failure : null);
+                plans.Add(plan);
+                return plan;
+            }))
+        {
+            RfPipelineBlock? Decode() => streamBlock
+                ? pipeline.DecodeStreamBlockWithInput(input, 0, length)
+                : pipeline.DecodeBlockWithInput(input, 0, length);
+
+            Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => Decode()));
+            RecordingPlan plan = Assert.Single(plans);
+            Assert.True(plan.Inverses > 0);
+            Assert.Equal(0, plan.Disposals);
+            Assert.Equal(streamBlock ? 1 : 2, plan.BorrowedForwards);
+            Assert.Equal(streamBlock ? 1 : 0, plan.OwnedForwards);
+
+            RfPipelineBlock actual = Assert.IsType<RfPipelineBlock>(Decode());
+            try
+            {
+                Assert.Same(plan, Assert.Single(plans));
+                AssertChannel(expected.Demodulated.Video, actual.Demodulated.Video);
+                AssertChannel(expected.Demodulated.VideoLowPass, actual.Demodulated.VideoLowPass);
+                AssertChannel(expected.Demodulated.Envelope, actual.Demodulated.Envelope);
+            }
+            finally
+            {
+                if (streamBlock)
+                {
+                    pipeline.ReleaseStreamBlock(actual);
+                }
+            }
+        }
+
+        Assert.Equal(1, Assert.Single(plans).Disposals);
+    }
+
     [Fact]
     public void WorkspaceLeasesReusePlansAndKeepInFlightPlansAliveDuringShutdown()
     {
@@ -292,7 +353,8 @@ public sealed class VhsRealFftPlanTests
         }
     }
 
-    private sealed class RecordingPlan(IVhsRealFftPlan inner) : IVhsRealFftPlan
+    private sealed class RecordingPlan(
+        IVhsRealFftPlan inner, Func<bool, int, Exception?>? forwardFailure = null) : IVhsRealFftPlan
     {
         public int BorrowedForwards { get; private set; }
         public int OwnedForwards { get; private set; }
@@ -302,12 +364,22 @@ public sealed class VhsRealFftPlanTests
         public void Forward(ReadOnlySpan<double> input, Complex[] output)
         {
             BorrowedForwards++;
+            if (forwardFailure?.Invoke(false, BorrowedForwards) is { } failure)
+            {
+                throw failure;
+            }
+
             inner.Forward(input, output);
         }
 
         public void ForwardOwned(double[] input, Complex[] output)
         {
             OwnedForwards++;
+            if (forwardFailure?.Invoke(true, OwnedForwards) is { } failure)
+            {
+                throw failure;
+            }
+
             inner.ForwardOwned(input, output);
             Array.Fill(input, double.NaN);
         }

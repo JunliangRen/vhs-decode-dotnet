@@ -237,7 +237,7 @@ internal sealed class RfDecodedSpanAssembler
             ? _buffers?.GetVideoPilot() ?? new double[_window.Length]
             : null;
 
-        Parallel.For(0, pipelineBlocks.Length, parallelOptions, blockIndex =>
+        ParallelWithDrain.For(0, pipelineBlocks.Length, parallelOptions, blockIndex =>
         {
             int blockDestination = checked(blockIndex * _outputWindow.BlockStride);
             RfPipelineBlock pipelineBlock = pipelineBlocks[blockIndex];

@@ -1261,14 +1261,14 @@ public sealed class DspWorkingBufferTests
     {
         using var started = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        var scheduler = new RfDemodulator.VhsInverseCompanionScheduler(
+        var scheduler = new VhsInverseCompanionScheduler(
             workerCount: 1);
         var order = new List<int>();
         var injected = new InvalidOperationException("injected companion failure");
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        RfDemodulator.VhsInverseCompanionWorkItem first = null!;
-        RfDemodulator.VhsInverseCompanionWorkItem failing = null!;
-        RfDemodulator.VhsInverseCompanionWorkItem third = null!;
+        VhsInverseCompanionWorkItem first = null!;
+        VhsInverseCompanionWorkItem failing = null!;
+        VhsInverseCompanionWorkItem third = null!;
 
         try
         {

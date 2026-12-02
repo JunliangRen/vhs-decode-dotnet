@@ -362,7 +362,7 @@ public sealed partial class RfBlockStreamDecoder
                 return;
             }
 
-            Parallel.For(
+            ParallelWithDrain.For(
                 firstBlockIndex,
                 lastBlockIndex,
                 new ParallelOptions
@@ -434,7 +434,7 @@ public sealed partial class RfBlockStreamDecoder
 
         private void MaterializeEnvelope()
         {
-            Parallel.For(
+            ParallelWithDrain.For(
                 0,
                 _blocks.Length,
                 new ParallelOptions

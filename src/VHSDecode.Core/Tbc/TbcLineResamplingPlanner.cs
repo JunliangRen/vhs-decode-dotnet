@@ -35,7 +35,7 @@ internal static class TbcLineResamplingPlanner
 
                 if (workerThreads > 1 && destinationLength >= ParallelSampleThreshold)
                 {
-                    Parallel.Invoke(
+                    ParallelWithDrain.Invoke(
                         new ParallelOptions { MaxDegreeOfParallelism = 2 },
                         BuildSourcePositions,
                         () => BuildLinearLevelAdjusts(linear, scaledSampleCount, levelAdjusts, outputLineLength, smoothing));
@@ -358,7 +358,7 @@ internal static class TbcLineResamplingPlanner
 
             if (workerThreads > 1 && compactLength >= ParallelSampleThreshold)
             {
-                Parallel.Invoke(
+                ParallelWithDrain.Invoke(
                     new ParallelOptions { MaxDegreeOfParallelism = 2 },
                     BuildSourcePositions,
                     () => BuildLinearPrefixLevelAdjusts(
