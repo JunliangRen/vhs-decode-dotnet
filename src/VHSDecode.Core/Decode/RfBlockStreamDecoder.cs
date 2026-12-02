@@ -258,7 +258,7 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
                 begin,
                 length,
                 reusableBuffers: null,
-                stageVhsPayload: false,
+                SpanReadPlan.Complete,
                 out _);
         }
         finally
@@ -274,7 +274,7 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
         EnterOrdinaryCacheOperation();
         try
         {
-            return ReadLeasedCore(stream, begin, length);
+            return ReadLeasedCore(stream, begin, length, SpanReadPlan.Complete);
         }
         finally
         {
@@ -291,7 +291,7 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
         EnterOrdinaryCacheOperation();
         try
         {
-            return ReadLeasedCore(stream, begin, length, includeEnvelope: false);
+            return ReadLeasedCore(stream, begin, length, SpanReadPlan.ImmediateLaserDisc);
         }
         finally
         {
@@ -303,9 +303,9 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
         Stream stream,
         long begin,
         int length,
-        bool includeEnvelope = true,
-        OwnedImmediateLaserDiscFieldReader? ownedReader = null)
+        SpanReadPlan plan)
     {
+        OwnedImmediateLaserDiscFieldReader? ownedReader = plan.OwnedReader;
         GuardOwnedDomain(ownedReader);
         if (begin < 0)
         {
@@ -334,10 +334,8 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
                 begin,
                 length,
                 buffers,
-                stageVhsPayload: false,
-                out _,
-                includeEnvelope,
-                ownedReader);
+                plan,
+                out _);
             if (span is null)
             {
                 _spanBufferPool.Return(buffers);
@@ -411,7 +409,7 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
                 begin,
                 length,
                 buffers,
-                stageVhsPayload: true,
+                SpanReadPlan.StagedVhs,
                 out materializer);
             if (span is null)
             {
@@ -448,18 +446,46 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
         }
     }
 
+    private readonly struct SpanReadPlan
+    {
+        private readonly SpanPayloadMode _payloadMode;
+
+        private SpanReadPlan(SpanPayloadMode payloadMode, OwnedImmediateLaserDiscFieldReader? ownedReader = null)
+        {
+            _payloadMode = payloadMode;
+            OwnedReader = ownedReader;
+        }
+
+        internal static SpanReadPlan Complete => default;
+        internal static SpanReadPlan ImmediateLaserDisc => new(SpanPayloadMode.WithoutEnvelope);
+        internal static SpanReadPlan StagedVhs => new(SpanPayloadMode.StagedVhs);
+
+        internal static SpanReadPlan OwnedImmediateLaserDisc(OwnedImmediateLaserDiscFieldReader reader)
+            => new(SpanPayloadMode.WithoutEnvelope, reader);
+
+        internal OwnedImmediateLaserDiscFieldReader? OwnedReader { get; }
+        internal bool IncludeEnvelope => _payloadMode != SpanPayloadMode.WithoutEnvelope;
+        internal bool StageVhsPayload => _payloadMode == SpanPayloadMode.StagedVhs;
+
+        private enum SpanPayloadMode
+        {
+            Complete,
+            WithoutEnvelope,
+            StagedVhs
+        }
+    }
+
     private RfDecodedSpan? ReadCore(
         Stream stream,
         long begin,
         int length,
         RfSpanBuffers? reusableBuffers,
-        bool stageVhsPayload,
-        out VhsPayloadMaterializer? stagedMaterializer,
-        bool includeEnvelope = true,
-        OwnedImmediateLaserDiscFieldReader? ownedReader = null)
+        SpanReadPlan plan,
+        out VhsPayloadMaterializer? stagedMaterializer)
     {
         stagedMaterializer = null;
         ObjectDisposedException.ThrowIf(_spanBufferPool.IsClosed, this);
+        OwnedImmediateLaserDiscFieldReader? ownedReader = plan.OwnedReader;
         GuardOwnedDomain(ownedReader);
         if (begin < 0)
         {
@@ -483,10 +509,11 @@ public sealed partial class RfBlockStreamDecoder : IDisposable
         PrepareLaserDiscCompatibilityMtf(firstBlock, lastBlock);
         bool projectRawDemod = ownedReader?.ProjectExactRawDemod == true;
         bool compactRfHighPass = ownedReader?.CompactRfHighPass == true;
+        bool stageVhsPayload = plan.StageVhsPayload;
         var output = new RfDecodedSpanAssembler(
             _outputWindow, readWindow, reusableBuffers, _pipeline.RetainsRfDiagnosticChannels,
             _useApproxFloat32Sync, _useApproxFloat32FieldPayloads && reusableBuffers is not null,
-            projectRawDemod, compactRfHighPass, includeEnvelope, _pipeline.RfHighPassOffset);
+            projectRawDemod, compactRfHighPass, plan.IncludeEnvelope, _pipeline.RfHighPassOffset);
         StagedVhsBlocks? staged = null;
         bool read = WorkerThreads <= 1 || firstBlock == lastBlock || _pipeline.RequiresSequentialBlockDecode
             ? TryReadSerialBlocks(stream, readWindow, output, compactRfHighPass, projectRawDemod)

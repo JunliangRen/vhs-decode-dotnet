@@ -67,8 +67,9 @@ internal static class TbcManagedFieldReader
         bool retainVhsChromaBurstSamples,
         bool overlapLaserDiscRenderDropout)
     {
-        DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(session, begin, readLength);
-        if (session.Spec.Name == "vhs")
+        SequenceReadPlan plan = PlanSequenceRead(session, begin, readLength);
+        DecodeReadWindow window = plan.Window;
+        if (plan.Route == SequenceReadRoute.StagedVhs)
         {
             using RfBlockStreamDecoder.RfDecodedSpanLease? lease = AcquireStagedVhs(session, input, window);
             if (lease is null)
@@ -84,10 +85,8 @@ internal static class TbcManagedFieldReader
                 usePooledOutputBuffers: !retainVhsChromaBurstSamples);
         }
 
-        if (session.Spec.Name == "ld" && !session.TbcFieldDecoder.PreservesRawMetricSources)
+        if (plan.Route == SequenceReadRoute.BorrowedLaserDisc)
         {
-            // LD materializes every field payload before Decode returns. Verbose
-            // VITS retains raw input/video arrays and must keep owning its span.
             TbcFieldDecodePipeline fieldDecoder = session.TbcFieldDecoder;
             using RfBlockStreamDecoder.RfDecodedSpanLease? lease =
                 fieldDecoder.CanOmitEnvelopeForImmediateLaserDiscField
@@ -113,6 +112,33 @@ internal static class TbcManagedFieldReader
         return ShouldDeferCvbsOutputConversion(session)
             ? session.TbcFieldDecoder.DecodeForSequence(span, fieldNumber)
             : session.TbcFieldDecoder.Decode(span, fieldNumber: fieldNumber);
+    }
+
+    private static SequenceReadPlan PlanSequenceRead(DecodeSession session, long begin, int readLength)
+    {
+        DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(session, begin, readLength);
+        if (session.Spec.Name == "vhs")
+        {
+            return new(window, SequenceReadRoute.StagedVhs);
+        }
+
+        // LD materializes its field payload before Decode returns. Verbose VITS
+        // retains raw input/video samples and therefore requires a detached span.
+        if (session.Spec.Name == "ld" && !session.TbcFieldDecoder.PreservesRawMetricSources)
+        {
+            return new(window, SequenceReadRoute.BorrowedLaserDisc);
+        }
+
+        return new(window, SequenceReadRoute.Detached);
+    }
+
+    private readonly record struct SequenceReadPlan(DecodeReadWindow Window, SequenceReadRoute Route);
+
+    private enum SequenceReadRoute
+    {
+        Detached,
+        BorrowedLaserDisc,
+        StagedVhs
     }
 
     internal static RfBlockStreamDecoder.RfDecodedSpanLease? AcquireStagedVhs(
