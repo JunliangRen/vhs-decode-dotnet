@@ -66,8 +66,7 @@ internal sealed class TbcFieldSequenceRun(
     private readonly TbcSequenceOutputProgress progress = new(
         session, target.WriteMetadataSnapshot, vhsDiskSpaceGuard, cancellationToken);
     private readonly TbcLaserDiscFrameProgress? laserDiscProgress = session.Spec.Name == "ld"
-        ? new(session, target.OrderedLaserDiscTailOutput, readModes.AllowSecondFieldTailRead,
-            readModes.AllowExactBufferedCpuTail, cancellationToken)
+        ? new(session, target.OrderedLaserDiscTailOutput, readModes.AllowExactBufferedCpuTail, cancellationToken)
         : null;
     private readonly long initialSample = startSample;
     private long begin;
@@ -712,9 +711,13 @@ internal sealed class TbcFieldSequenceRun(
         bool isFirstField = completedField.DetectedFirstField ?? ((decodedIndex & 1) == 0);
         if (acceptedLaserDiscFrameState)
         {
+            bool mayDeferFrameStatus = !isFirstField
+                && (readModes.AllowSecondFieldTailRead || readModes.AllowExactBufferedCpuTail)
+                && writes.Count == 1 && writes[0].Decision.DecodeFaults == 0
+                && HasFieldBudget;
             laserDiscProgress!.AcceptField(
-                completedField, isFirstField, writes.Count == 1 && writes[0].Decision.DecodeFaults == 0,
-                HasFieldBudget, fieldsWrittenBeforeAdd, writePlanner.WrittenFieldCount, autoMtf!);
+                completedField, isFirstField, mayDeferFrameStatus,
+                fieldsWrittenBeforeAdd, writePlanner.WrittenFieldCount, autoMtf!);
         }
         else if (session.Spec.Name == "cvbs" && !isFirstField && writes.Count == 1)
         {

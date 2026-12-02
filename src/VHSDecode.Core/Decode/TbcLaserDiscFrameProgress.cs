@@ -6,7 +6,6 @@ namespace VHSDecode.Core.Decode;
 internal sealed class TbcLaserDiscFrameProgress(
     DecodeSession session,
     TbcFieldOutputSession? orderedTailOutput,
-    bool allowSecondFieldTailRead,
     bool allowExactBufferedCpuTail,
     CancellationToken cancellationToken)
 {
@@ -23,8 +22,7 @@ internal sealed class TbcLaserDiscFrameProgress(
     internal void AcceptField(
         TbcDecodedField completedField,
         bool isFirstField,
-        bool hasSingleUnfaultedWrite,
-        bool hasAnotherField,
+        bool mayDeferFrameStatus,
         int fieldsWrittenBeforeAdd,
         int plannedFieldCount,
         LaserDiscAutoMtfController autoMtf)
@@ -35,11 +33,9 @@ internal sealed class TbcLaserDiscFrameProgress(
         }
         else if (firstLaserDiscField is not null)
         {
-            if ((allowSecondFieldTailRead || allowExactBufferedCpuTail)
-                && hasSingleUnfaultedWrite
+            if (mayDeferFrameStatus
                 && !cancellationToken.IsCancellationRequested && !laserDiscLeadOut
                 && !TbcOutputMetadataWriter.ShouldWriteRecoverySnapshot(plannedFieldCount)
-                && hasAnotherField
                 && (allowExactBufferedCpuTail
                     ? StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.HasExactFifoWithoutWait() == true
                     : StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.ActiveMappedReadAhead is not null))
