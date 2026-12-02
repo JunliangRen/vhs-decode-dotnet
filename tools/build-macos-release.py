@@ -321,9 +321,12 @@ def package():
 
 
 def main():
+    from release_platforms import load_platforms, require_cli_release
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("native", "package"))
     args = parser.parse_args()
+    require_cli_release(load_platforms(), RID)
     require_intel_macos()
     if args.command == "native":
         build_native()

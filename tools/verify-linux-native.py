@@ -80,6 +80,13 @@ def parse_dynamic_section(text):
 
 
 ELF_MACHINES = {"linux-x64": (62, "x86-64"), "linux-arm64": (183, "AArch64")}
+REALTIME_SYSTEM_LIBRARIES = {
+    "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libgcc_s.so.1",
+}
+REALTIME_PLATFORM_LIBRARIES = {
+    "linux-x64": {"libmvec.so.1", "ld-linux-x86-64.so.2"},
+    "linux-arm64": {"ld-linux-aarch64.so.1"},
+}
 
 
 def assert_elf(header, rid):
@@ -111,6 +118,22 @@ def audit_elf(path, limits, rid="linux-x64"):
             optional_missing = sorted(missing)
     return {"needed": needed, "search_paths": paths, "required_versions": requirements,
             "optional_missing": optional_missing}
+
+
+def audit_realtime_library(path, limits, rid):
+    with path.open("rb") as stream:
+        header = stream.read(64)
+    assert_elf(header, rid)
+    if struct.unpack_from("<H", header, 16)[0] != 3:
+        raise ValueError("Expected a Realtime shared library")
+    result = audit_elf(path, limits, rid)
+    allowed = REALTIME_SYSTEM_LIBRARIES | REALTIME_PLATFORM_LIBRARIES[rid]
+    unsupported = set(result["needed"]) - allowed
+    if unsupported or result["search_paths"]:
+        raise ValueError(
+            f"Unexpected Realtime runtime dependencies: {sorted(unsupported)} or search paths: {result['search_paths']}"
+        )
+    return result
 
 
 class IppRuntimeInfo(ctypes.Structure):
@@ -203,7 +226,7 @@ def audit_package(root, limits, contract, rid="linux-x64"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("ipp", "package"))
+    parser.add_argument("mode", choices=("ipp", "package", "realtime"))
     parser.add_argument("path", type=Path)
     parser.add_argument("--rid", choices=ELF_MACHINES, default="linux-x64")
     parser.add_argument("--max-glibc", default=DEFAULT_LIMITS["GLIBC"])
@@ -216,6 +239,8 @@ def main():
             if options.rid != "linux-x64":
                 raise ValueError("IPP audit requires linux-x64")
             result = {"limits": limits, "elf": audit_elf(options.path, limits), "ipp": probe_ipp(options.path, options.contract)}
+        elif options.mode == "realtime":
+            result = {"limits": limits, "elf": audit_realtime_library(options.path, limits, options.rid)}
         else:
             result = audit_package(options.path, limits, options.contract, options.rid)
         text = json.dumps(result, indent=2, sort_keys=True) + "\n"

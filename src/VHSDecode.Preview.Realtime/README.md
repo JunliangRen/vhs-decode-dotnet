@@ -5,7 +5,7 @@ Streaming RF preview for .NET 11. Reference the same NuGet package and publish y
 | OS | RIDs |
 | --- | --- |
 | Windows | `win-x64`, `win-arm64` |
-| Linux with glibc 2.35 or later | `linux-x64` |
+| Linux with glibc 2.35 or later | `linux-x64`, `linux-arm64` |
 | macOS 15 or later | `osx-arm64`, `osx-x64` |
 
 Install the corresponding .NET 11 runtime when using framework-dependent publishing. Each native decoder statically links FFmpeg DCA and liba52.

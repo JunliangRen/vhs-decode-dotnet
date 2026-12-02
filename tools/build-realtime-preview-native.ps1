@@ -1,7 +1,8 @@
 param(
     [string]$Compiler = 'gcc',
     [string]$FfmpegPrefix = $env:VHSDECODE_PREVIEW_FFMPEG_PREFIX,
-    [switch]$RunTests)
+    [switch]$RunTests,
+    [string]$ExpectedRuntimeIdentifier)
 $ErrorActionPreference = 'Stop'
 $compilerPath = (Get-Command $Compiler -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 $env:Path = (Split-Path -Parent $compilerPath) + [IO.Path]::PathSeparator + $env:Path
@@ -9,7 +10,6 @@ $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'src/VHSDecode.Preview.Native'
 $target = & $compilerPath '-dumpmachine'
 if ($LASTEXITCODE -ne 0) { throw 'Unable to determine the native compiler target.' }
-$libraryName = 'vhsdecode_realtime_preview.dll'
 $testName = 'preview_fp_state_test.exe'
 $systemLinkOptions = @()
 $testThreadOptions = @()
@@ -28,9 +28,8 @@ elseif ($target -match '^aarch64-.*(mingw|windows-gnu)') {
     $ffmpegLinkOptions = @()
     $systemLinkOptions = @('-lole32', '-luser32', '-lbcrypt')
 }
-elseif ($target -match '^x86_64-.*linux-gnu$') {
-    $rid = 'linux-x64'
-    $libraryName = 'libvhsdecode_realtime_preview.so'
+elseif ($target -match '^(x86_64|aarch64)-.*linux-gnu$') {
+    $rid = if ($Matches[1] -eq 'x86_64') { 'linux-x64' } else { 'linux-arm64' }
     $testName = 'preview_fp_state_test'
     $compilerOptions = @('-flto=auto', '-fPIC', '-fvisibility=hidden', '-pthread')
     $sharedLinkOptions = @('-Wl,-z,defs')
@@ -40,19 +39,27 @@ elseif ($target -match '^x86_64-.*linux-gnu$') {
 }
 elseif ($target -match '^(arm64|aarch64|x86_64)-apple-darwin') {
     $rid = if ($Matches[1] -eq 'x86_64') { 'osx-x64' } else { 'osx-arm64' }
-    $libraryName = 'libvhsdecode_realtime_preview.dylib'
     $testName = 'preview_fp_state_test'
     # Intel Realtime benefits from full LTO across the RF decoder modules.
     $lto = if ($rid -eq 'osx-x64') { '-flto=full' } else { '-flto=thin' }
     $compilerOptions = @($lto, '-fPIC', '-fvisibility=hidden', '-pthread', '-mmacosx-version-min=15.0')
     $sharedLibraryOption = '-dynamiclib'
-    $sharedLinkOptions = @("-Wl,-install_name,@rpath/$libraryName", '-Wl,-exported_symbol,_realtime_*')
+    $sharedLinkOptions = @('-Wl,-exported_symbol,_realtime_*')
     $ffmpegLinkOptions = @()
     $testThreadOptions = @('-pthread', '-mmacosx-version-min=15.0')
     $splitCompileAndLink = $true
 }
 else {
-    throw "Unsupported compiler target '$target'. Use MinGW-w64 GCC for Windows x64, Clang for Windows ARM64, GCC for Linux x64 (glibc), or Apple Clang for macOS."
+    throw "Unsupported compiler target '$target'. Use MinGW-w64 GCC for Windows x64, Clang for Windows ARM64, GCC for Linux x64 or ARM64 (glibc), or Apple Clang for macOS."
+}
+if ($ExpectedRuntimeIdentifier -and $rid -cne $ExpectedRuntimeIdentifier) {
+    throw "Compiler target '$target' maps to $rid, expected $ExpectedRuntimeIdentifier."
+}
+. (Join-Path $PSScriptRoot 'ReleasePlatforms.ps1')
+$platform = Get-ReleasePlatform -RuntimeIdentifier $rid -Product RealtimeLibrary
+$libraryName = $platform.GetAttribute('RealtimeLibrary')
+if ($rid.StartsWith('osx-', [StringComparison]::Ordinal)) {
+    $sharedLinkOptions = @("-Wl,-install_name,@rpath/$libraryName") + $sharedLinkOptions
 }
 $output = Join-Path $root "artifacts/native/Release/$rid"
 $null = New-Item -ItemType Directory -Path $output -Force
@@ -113,7 +120,7 @@ if ($RunTests) {
     $test = Join-Path $output $testName
     $testLibraries = @('-lm')
     $testArguments = @()
-    if ($rid -eq 'linux-x64') {
+    if ($rid.StartsWith('linux-', [StringComparison]::Ordinal)) {
         $testLibraries += '-ldl'
     }
     if ($splitCompileAndLink) {

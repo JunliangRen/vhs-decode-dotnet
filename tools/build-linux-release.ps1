@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('linux-x64', 'linux-arm64')][string]$RuntimeIdentifier = 'linux-x64',
+    [string]$RuntimeIdentifier = 'linux-x64',
     [switch]$SkipNativeBuild,
     [switch]$SkipTests,
     [switch]$AllowNewerGlibc
@@ -12,6 +12,11 @@ $ErrorActionPreference = 'Stop'
 $scriptDirectory = Split-Path -Parent $PSCommandPath
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDirectory '..'))
 $artifactsRoot = Join-Path $repositoryRoot 'artifacts'
+. (Join-Path $scriptDirectory 'ReleasePlatforms.ps1')
+$platform = Get-ReleasePlatform -RuntimeIdentifier $RuntimeIdentifier -Product CliPackage
+if (-not $RuntimeIdentifier.StartsWith('linux-', [StringComparison]::Ordinal)) {
+    throw "This builder supports only glibc Linux release platforms."
+}
 $includeIpp = $RuntimeIdentifier -eq 'linux-x64'
 $architecture = if ($includeIpp) { 'X64' } else { 'Arm64' }
 $elfMachine = if ($includeIpp) { 'Advanced Micro Devices X86-64' } else { 'AArch64' }
@@ -27,7 +32,7 @@ $archiveHashPath = "$archivePath.sha256"
 $solutionPath = Join-Path $repositoryRoot 'VHSDecodeDotNet.slnx'
 $cliProjectPath = Join-Path $repositoryRoot 'src\VHSDecode.Cli\VHSDecode.Cli.csproj'
 $linuxReadmePath = Join-Path $repositoryRoot "docs\$($RuntimeIdentifier.ToUpperInvariant().Replace('-', '_')).md"
-$maximumReleaseGlibc = [Version]'2.35'
+$maximumReleaseGlibc = [Version]$platform.GetAttribute('LinuxGlibc')
 $jobs = [Math]::Max(1, [Environment]::ProcessorCount)
 Set-Location -LiteralPath $repositoryRoot
 $expectedSmokeHashes = [ordered]@{

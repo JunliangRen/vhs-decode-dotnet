@@ -1,13 +1,15 @@
 using System.Runtime.InteropServices;
 using VHSDecode.Preview;
 
-if (args is [string rid, _, _])
+if (args is [_, _, _] or [_, _, _, "--cadence-only"])
 {
+    string rid = args[0];
     bool native = rid switch
     {
         "win-x64" => OperatingSystem.IsWindows() && IsNative(Architecture.X64),
         "win-arm64" => OperatingSystem.IsWindows() && IsNative(Architecture.Arm64),
-        "linux-x64" => OperatingSystem.IsLinux() && IsNative(Architecture.X64),
+        "linux-x64" => IsGlibcLinux() && IsNative(Architecture.X64),
+        "linux-arm64" => IsGlibcLinux() && IsNative(Architecture.Arm64),
         "osx-x64" => OperatingSystem.IsMacOSVersionAtLeast(15) && IsNative(Architecture.X64),
         "osx-arm64" => OperatingSystem.IsMacOSVersionAtLeast(15) && IsNative(Architecture.Arm64),
         _ => false
@@ -16,7 +18,11 @@ if (args is [string rid, _, _])
         throw new InvalidOperationException($"Expected native {rid}, found {RuntimeInformation.RuntimeIdentifier} ({RuntimeInformation.OSArchitecture}/{RuntimeInformation.ProcessArchitecture}).");
 }
 else if (args.Length != 0)
-    throw new ArgumentException("Expected runtime identifier, PAL VHS RF path and report path.");
+    throw new ArgumentException("Expected runtime identifier, PAL VHS RF path, report path and optional --cadence-only.");
+
+static bool IsGlibcLinux()
+    => OperatingSystem.IsLinux()
+       && !RuntimeInformation.RuntimeIdentifier.StartsWith("linux-musl-", StringComparison.Ordinal);
 
 static bool IsNative(Architecture expected)
     => RuntimeInformation.OSArchitecture == expected && RuntimeInformation.ProcessArchitecture == expected;
@@ -121,4 +127,4 @@ foreach (bool pal in new[] { false, true })
 }
 
 if (args.Length != 0)
-    RealtimeSustainedPalSmoke.Verify(args[1], args[2]);
+    RealtimeSustainedPalSmoke.Verify(args[1], args[2], requireRealtime: args.Length == 3);

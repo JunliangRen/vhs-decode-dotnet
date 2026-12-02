@@ -12,6 +12,11 @@ on:
       - 'tools/RealtimePackageSmoke/**'
       - 'tools/RealtimeTrace/**'
       - 'tools/build-realtime-preview-native.ps1'
+      - 'tools/ReleasePlatforms.*'
+      - 'tools/release_platforms.py'
+      - 'tools/tests/test_release_platforms.py'
+      - 'tools/tests/test_verify_linux_native.py'
+      - 'tools/verify-linux-native.py'
       - 'tools/generate-realtime-pal-rf.py'
       - 'tools/verify-linux-release.py'
       - 'tools/linux-ipp-packages.json'
@@ -38,6 +43,24 @@ env:
   DOTNET_NOLOGO: '1'
 
 jobs:
+  platforms:
+    name: Validate the release platform contract
+    runs-on: ubuntu-24.04
+    outputs:
+      realtime: ${{ steps.matrix.outputs.realtime }}
+      consumers: ${{ steps.matrix.outputs.consumers }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test manifest and package validation
+        run: python3 -B -m unittest discover -s tools/tests -v
+      - name: Generate the Realtime job matrix
+        id: matrix
+        run: |
+          matrix=$(python3 -B tools/release_platforms.py matrix)
+          echo "realtime=$matrix" >> "$GITHUB_OUTPUT"
+          consumers=$(python3 -B tools/release_platforms.py consumer-matrix)
+          echo "consumers=$consumers" >> "$GITHUB_OUTPUT"
+
   fixture:
     name: Generate shared PAL VHS RF
     runs-on: ubuntu-24.04
@@ -53,30 +76,10 @@ jobs:
 
   native:
     name: Native engine and unit tests on ${{ matrix.rid }}
+    needs: platforms
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            rid: win-x64
-            runner: windows-latest
-            library: vhsdecode_realtime_preview.dll
-          - arch: arm64
-            rid: win-arm64
-            runner: windows-11-arm
-            library: vhsdecode_realtime_preview.dll
-          - arch: x64
-            rid: linux-x64
-            runner: ubuntu-22.04
-            library: libvhsdecode_realtime_preview.so
-          - arch: arm64
-            rid: osx-arm64
-            runner: macos-15
-            library: libvhsdecode_realtime_preview.dylib
-          - arch: x64
-            rid: osx-x64
-            runner: macos-15-intel
-            library: libvhsdecode_realtime_preview.dylib
+      matrix: ${{ fromJSON(needs.platforms.outputs.realtime) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
@@ -96,6 +99,7 @@ jobs:
       - uses: ./.github/actions/build-realtime
         with:
           architecture: ${{ matrix.arch }}
+          runtime-identifier: ${{ matrix.rid }}
           run-tests: 'true'
       - name: Verify the macOS library architecture and dependencies
         if: runner.os == 'macOS'
@@ -111,14 +115,27 @@ jobs:
           dependencies=$(otool -L "$library")
           printf '%s\n' "$dependencies"
           printf '%s\n' "$dependencies" | awk 'NR > 2 && $1 !~ /^\/(usr\/lib|System\/Library)\// { print "Unexpected dylib dependency:", $1; failed = 1 } END { exit failed }'
+      - name: Verify the Linux library architecture, glibc ABI and dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          REALTIME_RID: ${{ matrix.rid }}
+          REALTIME_LIBRARY: ${{ matrix.library }}
+          REALTIME_GLIBC: ${{ matrix.glibc }}
+        run: |
+          python3 -B tools/verify-linux-native.py realtime \
+            "artifacts/native/Release/$REALTIME_RID/$REALTIME_LIBRARY" \
+            --rid "$REALTIME_RID" --max-glibc "$REALTIME_GLIBC"
       - name: Stage Linux dependencies for the shared test project
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          REALTIME_RID: ${{ matrix.rid }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg libsndfile1 libsoxr0
           libraries="/usr/lib/$(gcc -print-multiarch)"
-          stage=artifacts/native/Release/linux-x64
+          stage="artifacts/native/Release/$REALTIME_RID"
           cp -L "$libraries/libsndfile.so.1" "$stage/libsndfile.so"
           cp -L "$libraries/libsoxr.so.0" "$stage/libsoxr.so"
       - name: Run native Realtime field and audio unit tests
@@ -145,7 +162,7 @@ jobs:
 
   pack:
     name: Pack one NuGet with all native engines
-    needs: native
+    needs: [platforms, native]
     runs-on: windows-latest
     outputs:
       version: ${{ steps.pack.outputs.version }}
@@ -156,24 +173,30 @@ jobs:
           global-json-file: global.json
       - uses: actions/download-artifact@v8
         with:
-          name: realtime-native-win-x64
-          path: artifacts/native/Release/win-x64
-      - uses: actions/download-artifact@v8
-        with:
-          name: realtime-native-win-arm64
-          path: artifacts/native/Release/win-arm64
-      - uses: actions/download-artifact@v8
-        with:
-          name: realtime-native-linux-x64
-          path: artifacts/native/Release/linux-x64
-      - uses: actions/download-artifact@v8
-        with:
-          name: realtime-native-osx-arm64
-          path: artifacts/native/Release/osx-arm64
-      - uses: actions/download-artifact@v8
-        with:
-          name: realtime-native-osx-x64
-          path: artifacts/native/Release/osx-x64
+          pattern: realtime-native-*
+          path: native-downloads
+      - name: Stage the native assets for the release matrix
+        shell: pwsh
+        run: python -B tools/release_platforms.py stage native-downloads artifacts/native/Release
+      - name: Verify packing fails without the Linux ARM64 library
+        shell: pwsh
+        env:
+          REALTIME_MATRIX: ${{ needs.platforms.outputs.realtime }}
+        run: |
+          $nativeRoot = 'artifacts/native/Release'
+          $incomplete = 'artifacts/native/incomplete'
+          $platforms = ($env:REALTIME_MATRIX | ConvertFrom-Json).include | Where-Object rid -ne 'linux-arm64'
+          foreach ($platform in $platforms) {
+            $destination = New-Item -ItemType Directory -Force "$incomplete/$($platform.rid)"
+            Copy-Item -LiteralPath "$nativeRoot/$($platform.rid)/$($platform.library)" -Destination $destination.FullName
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $output = dotnet msbuild src/VHSDecode.Preview.Realtime/VHSDecode.Preview.Realtime.csproj `
+            -t:RequireNativePreviewForPack "-p:PreviewNativeRoot=$PWD/$incomplete" 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or $output -notmatch 'Build the linux-arm64 Realtime native library before packing') {
+            throw "Expected the missing ARM64 native asset to prevent packing. $output"
+          }
+          exit 0
       - name: Pack native and managed assets
         id: pack
         shell: pwsh
@@ -183,32 +206,27 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           dotnet pack src/VHSDecode.Preview.Realtime -c Release -o feed "-p:PackageVersion=$version"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $package = [IO.Compression.ZipFile]::OpenRead((Get-Item "feed/VHSDecode.Preview.Realtime.$version.nupkg").FullName)
-          try {
-            $native = @($package.Entries.FullName | Where-Object { $_ -like 'runtimes/*/native/*' } | Sort-Object)
-            $expected = @(
-              'runtimes/linux-x64/native/libvhsdecode_realtime_preview.so'
-              'runtimes/osx-arm64/native/libvhsdecode_realtime_preview.dylib'
-              'runtimes/osx-x64/native/libvhsdecode_realtime_preview.dylib'
-              'runtimes/win-arm64/native/vhsdecode_realtime_preview.dll'
-              'runtimes/win-x64/native/vhsdecode_realtime_preview.dll'
-            )
-            if (($native -join ',') -ne ($expected -join ',')) { throw "Unexpected native package assets: $native" }
-          }
-          finally { $package.Dispose() }
+          python -B tools/release_platforms.py package "feed/VHSDecode.Preview.Realtime.$version.nupkg" artifacts/native/Release
       - name: Verify cross-published project references stage Linux native code
         shell: pwsh
+        env:
+          REALTIME_MATRIX: ${{ needs.platforms.outputs.realtime }}
         run: |
-          dotnet publish src/VHSDecode.Preview/VHSDecode.Preview.csproj -c Release -p:RuntimeIdentifier=linux-x64 -p:SelfContained=false -o cross-publish
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $library = 'libvhsdecode_realtime_preview.so'
-          $built = (Get-FileHash "artifacts/native/Release/linux-x64/$library").Hash
-          $published = (Get-FileHash "cross-publish/$library").Hash
-          $windowsSidecars = Get-ChildItem cross-publish -File | Where-Object {
-            $_.Name -in @('vhsdecode_realtime_preview.dll', 'sndfile.dll', 'soxr.dll', 'vhsdecode_ipp.dll', 'vhsdecode_cuda_fast.dll')
-          }
-          if ($published -ne $built -or $windowsSidecars) {
-            throw 'Cross-publishing the preview projects selected incorrect Realtime assets.'
+          $linux = ($env:REALTIME_MATRIX | ConvertFrom-Json).include | Where-Object { $_.glibc }
+          foreach ($platform in $linux) {
+            $rid = $platform.rid
+            $destination = "cross-publish/$rid"
+            dotnet publish src/VHSDecode.Preview/VHSDecode.Preview.csproj -c Release "-p:RuntimeIdentifier=$rid" -p:SelfContained=false -o $destination
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $library = $platform.library
+            $built = (Get-FileHash "artifacts/native/Release/$rid/$library").Hash
+            $published = (Get-FileHash "$destination/$library").Hash
+            $windowsSidecars = Get-ChildItem $destination -File | Where-Object {
+              $_.Name -in @('vhsdecode_realtime_preview.dll', 'sndfile.dll', 'soxr.dll', 'vhsdecode_ipp.dll', 'vhsdecode_cuda_fast.dll')
+            }
+            if ($published -ne $built -or $windowsSidecars) {
+              throw "Cross-publishing the preview projects selected incorrect Realtime assets for $rid."
+            }
           }
       - uses: actions/upload-artifact@v7
         with:
@@ -217,22 +235,11 @@ jobs:
           if-no-files-found: error
 
   consumer:
-    name: NuGet consumer and sustained RF on ${{ matrix.rid }}
-    needs: [pack, fixture]
+    name: NuGet consumer and ${{ matrix.require_realtime && 'sustained RF' || 'RF compatibility' }} on ${{ matrix.rid }}
+    needs: [platforms, pack, fixture]
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - rid: win-x64
-            runner: windows-latest
-          - rid: win-arm64
-            runner: windows-11-arm
-          - rid: linux-x64
-            runner: ubuntu-22.04
-          - rid: osx-arm64
-            runner: macos-15
-          - rid: osx-x64
-            runner: macos-15-intel
+      matrix: ${{ fromJSON(needs.platforms.outputs.consumers) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -253,6 +260,7 @@ jobs:
         env:
           PREVIEW_VERSION: ${{ needs.pack.outputs.version }}
           REALTIME_RID: ${{ matrix.rid }}
+          REQUIRE_REALTIME: ${{ matrix.require_realtime }}
         run: |
           $hostDir = Join-Path $env:RUNNER_TEMP 'consumer'
           Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
@@ -267,7 +275,9 @@ jobs:
           dotnet publish -c Release --no-restore -o published "-p:RuntimeIdentifier=$rid" -p:SelfContained=false "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $app = if ($IsWindows) { './published/RealtimePackageSmoke.exe' } else { './published/RealtimePackageSmoke' }
-          & $app $rid $fixture $report
+          $arguments = @($rid, $fixture, $report)
+          if (-not [bool]::Parse($env:REQUIRE_REALTIME)) { $arguments += '--cadence-only' }
+          & $app @arguments
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify packaged Realtime traces and manifest validation
         if: matrix.rid == 'win-x64'
@@ -314,7 +324,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: realtime-sustained-${{ matrix.rid }}
+          name: realtime-${{ matrix.require_realtime && 'sustained' || 'compatibility' }}-${{ matrix.rid }}
           path: realtime-pal-report.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@v7

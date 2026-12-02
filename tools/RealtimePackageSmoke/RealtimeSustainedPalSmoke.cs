@@ -12,7 +12,7 @@ internal static class RealtimeSustainedPalSmoke
     private const int FixtureRate = 40_000_000;
     private const int FixtureSampleCount = 4 * FixtureRate / 25;
 
-    internal static void Verify(string fixture, string report)
+    internal static void Verify(string fixture, string report, bool requireRealtime)
     {
         byte[] bytes = File.ReadAllBytes(fixture);
         if (bytes.Length != FixtureSampleCount * sizeof(short))
@@ -25,6 +25,7 @@ internal static class RealtimeSustainedPalSmoke
         var results = new
         {
             Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
+            RequiresRealtime = requireRealtime,
             InputSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
             Rates = new[] { Measure(halfRate, 20_000_000), Measure(fullRate, FixtureRate) }
         };
@@ -37,7 +38,7 @@ internal static class RealtimeSustainedPalSmoke
                 || result.MaximumFieldIntervalMs > 20.5 || result.MinimumFieldIntervalMs < 19.5
                 || !result.Locked)
                 throw new InvalidDataException($"{result.SampleRate} S/s lost PAL field cadence or video lock.");
-            if (result.RealtimeFactor < 1.0 || result.SlowestWindowFactor < 1.0)
+            if (requireRealtime && (result.RealtimeFactor < 1.0 || result.SlowestWindowFactor < 1.0))
                 throw new InvalidDataException($"{result.SampleRate} S/s could not sustain realtime preview.");
         }
     }
