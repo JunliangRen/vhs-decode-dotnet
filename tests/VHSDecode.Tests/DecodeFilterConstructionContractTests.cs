@@ -282,7 +282,27 @@ public sealed class DecodeFilterConstructionContractTests
         Assert.Equal(1024, channel.Stage1Filter.Length);
         Assert.Equal(DiscLength, channel.Stage2Filter.Length);
         AssertComplex(stage1, channel.Stage1Filter[160]);
-        AssertComplex(new(-0.2696286774340968, 0.06089607296611418), channel.Stage2Filter[200]);
+        AssertAnalogStage2Response(channel.Stage2Filter);
+    }
+
+    private static void AssertAnalogStage2Response(ReadOnlySpan<Complex> response)
+    {
+        // The narrow direct-form low-pass amplifies platform differences in
+        // coefficient rounding. Rebuild the fixed audio response on this runtime.
+        const double sliceSampleRateHz = 1_250_000.0;
+        const double nyquistHz = sliceSampleRateHz / 2.0;
+        (int order, double cutoff) = IirFilterDesign.ButterworthLowPassOrder(
+            20_000.0 / nyquistHz, 24_000.0 / nyquistHz, passRippleDb: 1.0, stopAttenuationDb: 9.0);
+        Complex[] lowPass = IirFilterDesign.FrequencyResponse(
+            IirFilterDesign.ButterworthLowPassTransferFunction(order, cutoff), DiscLength);
+        Complex[] deemphasis = IirFilterDesign.FrequencyResponse(
+            IirFilterDesign.EmphasisIir(5.3e-6, 75e-6, sliceSampleRateHz), DiscLength);
+
+        ReadOnlySpan<int> referenceBins = [200, 524, 629, 1500];
+        foreach (int bin in referenceBins)
+        {
+            AssertComplex(lowPass[bin] * deemphasis[bin], response[bin]);
+        }
     }
 
     private static void AssertResponse(
