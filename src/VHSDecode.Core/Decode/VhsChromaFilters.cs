@@ -33,7 +33,7 @@ internal static class VhsChromaFilters
             && options.ChromaAfcDecodeSampleRateHz > 0.0)
         {
             double carrierHz = previousChromaAfcCarrierHz ?? options.ColorUnderCarrierHz;
-            preSosFilter = DecodeFilterSetBuilder.BuildChromaAfcBandPassSosFilter(
+            preSosFilter = VhsChromaFilterBuilder.BuildChromaAfcBandPassSosFilter(
                 options.ChromaAfcPreFilterLowHz,
                 carrierHz * options.ChromaAfcPreFilterUpperRatio,
                 options.ChromaAfcPreFilterOrder,

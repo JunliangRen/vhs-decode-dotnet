@@ -196,7 +196,7 @@ internal static class DecodeSessionComposer
                 tbc.SyncDetection,
                 specName == "ld",
                 specName == "ld" && executionOptions.VerboseVits,
-                TbcFieldDecodePipeline.BuildChromaFieldOptions(
+                VhsChromaFieldOptionsBuilder.Build(
                     system,
                     parameters,
                     tbcFrameSpec,
