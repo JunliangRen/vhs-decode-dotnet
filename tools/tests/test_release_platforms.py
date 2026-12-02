@@ -33,6 +33,22 @@ class ReleasePlatformContractTests(unittest.TestCase):
             arm,
         )
 
+    def test_every_realtime_consumer_has_a_strict_gate_and_intel_mac_keeps_compatibility(self):
+        platforms = release.load_platforms()
+        build = {row["rid"]: row for row in release.realtime_matrix(platforms)["include"]}
+        rows = release.realtime_consumer_matrix(platforms)["include"]
+        strict = {row["rid"]: row for row in rows if row["require_realtime"]}
+        self.assertEqual(set(build), set(strict))
+        self.assertEqual(7, len(rows))
+        for rid, entry in build.items():
+            runner = "macos-26-intel" if rid == "osx-x64" else entry["runner"]
+            self.assertEqual(dict(entry, runner=runner, require_realtime=True), strict[rid])
+        self.assertEqual("macos-15-intel", build["osx-x64"]["runner"])
+        self.assertEqual(
+            [dict(build["osx-x64"], require_realtime=False)],
+            [row for row in rows if not row["require_realtime"]],
+        )
+
     def test_cli_release_gate_rejects_realtime_only_and_unsupported_targets(self):
         platforms = release.load_platforms()
         for rid in ("win-x64", "linux-x64", "linux-arm64", "osx-x64"):
@@ -50,6 +66,10 @@ class ReleasePlatformContractTests(unittest.TestCase):
             (document.replace("linux-arm64", "linux-musl-arm64"), "Invalid or duplicate"),
             (document.replace('LinuxGlibc="2.35"', ""), "requires a glibc baseline"),
             (document.replace('RealtimeRunner="ubuntu-22.04-arm"', ""), "invalid Realtime"),
+            (document.replace('RealtimePerformanceRunner="macos-26-intel"',
+                              'RealtimePerformanceRunner="macos-15-intel"'), "distinct Realtime"),
+            (document.replace('RealtimePerformanceRunner="macos-26-intel"',
+                              'RealtimePerformanceRunner="macos 26 intel"'), "distinct Realtime"),
             (document.replace("libvhsdecode_realtime_preview.so", "foreign.so"), "invalid Realtime"),
             (document.replace('CliPackage="true"', 'CliPackage="false"'), "supported release product"),
         ]

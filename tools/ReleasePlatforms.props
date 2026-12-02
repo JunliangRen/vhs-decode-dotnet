@@ -11,7 +11,8 @@
     <ReleasePlatform Include="linux-arm64" CliPackage="true" LinuxGlibc="2.35"
                      RealtimeLibrary="libvhsdecode_realtime_preview.so" RealtimeRunner="ubuntu-22.04-arm" />
     <ReleasePlatform Include="osx-x64" CliPackage="true"
-                     RealtimeLibrary="libvhsdecode_realtime_preview.dylib" RealtimeRunner="macos-15-intel" />
+                     RealtimeLibrary="libvhsdecode_realtime_preview.dylib" RealtimeRunner="macos-15-intel"
+                     RealtimePerformanceRunner="macos-26-intel" />
     <ReleasePlatform Include="osx-arm64"
                      RealtimeLibrary="libvhsdecode_realtime_preview.dylib" RealtimeRunner="macos-15" />
   </ItemGroup>

@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       realtime: ${{ steps.matrix.outputs.realtime }}
+      consumers: ${{ steps.matrix.outputs.consumers }}
     steps:
       - uses: actions/checkout@v6
       - name: Test manifest and package validation
@@ -57,6 +58,8 @@ jobs:
         run: |
           matrix=$(python3 -B tools/release_platforms.py matrix)
           echo "realtime=$matrix" >> "$GITHUB_OUTPUT"
+          consumers=$(python3 -B tools/release_platforms.py consumer-matrix)
+          echo "consumers=$consumers" >> "$GITHUB_OUTPUT"
 
   fixture:
     name: Generate shared PAL VHS RF
@@ -232,11 +235,11 @@ jobs:
           if-no-files-found: error
 
   consumer:
-    name: NuGet consumer and sustained RF on ${{ matrix.rid }}
+    name: NuGet consumer and ${{ matrix.require_realtime && 'sustained RF' || 'RF compatibility' }} on ${{ matrix.rid }}
     needs: [platforms, pack, fixture]
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.platforms.outputs.realtime) }}
+      matrix: ${{ fromJSON(needs.platforms.outputs.consumers) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -257,6 +260,7 @@ jobs:
         env:
           PREVIEW_VERSION: ${{ needs.pack.outputs.version }}
           REALTIME_RID: ${{ matrix.rid }}
+          REQUIRE_REALTIME: ${{ matrix.require_realtime }}
         run: |
           $hostDir = Join-Path $env:RUNNER_TEMP 'consumer'
           Copy-Item tools/RealtimePackageSmoke $hostDir -Recurse
@@ -271,7 +275,9 @@ jobs:
           dotnet publish -c Release --no-restore -o published "-p:RuntimeIdentifier=$rid" -p:SelfContained=false "-p:PreviewPackageVersion=$env:PREVIEW_VERSION"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $app = if ($IsWindows) { './published/RealtimePackageSmoke.exe' } else { './published/RealtimePackageSmoke' }
-          & $app $rid $fixture $report
+          $arguments = @($rid, $fixture, $report)
+          if (-not [bool]::Parse($env:REQUIRE_REALTIME)) { $arguments += '--cadence-only' }
+          & $app @arguments
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify packaged Realtime traces and manifest validation
         if: matrix.rid == 'win-x64'
@@ -318,7 +324,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: realtime-sustained-${{ matrix.rid }}
+          name: realtime-${{ matrix.require_realtime && 'sustained' || 'compatibility' }}-${{ matrix.rid }}
           path: realtime-pal-report.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@v7
