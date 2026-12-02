@@ -6,7 +6,9 @@ namespace VHSDecode.Core.Dsp;
 internal sealed class VhsInverseCompanionScheduler : IDisposable
 {
     private readonly BlockingCollection<VhsInverseCompanionWorkItem> _queue;
-    private readonly Thread[] _workers;
+    private readonly TaskCompletionSource _workersFinished = new(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _remainingWorkers;
     private int _disposed;
 
     internal VhsInverseCompanionScheduler(int workerCount)
@@ -15,27 +17,29 @@ internal sealed class VhsInverseCompanionScheduler : IDisposable
         WorkerCount = workerCount;
         _queue = new BlockingCollection<VhsInverseCompanionWorkItem>(
             boundedCapacity: checked(workerCount * 2));
-        _workers = new Thread[workerCount];
+        _remainingWorkers = workerCount;
         int startedWorkers = 0;
         try
         {
-            for (int i = 0; i < _workers.Length; i++)
+            for (int i = 0; i < workerCount; i++)
             {
                 var worker = new Thread(ProcessQueue)
                 {
                     IsBackground = true,
                     Name = $"VHS inverse companion {i + 1}"
                 };
-                _workers[i] = worker;
                 worker.Start();
                 startedWorkers++;
             }
         }
         catch
         {
+            // Reserve one completion per worker before startup. Only workers
+            // that successfully started can signal from their queue loop.
+            SignalWorkersFinished(workerCount - startedWorkers);
             ExceptionDispatchInfo? ignoredInterruption = null;
             CloseQueue(ref ignoredInterruption);
-            JoinWorkers(startedWorkers, ref ignoredInterruption);
+            WaitForCompletion(_workersFinished.Task, ref ignoredInterruption);
             _queue.Dispose();
             throw;
         }
@@ -93,7 +97,7 @@ internal sealed class VhsInverseCompanionScheduler : IDisposable
 
         ExceptionDispatchInfo? interruption = null;
         CloseQueue(ref interruption);
-        JoinWorkers(_workers.Length, ref interruption);
+        WaitForCompletion(_workersFinished.Task, ref interruption);
         _queue.Dispose();
         interruption?.Throw();
     }
@@ -124,49 +128,48 @@ internal sealed class VhsInverseCompanionScheduler : IDisposable
             new Thread(CompleteAdding) { IsBackground = true }.Start();
         }
 
-        ExceptionDispatchInfo? closeFailure;
+        WaitForCompletion(closed.Task, ref interruption);
+        closed.Task.GetAwaiter().GetResult()?.Throw();
+    }
+
+    private static void WaitForCompletion(Task completion, ref ExceptionDispatchInfo? interruption)
+    {
         while (true)
         {
             try
             {
-                closeFailure = closed.Task.GetAwaiter().GetResult();
-                break;
+                completion.GetAwaiter().GetResult();
+                return;
             }
             catch (ThreadInterruptedException exception)
             {
                 interruption ??= ExceptionDispatchInfo.Capture(exception);
             }
         }
-
-        closeFailure?.Throw();
-    }
-
-    private void JoinWorkers(int workerCount, ref ExceptionDispatchInfo? interruption)
-    {
-        for (int i = 0; i < workerCount; i++)
-        {
-            while (true)
-            {
-                try
-                {
-                    _workers[i].Join();
-                    break;
-                }
-                catch (ThreadInterruptedException exception)
-                {
-                    // Accepted work still owns the transform plans until every worker exits.
-                    interruption ??= ExceptionDispatchInfo.Capture(exception);
-                }
-            }
-        }
     }
 
     private void ProcessQueue()
     {
-        foreach (VhsInverseCompanionWorkItem workItem in
-                 _queue.GetConsumingEnumerable())
+        try
         {
-            workItem.Execute();
+            foreach (VhsInverseCompanionWorkItem workItem in _queue.GetConsumingEnumerable())
+            {
+                workItem.Execute();
+            }
+        }
+        finally
+        {
+            // Queue iteration and every accepted transform have ended. No
+            // worker may touch the queue or FFT plans after this signal.
+            SignalWorkersFinished(1);
+        }
+    }
+
+    private void SignalWorkersFinished(int count)
+    {
+        if (Interlocked.Add(ref _remainingWorkers, -count) == 0)
+        {
+            _workersFinished.SetResult();
         }
     }
 }
