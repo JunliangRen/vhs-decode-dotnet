@@ -1,5 +1,4 @@
 using System.Runtime.ExceptionServices;
-using VHSDecode.Core.Rf;
 
 namespace VHSDecode.Core.Decode;
 
@@ -71,16 +70,13 @@ internal sealed class TbcVhsFieldLookahead : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             DecodeReadWindow window = DecodeReadWindowPlanner.Resolve(session, begin, readLength);
-            lease = session.StreamDecoder.ReadVhsStagedLeased(
-                input,
-                window.StartSample,
-                window.SampleCount);
+            lease = TbcManagedFieldReader.AcquireStagedVhs(session, input, window);
             if (lease is null)
             {
                 return ReadSlot.Eof(begin, diagnostics);
             }
 
-            ConfigureInitialPayload(session, lease.Span, begin);
+            TbcManagedFieldReader.ConfigureInitialVhsPayload(session, lease, begin);
             pending =
                 session.TbcFieldDecoder.BeginDecodeVhsForSequence(
                     lease.Span,
@@ -121,30 +117,6 @@ internal sealed class TbcVhsFieldLookahead : IDisposable
                 session.TbcRenderer.DiagnosticLogger = renderDiagnosticSink;
             }
         }
-    }
-
-    internal static void ConfigureInitialPayload(
-        DecodeSession session,
-        RfDecodedSpan span,
-        long intendedStartSample)
-    {
-        RfBlockStreamDecoder.VhsPayloadMaterializer? materializer = span.DeferredVhsPayload;
-        if (materializer is null)
-        {
-            return;
-        }
-
-        long intendedOffset = intendedStartSample - span.StartSample;
-        if (intendedOffset < 0 || intendedOffset > int.MaxValue)
-        {
-            return;
-        }
-
-        long estimatedEnd = intendedOffset + session.TbcFieldDecoder.EstimateVhsPayloadSampleCount();
-        materializer.ConfigureInitialPayloadSampleCount(
-            estimatedEnd >= span.SampleCount
-                ? span.SampleCount
-                : checked((int)estimatedEnd));
     }
 
     internal sealed class ReadSlot : IDisposable

@@ -29,6 +29,7 @@ internal sealed class TbcFieldPayloadRenderer(
 {
     private readonly ExactLengthDoubleWorkspaceCache _videoWorkspace = new(1);
 
+    // The caller keeps the plan alive until this synchronous render returns.
     internal TbcFieldPayloadResult Render(
         RfDecodedSpan span,
         TbcFieldRenderGeometry geometry,
@@ -62,10 +63,6 @@ internal sealed class TbcFieldPayloadRenderer(
             TbcFieldWorkerCompletion.Drain(chromaTask);
             TbcFieldWorkerCompletion.Drain(dropoutTask);
             throw;
-        }
-        finally
-        {
-            plan?.Dispose();
         }
     }
 

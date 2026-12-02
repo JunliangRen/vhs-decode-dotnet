@@ -1,5 +1,3 @@
-using System.Reflection;
-using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using VHSDecode.Core.CommandLine;
@@ -253,20 +251,9 @@ public sealed class LaserDiscSessionReaderSpanLeaseTests
     }
 
     private static TbcDecodedField? ReadSessionField(DecodeSession session, Stream input, int readLength)
-    {
-        MethodInfo reader = typeof(TbcFieldSequenceDecodeEngine).GetMethod(
-            "ReadFieldFromSession",
-            BindingFlags.NonPublic | BindingFlags.Static)!;
-        try
-        {
-            return (TbcDecodedField?)reader.Invoke(null, [session, input, 0L, readLength, 0, true, false]);
-        }
-        catch (TargetInvocationException exception) when (exception.InnerException is not null)
-        {
-            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
-            throw;
-        }
-    }
+        => TbcManagedFieldReader.ReadForSequence(
+            session, input, 0, readLength, 0,
+            retainVhsChromaBurstSamples: true, overlapLaserDiscRenderDropout: false);
 
     private static string DescribeField(TbcDecodedField field)
         => JsonSerializer.Serialize(field with

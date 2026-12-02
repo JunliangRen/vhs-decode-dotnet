@@ -24,8 +24,11 @@ public sealed class OwnedLaserDiscDefaultRunnerTests
         FieldInfo field = typeof(DecodeRunner).GetField("_engineFactory", BindingFlags.NonPublic | BindingFlags.Instance)!;
         Assert.Same(expected, field.GetValue(new DecodeRunner()));
         Assert.NotSame(expected, field.GetValue(new DecodeRunner(ct => new TbcFieldSequenceDecodeEngine(cancellationToken: ct))));
-        MethodInfo ordinary = typeof(TbcFieldSequenceDecodeEngine).GetMethod("ReadFieldFromSession", BindingFlags.NonPublic | BindingFlags.Static)!;
-        Assert.Equal(7, ordinary.GetParameters().Length);
+        FieldInfo readField = typeof(TbcFieldSequenceDecodeEngine)
+            .GetField("_readField", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Delegate ordinary = Assert.IsAssignableFrom<Delegate>(readField.GetValue(new TbcFieldSequenceDecodeEngine()));
+        Assert.Equal(typeof(TbcManagedFieldReader), ordinary.Method.DeclaringType);
+        Assert.Equal(nameof(TbcManagedFieldReader.ReadForSequence), ordinary.Method.Name);
     }
 
     [Theory(DisplayName = "Private default factory uses constructed preview and actual field capability")]
