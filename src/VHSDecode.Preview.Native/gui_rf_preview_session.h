@@ -13,9 +13,8 @@ typedef struct {
     void *context;
 } gui_rf_field_sink_t;
 
-/* Field delivery runs on the Process caller. Restore the previous binding
- * after each call, including when a callback processes another session. */
-gui_rf_field_sink_t gui_rf_decoder_swap_field_sink(gui_rf_field_sink_t sink);
+/* The binding belongs to this decoder; Process restores it on return. */
+gui_rf_field_sink_t gui_rf_decoder_swap_field_sink(gui_rf_decoder_t *decoder, gui_rf_field_sink_t sink);
 
 gui_rf_decoder_t *gui_rf_decoder_create_with_cvbs_mode(gui_rf_profile_t profile, int cvbs_mode);
 gui_rf_profile_t gui_rf_decoder_get_profile(const gui_rf_decoder_t *decoder);

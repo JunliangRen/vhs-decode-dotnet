@@ -418,18 +418,18 @@ PREVIEW_EXPORT int realtime_process(preview_handle *handle, const int16_t *input
         preview_start_lane(&handle->lanes[handle->lane_count-1],preview_decode_audio,&audio);
     } else preview_decode_audio(&audio);
     gui_rf_field_sink_t saved_sink =
-        gui_rf_decoder_swap_field_sink((gui_rf_field_sink_t){sink, context});
+        gui_rf_decoder_swap_field_sink(handle->core, (gui_rf_field_sink_t){sink, context});
     preview_field_output output = { sink, &audio, context, preview_fp_get() };
     bool flush_video = handle->beta_audio || gui_rf_decoder_is_laserdisc(handle->core)
         || gui_rf_decoder_get_profile(handle->core)==GUI_RF_PROFILE_PAL_BETAMAX;
     if (flush_video || parallel_audio) {
         // Silent RF produces subnormal IIR tails in the video front end.
-        gui_rf_decoder_swap_field_sink((gui_rf_field_sink_t){preview_field_in_host_mode, &output});
+        gui_rf_decoder_swap_field_sink(handle->core, (gui_rf_field_sink_t){preview_field_in_host_mode, &output});
         if (flush_video) preview_fp_set(preview_fp_flush_subnormals(output.host_mode));
     }
     gui_rf_decoder_process(handle->core, video, count, first_sample, NULL, NULL);
     if (flush_video) preview_fp_set(output.host_mode);
-    gui_rf_decoder_swap_field_sink(saved_sink);
+    gui_rf_decoder_swap_field_sink(handle->core, saved_sink);
     preview_deliver_audio(&audio);
     return !parallel_audio || !handle->buffered_audio.failed;
 }
