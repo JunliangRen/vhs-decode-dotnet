@@ -4,8 +4,11 @@ inputs:
   architecture:
     description: Native architecture of the runner
     default: x64
+  runtime-identifier:
+    description: Require the compiler target to match this runtime identifier
+    default: ''
   run-tests:
-    description: Run the native floating-point state test
+    description: Run the native floating-point state and RF core tests
     default: 'false'
 runs:
   using: composite
@@ -50,11 +53,15 @@ runs:
       if: runner.os == 'Linux' || runner.os == 'macOS'
       shell: bash
       working-directory: build-deps/ffmpeg
+      env:
+        PREVIEW_ARCHITECTURE: ${{ inputs.architecture }}
       run: |
         set -eu
         if [ "$RUNNER_OS" = macOS ]; then
           export MACOSX_DEPLOYMENT_TARGET=15.0
           set -- --cc=clang
+        elif [ "$PREVIEW_ARCHITECTURE" = arm64 ]; then
+          set -- --arch=aarch64
         else
           set --
         fi
@@ -71,6 +78,7 @@ runs:
         MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
         PREVIEW_ARCHITECTURE: ${{ inputs.architecture }}
         RUN_NATIVE_TESTS: ${{ inputs.run-tests }}
+        EXPECTED_PREVIEW_RID: ${{ inputs.runtime-identifier }}
       run: |
         $compiler = if ($IsLinux) {
           'gcc'
@@ -83,4 +91,5 @@ runs:
             default { throw "Unsupported Realtime architecture $env:PREVIEW_ARCHITECTURE." }
           }
         }
-        ./tools/build-realtime-preview-native.ps1 -Compiler $compiler -FfmpegPrefix build-deps/prefix -RunTests:($env:RUN_NATIVE_TESTS -eq 'true')
+        ./tools/build-realtime-preview-native.ps1 -Compiler $compiler -FfmpegPrefix build-deps/prefix `
+          -RunTests:($env:RUN_NATIVE_TESTS -eq 'true') -ExpectedRuntimeIdentifier $env:EXPECTED_PREVIEW_RID

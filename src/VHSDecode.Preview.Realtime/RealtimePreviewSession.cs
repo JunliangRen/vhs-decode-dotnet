@@ -97,7 +97,7 @@ public sealed class RealtimePreviewSession : IDisposable
         if (options.AudioTrack == PreviewAudioTrack.None && (fieldSink is null || audioSink is not null))
             throw new ArgumentException("Video preview requires only a field sink.");
         if (NativeLibraryFileName is null)
-            throw new PlatformNotSupportedException("Realtime preview requires Windows x64 or ARM64, macOS 15+ x64 or ARM64, or Linux x64 with glibc.");
+            throw new PlatformNotSupportedException("Realtime preview requires Windows x64 or ARM64, macOS 15+ x64 or ARM64, or Linux x64 or ARM64 with glibc.");
 
         _state = new CallbackState(options, fieldSink, audioSink);
         _decoder = Open(options);
@@ -106,7 +106,7 @@ public sealed class RealtimePreviewSession : IDisposable
 
     internal static string? NativeLibraryFileName => RuntimeInformation.ProcessArchitecture switch
     {
-        Architecture.X64 when OperatingSystem.IsLinux()
+        Architecture.X64 or Architecture.Arm64 when OperatingSystem.IsLinux()
             && !RuntimeInformation.RuntimeIdentifier.StartsWith("linux-musl-", StringComparison.Ordinal)
             => "libvhsdecode_realtime_preview.so",
         Architecture.X64 or Architecture.Arm64 when OperatingSystem.IsWindows() => "vhsdecode_realtime_preview.dll",

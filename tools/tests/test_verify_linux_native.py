@@ -12,6 +12,48 @@ spec.loader.exec_module(native)
 
 
 class LinuxNativeAuditTests(unittest.TestCase):
+    def test_realtime_arm64_checks_elf_machine_glibc_and_static_codec_dependencies(self):
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HH", header, 16, 3, 183)
+        limits = dict(native.DEFAULT_LIMITS, GLIBC="2.35")
+        versions = "Version needs section '.gnu.version_r':\n Name: GLIBC_2.35"
+        libc = "(NEEDED) Shared library: [libc.so.6]"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "libvhsdecode_realtime_preview.so"
+            path.write_bytes(header)
+            with patch.object(native, "run_tool", side_effect=[libc, versions, ""]):
+                self.assertEqual(["libc.so.6"], native.audit_realtime_library(path, limits, "linux-arm64")["needed"])
+            with self.assertRaisesRegex(ValueError, "Expected x86-64"):
+                native.audit_realtime_library(path, limits, "linux-x64")
+            with patch.object(native, "run_tool", side_effect=[libc, versions.replace("2.35", "2.36")]):
+                with self.assertRaisesRegex(ValueError, "above GLIBC_2.35"):
+                    native.audit_realtime_library(path, limits, "linux-arm64")
+            for dynamic in (
+                "(NEEDED) Shared library: [libavcodec.so.61]",
+                "(NEEDED) Shared library: [ld-linux-x86-64.so.2]",
+                "(RUNPATH) Library runpath: [$ORIGIN]",
+            ):
+                with self.subTest(dynamic=dynamic), patch.object(native, "run_tool", side_effect=[dynamic, versions, ""]):
+                    with self.assertRaisesRegex(ValueError, "Unexpected Realtime runtime dependencies"):
+                        native.audit_realtime_library(path, limits, "linux-arm64")
+
+    def test_realtime_x64_keeps_glibc_vector_math_and_its_native_loader(self):
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HH", header, 16, 3, 62)
+        libraries = ["ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libmvec.so.1"]
+        dynamic = "\n".join(f"(NEEDED) Shared library: [{library}]" for library in libraries)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "libvhsdecode_realtime_preview.so"
+            path.write_bytes(header)
+            with patch.object(native, "run_tool", side_effect=[dynamic, "", ""]):
+                self.assertEqual(libraries, native.audit_realtime_library(path, native.DEFAULT_LIMITS, "linux-x64")["needed"])
+            wrong_loader = "(NEEDED) Shared library: [ld-linux-aarch64.so.1]"
+            with patch.object(native, "run_tool", side_effect=[wrong_loader, "", ""]):
+                with self.assertRaisesRegex(ValueError, "Unexpected Realtime runtime dependencies.*ld-linux-aarch64"):
+                    native.audit_realtime_library(path, native.DEFAULT_LIMITS, "linux-x64")
+
     def test_optional_lttng_is_scoped_to_coreclr_provider_only(self):
         header = bytearray(64)
         header[:7] = b"\x7fELF\x02\x01\x01"

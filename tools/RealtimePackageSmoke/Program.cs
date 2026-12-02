@@ -7,7 +7,8 @@ if (args is [string rid, _, _])
     {
         "win-x64" => OperatingSystem.IsWindows() && IsNative(Architecture.X64),
         "win-arm64" => OperatingSystem.IsWindows() && IsNative(Architecture.Arm64),
-        "linux-x64" => OperatingSystem.IsLinux() && IsNative(Architecture.X64),
+        "linux-x64" => IsGlibcLinux() && IsNative(Architecture.X64),
+        "linux-arm64" => IsGlibcLinux() && IsNative(Architecture.Arm64),
         "osx-x64" => OperatingSystem.IsMacOSVersionAtLeast(15) && IsNative(Architecture.X64),
         "osx-arm64" => OperatingSystem.IsMacOSVersionAtLeast(15) && IsNative(Architecture.Arm64),
         _ => false
@@ -17,6 +18,10 @@ if (args is [string rid, _, _])
 }
 else if (args.Length != 0)
     throw new ArgumentException("Expected runtime identifier, PAL VHS RF path and report path.");
+
+static bool IsGlibcLinux()
+    => OperatingSystem.IsLinux()
+       && !RuntimeInformation.RuntimeIdentifier.StartsWith("linux-musl-", StringComparison.Ordinal);
 
 static bool IsNative(Architecture expected)
     => RuntimeInformation.OSArchitecture == expected && RuntimeInformation.ProcessArchitecture == expected;

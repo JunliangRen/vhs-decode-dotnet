@@ -21,19 +21,31 @@ static inline preview_fp_state preview_fp_flush_subnormals(preview_fp_state stat
     return state | _MM_FLUSH_ZERO_ON | 0x0040u;
 }
 #elif defined(__aarch64__) || defined(_M_ARM64)
+#if !defined(__GNUC__) || defined(__clang__)
 #include <arm_acle.h>
+#endif
 typedef struct {
     uint64_t control;
     uint64_t status;
 } preview_fp_state;
 
 static inline preview_fp_state preview_fp_get(void) {
+#if defined(__GNUC__) && !defined(__clang__)
+    /* GCC 11 provides these built-ins before the generic ACLE register intrinsics. */
+    return (preview_fp_state){ __builtin_aarch64_get_fpcr64(), __builtin_aarch64_get_fpsr64() };
+#else
     return (preview_fp_state){ __arm_rsr64("fpcr"), __arm_rsr64("fpsr") };
+#endif
 }
 
 static inline void preview_fp_set(preview_fp_state state) {
+#if defined(__GNUC__) && !defined(__clang__)
+    __builtin_aarch64_set_fpcr64(state.control);
+    __builtin_aarch64_set_fpsr64(state.status);
+#else
     __arm_wsr64("fpcr", state.control);
     __arm_wsr64("fpsr", state.status);
+#endif
 }
 
 static inline preview_fp_state preview_fp_flush_subnormals(preview_fp_state state) {
