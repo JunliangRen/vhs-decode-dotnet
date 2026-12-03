@@ -1632,15 +1632,11 @@ public sealed partial class ReadmeLocalizationTests
             StringComparison.Ordinal);
         Assert.Contains("./tools/run-verification-suite.ps1 -Suite WindowsIsa", workflow, StringComparison.Ordinal);
         VerifyReleaseSuiteManifest();
-        string linuxBuildScript = File.ReadAllText(Path.Combine(
-            RepositoryRoot(),
-            "tools",
-            "build-linux-release.ps1"));
+        VerifyLinuxReleaseSuite();
         string linuxReadme = File.ReadAllText(Path.Combine(
             RepositoryRoot(),
             "docs",
             "LINUX_X64.md"));
-        Assert.Contains("run-verification-suite.ps1", linuxBuildScript, StringComparison.Ordinal);
         Assert.Contains("at least 2,168 xUnit v3 cases", linuxReadme, StringComparison.Ordinal);
         Assert.DoesNotContain("at least 1,551 xUnit v3 cases", linuxReadme, StringComparison.Ordinal);
         foreach (string filename in DetailedReadmeFiles)
@@ -1649,6 +1645,30 @@ public sealed partial class ReadmeLocalizationTests
                 File.Exists(Path.Combine(RepositoryRoot(), filename)),
                 $"The detailed README is missing: {filename}");
         }
+    }
+
+    private static void VerifyLinuxReleaseSuite()
+    {
+        string tools = Path.Combine(RepositoryRoot(), "tools");
+        string[] entry = File.ReadLines(Path.Combine(tools, "build-linux-release.ps1"))
+            .Select(static line => line.Trim()).ToArray();
+        int nativeStage = Array.IndexOf(entry, ". (Join-Path $scriptDirectory 'linux-release/BuildNative.ps1')");
+        int publishStage = Array.IndexOf(entry, ". (Join-Path $scriptDirectory 'linux-release/PublishCli.ps1')");
+        int distributionStage = Array.IndexOf(entry, ". (Join-Path $scriptDirectory 'linux-release/StageDistribution.ps1')");
+        Assert.True(nativeStage >= 0 && nativeStage < publishStage && publishStage < distributionStage,
+            "The Linux builder must run the publish stage after building native dependencies and before distribution.");
+
+        string[] publish = File.ReadLines(Path.Combine(tools, "linux-release", "PublishCli.ps1"))
+            .Select(static line => line.Trim()).ToArray();
+        int verification = Array.IndexOf(publish,
+            "& (Join-Path $scriptDirectory 'run-verification-suite.ps1') @suiteParameters");
+        int cliPublish = Array.IndexOf(publish, "'publish', $cliProjectPath,");
+        Assert.True(verification >= 0 && verification < cliPublish,
+            "The Linux verification suite must run before publishing the CLI.");
+        Assert.Contains("Suite = 'Linux'", publish);
+        Assert.Contains("ResultsDirectory = Join-Path $artifactsRoot \"test-results\\$RuntimeIdentifier\"", publish);
+        Assert.Contains("ArtifactsPath = $dotnetArtifactsRoot", publish);
+        Assert.Contains("$suiteParameters.RuntimeIdentifier = $RuntimeIdentifier", publish);
     }
 
     private static void VerifyReleaseSuiteManifest()

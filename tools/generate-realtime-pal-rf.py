@@ -2,14 +2,13 @@
 """Generate the shared 40 MSPS PAL VHS signal for the Realtime consumer tests."""
 
 import argparse
-import importlib.util
 from pathlib import Path
 import struct
 
 
-spec = importlib.util.spec_from_file_location("pal_release", Path(__file__).with_name("verify-linux-release.py"))
-pal = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(pal)
+from pal_rf_fixture import CARRIER, sha256
+
+
 
 LINE_SAMPLES = 2560
 INPUT_RATE = 40_000_000
@@ -42,7 +41,7 @@ def generate(path):
                 samples = []
                 for hz in frequencies[offset:offset + LINE_SAMPLES]:
                     phase = (phase + steps[hz]) & 0xFFFFFFFF
-                    samples.append(pal.CARRIER[phase >> 24])
+                    samples.append(CARRIER[phase >> 24])
                 stream.write(struct.pack(f"<{LINE_SAMPLES}h", *samples))
 
 
@@ -52,4 +51,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.fixture.parent.mkdir(parents=True, exist_ok=True)
     generate(args.fixture)
-    print(f"{pal.sha256(args.fixture)}  {args.fixture.name}")
+    print(f"{sha256(args.fixture)}  {args.fixture.name}")

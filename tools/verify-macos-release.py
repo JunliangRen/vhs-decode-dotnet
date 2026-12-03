@@ -3,8 +3,6 @@
 
 import argparse
 from contextlib import closing, contextmanager
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 import json
 from pathlib import Path
 import re
@@ -15,20 +13,14 @@ import subprocess
 import sys
 from time import perf_counter
 
-
-def load_tool(filename):
-    path = Path(__file__).with_name(filename)
-    loader = SourceFileLoader(path.stem, str(path))
-    spec = spec_from_loader(loader.name, loader)
-    module = module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+from pal_rf_capture import compare_tbc, compare_tbc_files, read_result, run, write_text
+from pal_rf_comparison import compare_plane, load_metadata
+from pal_rf_decode import clean_decode_environment, cli_command, vhs_command
+from pal_rf_fixture import TOTAL_LINES, check_fixture, generate_pal_rf, pal_line
+from pal_rf_preview import verify as verify_preview
+import sqlite_compatibility
 
 
-pal = load_tool("verify-pal-rf.py")
-compare = load_tool("compare-pal-rf.py")
-preview = load_tool("verify-preview-pal-rf.py")
-release = pal.release
 IPP_VERSION = json.loads(Path(__file__).with_name("macos-native-packages.json").read_text(encoding="utf-8"))["ippVersion"]
 PLANES = {"luma": "capture.tbc", "chroma": "capture_chroma.tbc"}
 
@@ -40,7 +32,7 @@ def verify_ipp_log(log, version):
 
 
 def verify_database(database, fields):
-    snapshot = release.sqlite_compatibility.snapshot(database)
+    snapshot = sqlite_compatibility.snapshot(database)
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         actual = db.execute(
             "SELECT field_id, is_first_field, file_loc FROM field_record ORDER BY field_id"
@@ -53,16 +45,16 @@ def verify_database(database, fields):
 
 
 def compare_frames(directories, gate_luma=False):
-    metadata = {name: compare.load_metadata(path)[0] for name, path in directories.items()}
+    metadata = {name: load_metadata(path)[0] for name, path in directories.items()}
     first = next(iter(metadata.values()))
     if any(value != first for value in metadata.values()):
         raise ValueError(f"Field order, timing, geometry or calibration differs: {list(directories)}")
-    report = {plane: compare.compare_plane(directories, filename, first["video"])
+    report = {plane: compare_plane(directories, filename, first["video"])
               for plane, filename in PLANES.items()}
     if gate_luma:
         baseline = next(iter(directories.values())) / PLANES["luma"]
         report["luma_gate"] = {
-            name: release.compare_tbc_files(baseline, path / PLANES["luma"], first["video"])
+            name: compare_tbc_files(baseline, path / PLANES["luma"], first["video"])
             for name, path in list(directories.items())[1:]
         }
     return report
@@ -77,17 +69,17 @@ def require_equal_frames(first, second):
 
 def capture_vhs(cli, fixture, output, backend, version=None):
     output.mkdir(parents=True)
-    run_env = pal.clean_decode_environment()
+    run_env = clean_decode_environment()
     start = perf_counter()
-    console = release.run([*pal.vhs_command(cli, fixture, backend), "--write_db", "capture"], output, run_env)
+    console = run([*vhs_command(cli, fixture, backend), "--write_db", "capture"], output, run_env)
     elapsed = perf_counter() - start
-    pal.write_text(output / "console.txt", console)
+    write_text(output / "console.txt", console)
     log = (output / "capture.log").read_text(encoding="utf-8")
     if version:
         verify_ipp_log(log, version)
     elif "Intel IPP DSP backend:" in log:
         raise ValueError("Expected a managed Exact decode, found IPP")
-    contract, _ = compare.load_metadata(output)
+    contract, _ = load_metadata(output)
     database = verify_database(output / "capture.tbc.db", contract["fields"])
     return elapsed, database
 
@@ -106,24 +98,24 @@ def without_bridge(bridge):
 
 def verify_laserdisc(cli, work):
     fixture = work / "pal-ld.s16"
-    release.generate_pal_rf(fixture, "ld")
+    generate_pal_rf(fixture, "ld")
     outputs = {}
     for backend in ("exact", "ipp-fast"):
         prefix = work / f"ld-{backend}"
-        console = release.run([*pal.cli_command(cli), "ld", "--pal", "--length", "1", "--threads", "2",
+        console = run([*cli_command(cli), "ld", "--pal", "--length", "1", "--threads", "2",
                                "--noEFM", "--disable_analog_audio", "--dsp-backend", backend,
-                               fixture, prefix], work, pal.clean_decode_environment())
-        pal.write_text(prefix.with_suffix(".console.txt"), console)
+                               fixture, prefix], work, clean_decode_environment())
+        write_text(prefix.with_suffix(".console.txt"), console)
         if backend == "ipp-fast":
             verify_ipp_log(prefix.with_suffix(".log").read_text(encoding="utf-8"), IPP_VERSION)
-        metadata = release.read_result(prefix, backend, mode="ld")
+        metadata = read_result(prefix, backend, mode="ld")
         outputs[backend] = (prefix, metadata["videoParameters"])
     exact, video = outputs["exact"]
     ipp, ipp_video = outputs["ipp-fast"]
     keys = ("fieldWidth", "fieldHeight", "numberOfSequentialFields", "activeVideoStart", "activeVideoEnd")
     if any(video[key] != ipp_video[key] for key in keys):
         raise ValueError("LaserDisc IPP field geometry differs from Exact")
-    return release.compare_tbc(exact, ipp, video)
+    return compare_tbc(exact, ipp, video)
 
 
 def verify_cvbs(cli, work):
@@ -131,8 +123,8 @@ def verify_cvbs(cli, work):
     # Same pulse and active-picture geometry as the package fixture on Linux.
     burst = (0, 547, 837, 735, 286, -297, -741, -835, -538)
     with fixture.open("wb") as stream:
-        for line in range(release.TOTAL_LINES):
-            samples = release.pal_line(line)
+        for line in range(TOTAL_LINES):
+            samples = pal_line(line)
             if line < 10 or (line - 10) % 313 > 7:
                 samples[224:324] = [10000 + burst[index % len(burst)] for index in range(100)]
             stream.write(struct.pack(f"<{len(samples)}h", *samples))
@@ -140,12 +132,12 @@ def verify_cvbs(cli, work):
     outputs = {}
     for backend in ("exact", "ipp-fast"):
         prefix = work / f"cvbs-{backend}"
-        console = release.run([*pal.cli_command(cli), "cvbs", "--pal", "--length", "1", "--write_db",
-                               "--dsp-backend", backend, fixture, prefix], work, pal.clean_decode_environment())
-        pal.write_text(prefix.with_suffix(".console.txt"), console)
+        console = run([*cli_command(cli), "cvbs", "--pal", "--length", "1", "--write_db",
+                               "--dsp-backend", backend, fixture, prefix], work, clean_decode_environment())
+        write_text(prefix.with_suffix(".console.txt"), console)
         if backend == "ipp-fast":
             verify_ipp_log(prefix.with_suffix(".log").read_text(encoding="utf-8"), IPP_VERSION)
-        metadata = release.read_result(prefix, backend, mode="cvbs")
+        metadata = read_result(prefix, backend, mode="cvbs")
         outputs[backend] = (prefix, metadata)
     exact, exact_metadata = outputs["exact"]
     ipp, ipp_metadata = outputs["ipp-fast"]
@@ -153,14 +145,14 @@ def verify_cvbs(cli, work):
     for key in ("fieldWidth", "fieldHeight", "numberOfSequentialFields", "activeVideoStart", "activeVideoEnd"):
         if video[key] != ipp_metadata["videoParameters"][key]:
             raise ValueError(f"CVBS IPP field geometry differs from Exact at {key}")
-    return release.compare_tbc(exact, ipp, video)
+    return compare_tbc(exact, ipp, video)
 
 
 def verify_flac_vhs(cli, fixture, work, exact):
     # The raw RF loader treats 40 kHz mono FLAC as a packed 40 MSPS sample stream.
     encoded = work / "pal-vhs.flac"
-    release.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", "40000", "-ac", "1",
-                 "-i", fixture, "-c:a", "flac", encoded], work, pal.clean_decode_environment())
+    run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", "40000", "-ac", "1",
+                 "-i", fixture, "-c:a", "flac", encoded], work, clean_decode_environment())
     decoded = work / "flac-exact"
     capture_vhs(cli, encoded, decoded, "exact")
     require_equal_frames(exact, decoded)
@@ -173,7 +165,7 @@ def verify_package(package, fixture, work, linux):
     }
     work.mkdir(parents=True)
     for name in ("decode", "vhs-decode", "ld-decode", "cvbs-decode", "hifi-decode"):
-        release.run([package / name, "--help"], work, pal.clean_decode_environment())
+        run([package / name, "--help"], work, clean_decode_environment())
 
     databases = {}
     for name, backend in (("exact", "exact"), ("ipp", "ipp-fast"),
@@ -189,14 +181,14 @@ def verify_package(package, fixture, work, linux):
         capture_vhs(cli, fixture, paths["fallback"], None)
         require_equal_frames(paths["exact"], paths["fallback"])
         unavailable = subprocess.run(
-            [*pal.vhs_command(cli, fixture, "ipp-fast"), "explicit-missing-ipp"], cwd=work,
-            env=pal.clean_decode_environment(), capture_output=True, text=True, timeout=180)
+            [*vhs_command(cli, fixture, "ipp-fast"), "explicit-missing-ipp"], cwd=work,
+            env=clean_decode_environment(), capture_output=True, text=True, timeout=180)
         diagnostic = unavailable.stdout + unavailable.stderr
-        pal.write_text(work / "explicit-missing-ipp.console.txt", diagnostic)
+        write_text(work / "explicit-missing-ipp.console.txt", diagnostic)
         if unavailable.returncode != 1 or "native library 'vhsdecode_ipp'" not in diagnostic:
             raise ValueError(f"Explicit IPP did not report a missing bridge: {diagnostic}")
-        preview.verify(cli, fixture, work / "preview-exact", "exact", pal.clean_decode_environment())
-    preview.verify(cli, fixture, work / "preview-ipp", "ipp-fast", pal.clean_decode_environment())
+        verify_preview(cli, fixture, work / "preview-exact", "exact", clean_decode_environment())
+    verify_preview(cli, fixture, work / "preview-ipp", "ipp-fast", clean_decode_environment())
     verify_flac_vhs(cli, fixture, work, paths["exact"])
 
     timings = {"exact": [], "ipp-fast": []}
@@ -207,7 +199,7 @@ def verify_package(package, fixture, work, linux):
                                      IPP_VERSION if backend == "ipp-fast" else None)
             timings[backend].append(elapsed)
     return {
-        "input_sha256": pal.check_fixture(fixture),
+        "input_sha256": check_fixture(fixture),
         "ipp_version": IPP_VERSION,
         "vhs": compare_frames({"mac-exact": paths["exact"], "mac-ipp": paths["ipp"],
                                "linux-ipp": linux}, gate_luma=True),
@@ -231,13 +223,15 @@ def main():
         mac.add_argument(name, type=Path)
     args = parser.parse_args()
     fixture = args.fixture.resolve()
-    pal.check_fixture(fixture)
+    check_fixture(fixture)
     if args.command == "linux-reference":
-        capture_vhs(args.cli.resolve(), fixture, args.output.resolve(), "ipp-fast", release.IPP_VERSION)
+        linux_version = json.loads(Path(__file__).with_name("linux-ipp-packages.json").read_text(
+            encoding="utf-8"))["runtimeVersion"]
+        capture_vhs(args.cli.resolve(), fixture, args.output.resolve(), "ipp-fast", linux_version)
     else:
         report = verify_package(args.package.resolve(), fixture, args.work.resolve(), args.linux.resolve())
         output = json.dumps(report, indent=2, allow_nan=False) + "\n"
-        pal.write_text(args.work / "report.json", output)
+        write_text(args.work / "report.json", output)
         print(output, end="")
 
 

@@ -2,16 +2,14 @@
 """Verify the Linux ARM64 package in a clean extraction, with or without ArmPL."""
 
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 import platform
 import subprocess
 import sys
 
-spec = importlib.util.spec_from_file_location("linux_release", Path(__file__).with_name("verify-linux-release.py"))
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
+from pal_rf_capture import clean_environment, compare_tbc_files, read_frame_metadata, run
+from pal_rf_fixture import generate_pal_rf, sha256
 
 
 def verify(package, work, expected_backend):
@@ -19,19 +17,19 @@ def verify(package, work, expected_backend):
         raise ValueError("The release smoke test requires native Linux ARM64")
     work.mkdir(parents=True)
     fixture = work / "pal-vhs.s16"
-    release.generate_pal_rf(fixture, "vhs")
-    environment = release.clean_environment()
+    generate_pal_rf(fixture, "vhs")
+    environment = clean_environment()
     decoded = {}
     for label, flags in (("exact", ["--dsp-backend", "exact"]), ("automatic", [])):
         target = work / label
         target.mkdir()
         prefix = target / "capture"
-        console = release.run(
+        console = run(
             [package / "vhs-decode", "--pal", "--length", "1", "--threads", "2",
              "--compat-version", "v0.4.0", *flags, fixture, prefix],
             target, environment)
         (target / "console.txt").write_text(console, encoding="utf-8", newline="\r\n")
-        data = release.read_frame_metadata(prefix, "vhs")
+        data = read_frame_metadata(prefix, "vhs")
         video = data["videoParameters"]
         fields = [(field["seqNo"], field["isFirstField"], field["fileLoc"]) for field in data["fields"]]
         if fields != [(1, True, 0), (2, False, 768000)] or (
@@ -52,11 +50,11 @@ def verify(package, work, expected_backend):
     metrics = {}
     for filename in ("capture.tbc", "capture_chroma.tbc"):
         exact, automatic = (work / label / filename for label in decoded)
-        metrics[filename] = release.compare_tbc_files(
+        metrics[filename] = compare_tbc_files(
             exact, automatic, decoded["exact"]["video"], backend=expected_backend)
-        if expected_backend == "exact" and release.sha256(exact) != release.sha256(automatic):
+        if expected_backend == "exact" and sha256(exact) != sha256(automatic):
             raise ValueError(f"Automatic Exact differs from explicit Exact in {filename}")
-    report = {"input_sha256": release.sha256(fixture), "runs": decoded, "planes": metrics}
+    report = {"input_sha256": sha256(fixture), "runs": decoded, "planes": metrics}
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\r\n")
 
 

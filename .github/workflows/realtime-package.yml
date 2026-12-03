@@ -18,6 +18,8 @@ on:
       - 'tools/tests/test_verify_linux_native.py'
       - 'tools/verify-linux-native.py'
       - 'tools/generate-realtime-pal-rf.py'
+      - 'tools/pal_rf_fixture.py'
+      - 'tools/tests/test_pal_rf_tools.py'
       - 'tools/verify-linux-release.py'
       - 'tools/linux-ipp-packages.json'
       - 'tools/sqlite_compatibility.py'
