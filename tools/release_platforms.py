@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import sys
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -116,9 +117,74 @@ def sha256(stream):
     return digest.digest()
 
 
+def is_elf_shared_library(stream, header, size):
+    program_offset, = struct.unpack_from("<Q", header, 32)
+    entry_size, count = struct.unpack_from("<HH", header, 54)
+    if entry_size != 56 or count == 0 or not (64 <= program_offset <= size - entry_size * count):
+        return False
+
+    dynamic_table = None
+    for index in range(count):
+        stream.seek(program_offset + index * entry_size)
+        segment = stream.read(entry_size)
+        if len(segment) != entry_size:
+            return False
+        kind, _, offset, _, _, stored_size = struct.unpack_from("<IIQQQQ", segment)
+        if kind == 3:  # PT_INTERP
+            return False
+        if kind == 2:  # PT_DYNAMIC
+            if dynamic_table is not None or stored_size < 16 or stored_size % 16 or offset > size - stored_size:
+                return False
+            dynamic_table = offset, stored_size
+
+    if dynamic_table is None:
+        return False
+
+    offset, stored_size = dynamic_table
+    stream.seek(offset)
+    for _ in range(stored_size // 16):
+        entry = stream.read(16)
+        if len(entry) != 16:
+            return False
+        tag, value = struct.unpack("<QQ", entry)
+        if tag == 0x6FFFFFFB and value & 0x08000000:  # DT_FLAGS_1 and DF_1_PIE
+            return False
+        if tag == 0:  # DT_NULL
+            return True
+    return False
+
+
+def verify_native_image(stream, rid, size):
+    """Check the library kind and machine recorded in a RID-specific native image."""
+    os_name, arch = rid.split("-")
+    header = stream.read(64)
+    valid = False
+    if os_name == "win" and len(header) == 64 and header[:2] == b"MZ":
+        pe, = struct.unpack_from("<I", header, 60)
+        if 64 <= pe <= size - 26:
+            stream.seek(pe)
+            coff = stream.read(26)
+            if len(coff) == 26 and coff[:4] == b"PE\0\0":
+                machine, = struct.unpack_from("<H", coff, 4)
+                optional_size, flags, magic = struct.unpack_from("<HHH", coff, 20)
+                valid = (machine == {"x64": 0x8664, "arm64": 0xAA64}[arch]
+                         and bool(flags & 0x2000) and magic == 0x20B
+                         and 2 <= optional_size <= size - pe - 24)
+    elif os_name == "linux" and len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01":
+        kind, machine = struct.unpack_from("<HH", header, 16)
+        valid = (kind == 3 and machine == {"x64": 62, "arm64": 183}[arch]
+                 and is_elf_shared_library(stream, header, size))
+    elif os_name == "osx" and len(header) >= 32:
+        magic, machine, _, kind = struct.unpack_from("<IIII", header)
+        valid = (magic == 0xFEEDFACF and kind == 6
+                 and machine == {"x64": 0x01000007, "arm64": 0x0100000C}[arch])
+    if not valid:
+        raise ValueError(f"{rid}: packaged native asset is not a matching 64-bit dynamic library")
+
+
 def verify_package(platforms, path, native_root):
     expected = {
-        f"runtimes/{rid}/native/{item['library']}": native_root / rid / item["library"]
+        f"runtimes/{rid}/native/{item['library']}": (rid, native_root / rid / item["library"])
         for rid, item in platforms.items() if item["library"]
     }
     with ZipFile(path) as package:
@@ -133,12 +199,14 @@ def verify_package(platforms, path, native_root):
             raise ValueError(
                 f"Unexpected runtime assets. Missing: {missing}; unexpected: {unexpected}; duplicates: {duplicates}"
             )
-        for name, source in expected.items():
+        for name, (rid, source) in expected.items():
             try:
                 with source.open("rb") as staged, package.open(name) as packed:
-                    if (package.getinfo(name).file_size == 0
-                            or sha256(staged) != sha256(packed)):
+                    size = package.getinfo(name).file_size
+                    if size == 0 or sha256(staged) != sha256(packed):
                         raise ValueError(f"Packaged native asset differs from the staged artifact: {name}")
+                    packed.seek(0)
+                    verify_native_image(packed, rid, size)
             except FileNotFoundError as error:
                 raise ValueError(f"Missing staged native artifact: {source}") from error
 

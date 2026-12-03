@@ -21,7 +21,11 @@ foreach(path ${ipp_header_dir}/ippcore.h ${ipp_header_dir}/ipps.h ${ipp_header_d
 endforeach()
 
 find_package(Threads REQUIRED)
-add_library(vhsdecode_ipp SHARED src/vhsdecode_ipp.cpp)
+add_library(vhsdecode_ipp SHARED
+    src/vhsdecode_ipp_runtime.cpp
+    src/vhsdecode_ipp_transforms.cpp
+    src/vhsdecode_ipp_filters.cpp
+    src/vhsdecode_ipp_vectors.cpp)
 target_compile_features(vhsdecode_ipp PRIVATE cxx_std_20)
 target_compile_definitions(vhsdecode_ipp PRIVATE VHSDECODE_IPP_EXPORTS)
 target_include_directories(vhsdecode_ipp PUBLIC include)
