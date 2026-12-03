@@ -171,6 +171,13 @@ jobs:
         shell: pwsh
         run: ./tools/tests/Test-VerificationSuites.ps1
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Test the same-host RF regression runner
+        run: python -B -m unittest discover -s tools/tests -p test_rf_regression.py -v
+
       - name: Run tests
         shell: pwsh
         run: ./tools/run-verification-suite.ps1 -Suite Windows -ResultsDirectory artifacts/test-results/windows
