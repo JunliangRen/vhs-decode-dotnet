@@ -30,7 +30,7 @@ public sealed class CudaFastBackendTests
         CudaFastRuntimeProvisioner provisioner = CudaFastRuntimeProvisioner.CreateProduction();
         Assert.SkipUnless(
             OperatingSystem.IsWindows()
-                && CudaFastNativeRuntime.BuildCandidatePaths().Any(File.Exists)
+                && CudaFastRuntimeLoader.BuildCandidatePaths().Any(File.Exists)
                 && CudaFastRuntimeProvisioner.BuildCandidatePaths(
                         CudaFastRuntimeProvisioner.CaptureSearchEnvironment(
                             provisioner.CacheLibraryPath))
@@ -396,13 +396,13 @@ public sealed class CudaFastBackendTests
     [Fact(DisplayName = "CUDA full preserves exact fallback while preview keeps fast seeking")]
     public void PreviewInputLoaderUsesFastContainerSeekingOnlyWhenRequested()
     {
-        using var full = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
-            CudaFastDecodeRunner.CreateInputLoaderCore(
+        using var full = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
+            CudaFastRfInput.CreateInputLoaderCore(
                 "capture.ldf",
                 fastContainerSeeking: false,
                 FfmpegPcm16SampleLoader.DefaultRewindSize,
                 disableMappedIndexedFlac: null));
-        using var preview = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
+        using var preview = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
             CudaFastPreviewDecodeSession.CreatePreviewInputLoader("capture.ldf"));
 
         Assert.False(full.FastInputSeek);
@@ -414,7 +414,7 @@ public sealed class CudaFastBackendTests
         Assert.Equal(FfmpegPcm16SampleLoader.DefaultRewindSize, full.RewindSize);
         Assert.Equal(CudaFastPreviewDecodeSession.FastContainerRewindSize, preview.RewindSize);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CudaFastDecodeRunner.CreateInputLoader(
+            CudaFastRfInput.CreateInputLoader(
                 "capture.ldf",
                 fastContainerSeeking: true,
                 fastContainerRewindSize: 0));
@@ -428,8 +428,8 @@ public sealed class CudaFastBackendTests
     public void FullMappedIndexedFlacFallsBackWhenIndexIsUnavailable(
         string? disableMappedIndexedFlac)
     {
-        using var loader = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
-            CudaFastDecodeRunner.CreateInputLoaderCore(
+        using var loader = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
+            CudaFastRfInput.CreateInputLoaderCore(
                 "capture.flac",
                 fastContainerSeeking: false,
                 FfmpegPcm16SampleLoader.DefaultRewindSize,
@@ -443,19 +443,19 @@ public sealed class CudaFastBackendTests
     [Fact(DisplayName = "CUDA full mapped-indexed FLAC routing does not change other inputs or preview")]
     public void FullMappedIndexedFlacRoutingDoesNotChangeOtherInputsOrPreview()
     {
-        using var wave = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
-            CudaFastDecodeRunner.CreateInputLoaderCore(
+        using var wave = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
+            CudaFastRfInput.CreateInputLoaderCore(
                 "capture.wav",
                 fastContainerSeeking: false,
                 FfmpegPcm16SampleLoader.DefaultRewindSize,
                 disableMappedIndexedFlac: null));
-        using var preview = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
-            CudaFastDecodeRunner.CreateInputLoaderCore(
+        using var preview = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
+            CudaFastRfInput.CreateInputLoaderCore(
                 "capture.flac",
                 fastContainerSeeking: true,
                 CudaFastPreviewDecodeSession.FastContainerRewindSize,
                 disableMappedIndexedFlac: "1"));
-        IRfSampleLoader raw = CudaFastDecodeRunner.CreateInputLoaderCore(
+        IRfSampleLoader raw = CudaFastRfInput.CreateInputLoaderCore(
             "capture.s16",
             fastContainerSeeking: false,
             FfmpegPcm16SampleLoader.DefaultRewindSize,
@@ -1125,7 +1125,7 @@ public sealed class CudaFastBackendTests
             var fallbackLoader = new FallbackOnlyInt16Loader(
                 [short.MinValue, -1.0, 0.0, short.MaxValue]);
             var fallbackDestination = new short[4];
-            int fallbackRead = CudaFastDecodeRunner.ReadInt16WithFallback(
+            int fallbackRead = CudaFastRfInput.ReadInt16WithFallback(
                 fallbackLoader,
                 Stream.Null,
                 sample: 0,
@@ -1248,7 +1248,7 @@ public sealed class CudaFastBackendTests
             byte[] input = new byte[source.Length * sizeof(short)];
             Buffer.BlockCopy(source, 0, input, 0, input.Length);
             File.WriteAllBytes(inputPath, input);
-            IRfSampleLoader loader = CudaFastDecodeRunner.CreateInputLoader(inputPath);
+            IRfSampleLoader loader = CudaFastRfInput.CreateInputLoader(inputPath);
             var native = new RecordingPreviewNativeSession();
             var runtimeInfo = new CudaFastRuntimeInfo(
                 CudaFastNativeRuntime.AbiVersion,
@@ -1310,7 +1310,7 @@ public sealed class CudaFastBackendTests
         {
             string inputPath = Path.Combine(directory, "input.s16");
             File.WriteAllBytes(inputPath, new byte[32]);
-            IRfSampleLoader loader = CudaFastDecodeRunner.CreateInputLoader(inputPath);
+            IRfSampleLoader loader = CudaFastRfInput.CreateInputLoader(inputPath);
             var native = new RecordingPreviewNativeSession();
             using var session = new CudaFastPreviewDecodeSession(
                 inputPath,

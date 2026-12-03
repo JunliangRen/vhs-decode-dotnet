@@ -523,7 +523,7 @@ public sealed class RfContainerLoaderIntegrationTests
             }
 
             using IDisposable legacyShortRoute = (IDisposable)
-                CudaFastDecodeRunner.CreateInputLoaderCore(
+                CudaFastRfInput.CreateInputLoaderCore(
                     flacPath,
                     fastContainerSeeking: false,
                     FfmpegPcm16SampleLoader.DefaultRewindSize,
@@ -538,8 +538,8 @@ public sealed class RfContainerLoaderIntegrationTests
                 out RawFlacStreamInfo mappedInfo));
             Assert.True(mappedInfo.SupportsPyAvMappedLibsndfileSeeking);
 
-            using var full = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
-                CudaFastDecodeRunner.CreateInputLoaderCore(
+            using var full = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
+                CudaFastRfInput.CreateInputLoaderCore(
                     mappedFlacPath,
                     fastContainerSeeking: false,
                     FfmpegPcm16SampleLoader.DefaultRewindSize,
@@ -571,8 +571,8 @@ public sealed class RfContainerLoaderIntegrationTests
                 out int logicalTailRead));
             Assert.Equal(0, logicalTailRead);
 
-            using var disabled = Assert.IsType<CudaFastDecodeRunner.FfmpegPcm16InputAdapter>(
-                CudaFastDecodeRunner.CreateInputLoaderCore(
+            using var disabled = Assert.IsType<CudaFastRfInput.Pcm16InputAdapter>(
+                CudaFastRfInput.CreateInputLoaderCore(
                     mappedFlacPath,
                     fastContainerSeeking: false,
                     FfmpegPcm16SampleLoader.DefaultRewindSize,

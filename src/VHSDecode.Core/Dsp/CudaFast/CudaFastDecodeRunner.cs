@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.ExceptionServices;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VHSDecode.Core.CommandLine;
@@ -21,10 +19,6 @@ internal interface ICudaFastDecodeRunner
 
 internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
 {
-    internal const string DisableMappedIndexedFlacEnvironmentVariable =
-        "VHSDECODE_CUDA_FAST_DISABLE_MAPPED_INDEXED_FLAC";
-
-    private const int MaximumManagedReadSamples = 1024 * 1024;
     private const int DeviceId = 0;
 
     private static readonly HashSet<string> SupportedExplicitOptions = new(
@@ -128,8 +122,8 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
                     "CUDA-fast owns GPU scheduling; --threads does not select CUDA kernel concurrency.");
             }
 
-            loader = CreateInputLoader(command.InputFile);
-            if (loader is FfmpegPcm16InputAdapter containerLoader
+            loader = CudaFastRfInput.CreateInputLoader(command.InputFile);
+            if (loader is CudaFastRfInput.Pcm16InputAdapter containerLoader
                 && Path.GetExtension(command.InputFile).ToLowerInvariant()
                     is ".ldf" or ".flac")
             {
@@ -140,7 +134,7 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
                         ? "CUDA-fast RF seek: PyAV-mapped indexed raw FLAC."
                         : "CUDA-fast RF seek: legacy exact container stream.");
             }
-            using var callbackContext = new ManagedReadContext(
+            using var callbackContext = new CudaFastRfReadContext(
                 loader,
                 command.InputFile,
                 sourceStart,
@@ -161,54 +155,43 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
                         ? "CUDA-fast decode rate: GPU anti-aliased 40-to-20 MSPS."
                         : "CUDA-fast decode rate: native 20 MSPS input.");
             }
-            GCHandle contextHandle = GCHandle.Alloc(callbackContext);
-            try
-            {
-                CudaFastReadCallback readCallback = ReadCallback;
-                CudaFastCancelCallback cancelCallback = CancelCallback;
-                CudaFastNativeResult nativeResult = runtime.Run(
-                    new CudaFastNativeRunConfiguration(
-                        profile,
-                        ResolveTapeSpeed(command.Get<string>("tape_speed")),
-                        DeviceId,
-                        decodeSampleRateMhz,
-                        checked((ulong)decodeSampleCount),
-                        requestedFields.HasValue
-                            ? checked((uint)requestedFields.Value)
-                            : 0U,
-                        deviceDecimationFactor,
-                        command.OutputBase,
-                        command.Get<bool>("overwrite"),
-                        callbackContext.InputSampleFormat,
-                        readCallback,
-                        cancelCallback,
-                        GCHandle.ToIntPtr(contextHandle)));
-                callbackContext.ThrowIfFailed();
-                cancellationToken.ThrowIfCancellationRequested();
-
-                CudaFastOutputSummary summary = FinalizeOutputs(
+            var callbacks = new CudaFastRfCallbacks(callbackContext);
+            using var callbackLease = new CudaFastRfCallbackLease(callbacks);
+            CudaFastNativeResult nativeResult = runtime.Run(
+                new CudaFastNativeRunConfiguration(
+                    profile,
+                    ResolveTapeSpeed(command.Get<string>("tape_speed")),
+                    DeviceId,
+                    decodeSampleRateMhz,
+                    checked((ulong)decodeSampleCount),
+                    requestedFields.HasValue
+                        ? checked((uint)requestedFields.Value)
+                        : 0U,
+                    deviceDecimationFactor,
                     command.OutputBase,
-                    sourceStart,
-                    requestedFields,
-                    nativeResult,
-                    checked((int)deviceDecimationFactor));
-                string message = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"CUDA-fast wrote {summary.WrittenFields} TBC fields in {nativeResult.ElapsedSeconds:F3} seconds.");
-                return new TbcFieldSequenceDecodeResult(
-                    Success: true,
-                    Message: message,
-                    Paths: summary.Paths,
-                    Fields: [],
-                    WrittenFieldCount: summary.WrittenFields);
-            }
-            finally
-            {
-                if (contextHandle.IsAllocated)
-                {
-                    contextHandle.Free();
-                }
-            }
+                    command.Get<bool>("overwrite"),
+                    callbackContext.InputSampleFormat,
+                    CudaFastRfCallbacks.Read,
+                    CudaFastRfCallbacks.Cancel,
+                    callbackLease.UserData));
+            callbackContext.ThrowIfFailed();
+            cancellationToken.ThrowIfCancellationRequested();
+
+            CudaFastOutputSummary summary = FinalizeOutputs(
+                command.OutputBase,
+                sourceStart,
+                requestedFields,
+                nativeResult,
+                checked((int)deviceDecimationFactor));
+            string message = string.Create(
+                CultureInfo.InvariantCulture,
+                $"CUDA-fast wrote {summary.WrittenFields} TBC fields in {nativeResult.ElapsedSeconds:F3} seconds.");
+            return new TbcFieldSequenceDecodeResult(
+                Success: true,
+                Message: message,
+                Paths: summary.Paths,
+                Fields: [],
+                WrittenFieldCount: summary.WrittenFields);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -508,93 +491,6 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
             (sourceSampleRateMhz * 1_000_000.0) / (framesPerSecond * 2.0)) + 1);
     }
 
-    internal static IRfSampleLoader CreateInputLoader(
-        string path,
-        bool fastContainerSeeking = false,
-        int fastContainerRewindSize = FfmpegPcm16SampleLoader.DefaultRewindSize)
-        => CreateInputLoaderCore(
-            path,
-            fastContainerSeeking,
-            fastContainerRewindSize,
-            Environment.GetEnvironmentVariable(
-                DisableMappedIndexedFlacEnvironmentVariable));
-
-    internal static IRfSampleLoader CreateInputLoaderCore(
-        string path,
-        bool fastContainerSeeking,
-        int fastContainerRewindSize,
-        string? disableMappedIndexedFlac)
-    {
-        IRfSampleLoader loader = RfLoaderFactory.CreateCudaSource(
-            path,
-            fastContainerSeeking,
-            fastContainerRewindSize,
-            allowMappedIndexedFlac: !string.Equals(disableMappedIndexedFlac, "1", StringComparison.Ordinal));
-
-        return loader is FfmpegPcm16SampleLoader ffmpeg
-            ? new FfmpegPcm16InputAdapter(ffmpeg)
-            : loader;
-    }
-
-    internal static int ReadInt16WithFallback(
-        IRfSampleLoader loader,
-        Stream stream,
-        long sample,
-        Span<short> destination)
-    {
-        ArgumentNullException.ThrowIfNull(loader);
-        ArgumentNullException.ThrowIfNull(stream);
-        ArgumentOutOfRangeException.ThrowIfNegative(sample);
-        if (loader is not IInt16RfSampleLoader int16Loader)
-        {
-            throw new IOException(
-                "The selected CUDA-fast PCM16 input loader does not expose native-width samples.");
-        }
-
-        if (int16Loader.TryReadInt16(
-                stream,
-                sample,
-                destination,
-                out int directRead))
-        {
-            if ((uint)directRead > (uint)destination.Length)
-            {
-                throw new IOException(
-                    $"The PCM16 RF loader returned {directRead} samples for a {destination.Length}-sample request.");
-            }
-
-            return directRead;
-        }
-
-        double[]? fallback = loader.Read(stream, sample, destination.Length);
-        if (fallback is null)
-        {
-            return 0;
-        }
-        if (fallback.Length > destination.Length)
-        {
-            throw new IOException(
-                $"The fallback PCM16 RF loader returned {fallback.Length} samples for a {destination.Length}-sample request.");
-        }
-
-        for (int i = 0; i < fallback.Length; i++)
-        {
-            double value = fallback[i];
-            if (!double.IsFinite(value)
-                || value < short.MinValue
-                || value > short.MaxValue
-                || value != Math.Truncate(value))
-            {
-                throw new IOException(
-                    $"The fallback PCM16 RF loader returned invalid sample {value:R} at index {i}.");
-            }
-
-            destination[i] = (short)value;
-        }
-
-        return fallback.Length;
-    }
-
     private static void WriteDiagnostic(
         TextWriter output,
         string logPath,
@@ -663,240 +559,7 @@ internal sealed class CudaFastDecodeRunner : ICudaFastDecodeRunner
         }
     }
 
-    private static nuint ReadCallback(
-        nint userData,
-        nint destination,
-        ulong sampleOffset,
-        nuint sampleCount)
-    {
-        try
-        {
-            return GetContext(userData).Read(destination, sampleOffset, sampleCount);
-        }
-        catch (Exception ex)
-        {
-            GetContext(userData).CaptureFailure(ex);
-            return 0;
-        }
-    }
-
-    private static int CancelCallback(nint userData)
-        => GetContext(userData).IsCancellationRequested ? 1 : 0;
-
-    private static ManagedReadContext GetContext(nint userData)
-        => (ManagedReadContext)(GCHandle.FromIntPtr(userData).Target
-            ?? throw new InvalidOperationException("CUDA-fast managed reader context was released."));
-
     internal sealed record CudaFastOutputSummary(
         int WrittenFields,
         TbcOutputPaths Paths);
-
-    internal sealed class FfmpegPcm16InputAdapter(
-        FfmpegPcm16SampleLoader loader) : IInt16RfSampleLoader, IDisposable
-    {
-        private readonly FfmpegPcm16SampleLoader _loader = loader;
-
-        public double[]? Read(Stream stream, long sample, int readLength)
-            => _loader.Read(stream, sample, readLength);
-
-        public bool TryReadInt16(
-            Stream stream,
-            long sample,
-            Span<short> destination,
-            out int samplesRead)
-            => _loader.TryReadInt16(stream, sample, destination, out samplesRead);
-
-        internal bool FastInputSeek => _loader.FastInputSeek;
-
-        internal FfmpegPcm16SeekMode SeekMode => _loader.SeekMode;
-
-        internal bool UsesRestartSampleMapping => _loader.UsesRestartSampleMapping;
-
-        internal bool TryResolveInputSample(long logicalSample, out long inputSample)
-            => _loader.TryResolveInputSample(logicalSample, out inputSample);
-
-        internal int RewindSize => _loader.RewindSize;
-
-        public void Dispose() => _loader.Dispose();
-    }
-
-    internal sealed class ManagedReadContext : IDisposable
-    {
-        private readonly IRfSampleLoader _loader;
-        private readonly FileStream _input;
-        private readonly long _sourceStart;
-        private readonly long _sampleCount;
-        private readonly CancellationToken _cancellationToken;
-        private readonly CudaFastInputSampleFormat _inputSampleFormat;
-        private readonly bool _useDirectFloat32Input;
-        private readonly object _gate = new();
-        private float[] _floatSamples = Array.Empty<float>();
-        private ExceptionDispatchInfo? _failure;
-
-        internal ManagedReadContext(
-            IRfSampleLoader loader,
-            string inputPath,
-            long sourceStart,
-            long sampleCount,
-            CancellationToken cancellationToken)
-        {
-            _loader = loader ?? throw new ArgumentNullException(nameof(loader));
-            _sourceStart = sourceStart;
-            _sampleCount = sampleCount;
-            _cancellationToken = cancellationToken;
-            bool forceLegacyInput = string.Equals(
-                Environment.GetEnvironmentVariable(
-                    "VHSDECODE_CUDA_FAST_FORCE_LEGACY_INPUT"),
-                "1",
-                StringComparison.Ordinal);
-            bool forceFloat32Input = string.Equals(
-                Environment.GetEnvironmentVariable(
-                    "VHSDECODE_CUDA_FAST_FORCE_FP32_INPUT"),
-                "1",
-                StringComparison.Ordinal);
-            _inputSampleFormat = !forceLegacyInput
-                && !forceFloat32Input
-                && loader is IInt16RfSampleLoader
-                    ? CudaFastInputSampleFormat.Int16
-                    : CudaFastInputSampleFormat.Float32;
-            _useDirectFloat32Input = !forceLegacyInput;
-            _input = new FileStream(
-                inputPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: 1,
-                FileOptions.SequentialScan);
-        }
-
-        internal bool IsCancellationRequested => _cancellationToken.IsCancellationRequested;
-
-        internal CudaFastInputSampleFormat InputSampleFormat => _inputSampleFormat;
-
-        internal unsafe nuint Read(nint destination, ulong sampleOffset, nuint sampleCount)
-        {
-            _cancellationToken.ThrowIfCancellationRequested();
-            if (sampleOffset >= checked((ulong)_sampleCount) || sampleCount == 0)
-            {
-                return 0;
-            }
-
-            ulong allowed = Math.Min(
-                checked((ulong)sampleCount),
-                checked((ulong)_sampleCount) - sampleOffset);
-            ulong written = 0;
-            lock (_gate)
-            {
-                while (written < allowed)
-                {
-                    _cancellationToken.ThrowIfCancellationRequested();
-                    int count = checked((int)Math.Min(
-                        (ulong)MaximumManagedReadSamples,
-                        allowed - written));
-                    long absoluteSample = checked(
-                        _sourceStart + (long)sampleOffset + (long)written);
-                    if (_inputSampleFormat == CudaFastInputSampleFormat.Int16)
-                    {
-                        var directDestination = new Span<short>(
-                            (void*)(destination + checked((nint)(written * sizeof(short)))),
-                            count);
-                        int directRead = ReadInt16WithFallback(
-                            _loader,
-                            _input,
-                            absoluteSample,
-                            directDestination);
-
-                        written += checked((uint)directRead);
-                        if (directRead < count)
-                        {
-                            break;
-                        }
-
-                        continue;
-                    }
-
-                    if (_useDirectFloat32Input
-                        && _loader is IFloat32RfSampleLoader float32Loader)
-                    {
-                        var directDestination = new Span<float>(
-                            (void*)(destination + checked((nint)(written * sizeof(float)))),
-                            count);
-                        if (float32Loader.TryReadFloat32(
-                                _input,
-                                absoluteSample,
-                                directDestination,
-                                out int directRead))
-                        {
-                            if ((uint)directRead > (uint)count)
-                            {
-                                throw new IOException(
-                                    $"The FP32 RF loader returned {directRead} samples for a {count}-sample request.");
-                            }
-
-                            written += checked((uint)directRead);
-                            if (directRead < count)
-                            {
-                                break;
-                            }
-
-                            continue;
-                        }
-                    }
-
-                    double[]? samples = _loader is IReusableRfSampleLoader reusable
-                        ? reusable.ReadReusable(_input, absoluteSample, count)
-                        : _loader.Read(_input, absoluteSample, count);
-                    if (samples is null || samples.Length < count)
-                    {
-                        if (samples is not null && _loader is IReusableRfSampleLoader partialReusable)
-                        {
-                            partialReusable.ReturnReusable(samples);
-                        }
-
-                        break;
-                    }
-
-                    try
-                    {
-                        if (_floatSamples.Length < count)
-                        {
-                            _floatSamples = GC.AllocateUninitializedArray<float>(count);
-                        }
-                        for (int index = 0; index < count; index++)
-                        {
-                            _floatSamples[index] = checked((float)samples[index]);
-                        }
-                        Marshal.Copy(
-                            _floatSamples,
-                            0,
-                            destination + checked((nint)(written * sizeof(float))),
-                            count);
-                    }
-                    finally
-                    {
-                        if (_loader is IReusableRfSampleLoader reusableOwner)
-                        {
-                            reusableOwner.ReturnReusable(samples);
-                        }
-                    }
-
-                    written += checked((uint)count);
-                }
-            }
-
-            return checked((nuint)written);
-        }
-
-        internal void CaptureFailure(Exception exception)
-        {
-            lock (_gate)
-            {
-                _failure ??= ExceptionDispatchInfo.Capture(exception);
-            }
-        }
-
-        internal void ThrowIfFailed() => _failure?.Throw();
-
-        public void Dispose() => _input.Dispose();
-    }
 }
