@@ -1,14 +1,11 @@
 using System.Runtime.ExceptionServices;
-using System.Text.Json.Nodes;
 using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
 
 internal readonly record struct TbcPreparedFieldOutput(
     TbcDecodedField MetadataField,
-    JsonObject FieldInfo,
-    int FieldCount,
-    VideoOutputConverter? OutputConverter);
+    TbcProjectedField Projection);
 
 internal sealed class TbcFieldFileWriter : IDisposable
 {
@@ -190,7 +187,7 @@ internal sealed class TbcFieldFileWriter : IDisposable
     internal void WriteField(TbcDecodedField field, TbcFieldOrderDecision decision)
     {
         TbcPreparedFieldOutput prepared = PrepareField(field, decision);
-        WritePayload(field, prepared);
+        CommitField(field, prepared);
     }
 
     internal TbcPreparedFieldOutput PrepareField(TbcDecodedField field, TbcFieldOrderDecision decision)
@@ -202,14 +199,12 @@ internal sealed class TbcFieldFileWriter : IDisposable
         }
 
         TbcDecodedField metadataField = _laserDiscOutput.WriteBeforeMetadata(field);
-        JsonObject fieldInfo = _metadata.Add(metadataField, decision, field);
-        return new TbcPreparedFieldOutput(
-            metadataField, fieldInfo, _metadata.FieldCount, _metadata.LastOutputConverter);
+        return new TbcPreparedFieldOutput(metadataField, _metadata.Add(metadataField, decision, field));
     }
 
-    internal void WritePayload(TbcDecodedField field, TbcPreparedFieldOutput prepared)
+    internal void CommitField(TbcDecodedField field, TbcPreparedFieldOutput prepared)
     {
-        _sqlite?.Add(prepared.FieldInfo, prepared.FieldCount, prepared.OutputConverter);
+        _sqlite?.Add(prepared.Projection);
 
         if (_parallelPayloadWrites && _chroma is not null)
         {

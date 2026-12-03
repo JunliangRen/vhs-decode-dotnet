@@ -9,7 +9,7 @@ using Xunit;
 
 namespace VHSDecode.Tests;
 
-public sealed class TbcSqliteLifecycleCompatibilityTests
+public sealed partial class TbcSqliteLifecycleCompatibilityTests
 {
     [Theory(DisplayName = "VHS/CVBS SQLite creation failures precede video creation and field reads like v0.4.0")]
     [InlineData("vhs")]
@@ -393,20 +393,14 @@ public sealed class TbcSqliteLifecycleCompatibilityTests
         {
             string databasePath = Path.Combine(tempDirectory, "capture.tbc.db");
             using DecodeSession session = CreateSession("vhs", Path.Combine(tempDirectory, "capture"));
-            var builder = new TbcMetadataProjection.FieldObjectBuilder(session);
+            var builder = new TbcMetadataProjection.FieldProjector(session);
             using var writer = new TbcSqliteMetadataWriter.SequenceWriter(session, databasePath);
 
-            writer.Add(
-                builder.Add(BuildField(0, true), BuildDecision(1, true)),
-                fieldCount: 1,
-                converter: null);
+            writer.Add(new TbcProjectedField(0, builder.Project(BuildField(0, true), BuildDecision(1, true)), null));
             Assert.Equal(1, QueryLong(databasePath, "SELECT number_of_sequential_fields FROM capture"));
             Assert.Equal(1, QueryLong(databasePath, "SELECT COUNT(*) FROM field_record"));
 
-            writer.Add(
-                builder.Add(BuildField(1, false), BuildDecision(2, false)),
-                fieldCount: 2,
-                converter: null);
+            writer.Add(new TbcProjectedField(1, builder.Project(BuildField(1, false), BuildDecision(2, false)), null));
             Assert.Equal(2, QueryLong(databasePath, "SELECT number_of_sequential_fields FROM capture"));
             Assert.Equal(2, QueryLong(databasePath, "SELECT COUNT(*) FROM field_record"));
 
@@ -483,12 +477,21 @@ public sealed class TbcSqliteLifecycleCompatibilityTests
         {
             string databasePath = Path.Combine(tempDirectory, "capture.tbc.db");
             using DecodeSession session = CreateSession("vhs", Path.Combine(tempDirectory, "capture"));
-            using (var writer = new TbcSqliteMetadataWriter.SequenceWriter(session, databasePath))
+            using (var writer = new TbcSqliteMetadataWriter.SequenceWriter(
+                session, databasePath, configureSchema: connection =>
+                {
+                    using SqliteCommand command = connection.CreateCommand();
+                    command.CommandText = """
+                        CREATE TRIGGER reject_field BEFORE INSERT ON field_record
+                        BEGIN SELECT RAISE(ABORT, 'forced field write failure'); END
+                        """;
+                    command.ExecuteNonQuery();
+                }))
             {
-                Assert.Throws<InvalidOperationException>(() => writer.Add(
-                    new JsonObject(),
-                    fieldCount: 1,
-                    converter: null));
+                var builder = new TbcMetadataProjection.FieldProjector(session);
+                var failure = Assert.Throws<SqliteException>(() =>
+                    writer.Add(new TbcProjectedField(0, builder.Project(BuildField(0, true), BuildDecision(1, true)), null)));
+                Assert.Contains("forced field write failure", failure.Message);
             }
 
             Assert.Equal(1, QueryLong(databasePath, "SELECT COUNT(*) FROM capture"));

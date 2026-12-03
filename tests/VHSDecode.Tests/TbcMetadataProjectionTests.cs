@@ -121,6 +121,81 @@ public sealed class TbcMetadataProjectionTests
         }
     }
 
+    [Theory]
+    [InlineData(null, null, "provider")]
+    [InlineData(ApproxProvider.Managed, null, "resampler")]
+    [InlineData(ApproxProvider.Managed, ApproxResampler.Sinc16, "precision contract")]
+    public void UnresolvedApproximationLeavesExistingMetadataUntouched(
+        ApproxProvider? provider, ApproxResampler? resampler, string missing)
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using DecodeSession exact = CreateSession(directory, laserDisc: false, verbose: false);
+            DecodeSession session = exact with
+            {
+                ExecutionOptions = exact.ExecutionOptions with
+                {
+                    DspBackend = DspBackend.ApproxFast,
+                    ApproxProvider = provider,
+                    ApproxResampler = resampler,
+                    ApproxPrecision = null
+                }
+            };
+            string json = Path.Combine(directory, "existing.tbc.json");
+            string database = Path.Combine(directory, "existing.tbc.db");
+            byte[] previousJson = "{\"fields\":[]}"u8.ToArray();
+            byte[] previousDatabase = [1, 2, 3, 4];
+            File.WriteAllBytes(json, previousJson);
+            File.WriteAllBytes(database, previousDatabase);
+
+            string message = $"The approx-fast backend did not resolve an Approx {missing}.";
+            Assert.Equal(message, Assert.Throws<InvalidOperationException>(
+                () => TbcOutputMetadataWriter.WriteJson(session, [], json)).Message);
+            Assert.Equal(message, Assert.Throws<InvalidOperationException>(
+                () => TbcSqliteMetadataWriter.Write(session, [], database)).Message);
+            Assert.Equal(previousJson, File.ReadAllBytes(json));
+            Assert.Equal(previousDatabase, File.ReadAllBytes(database));
+            Assert.False(File.Exists(json + ".tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void UnsupportedApproximationContractIsRejectedBeforeReplacingDatabase()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using DecodeSession exact = CreateSession(directory, laserDisc: false, verbose: false);
+            DecodeSession session = exact with
+            {
+                ExecutionOptions = exact.ExecutionOptions with
+                {
+                    DspBackend = DspBackend.ApproxFast,
+                    ApproxProvider = ApproxProvider.Managed,
+                    ApproxResampler = ApproxResampler.Sinc16,
+                    ApproxPrecision = ApproxPrecision.Aggressive
+                }
+            };
+            string database = Path.Combine(directory, "existing.tbc.db");
+            byte[] previousDatabase = [1, 2, 3, 4];
+            File.WriteAllBytes(database, previousDatabase);
+
+            var failure = Assert.Throws<NotSupportedException>(
+                () => TbcSqliteMetadataWriter.Write(session, [], database));
+            Assert.Equal("The aggressive Approx precision contract requires the catmull-rom4 resampler.", failure.Message);
+            Assert.Equal(previousDatabase, File.ReadAllBytes(database));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void OutputPathsLogOneWarningPerUnexpectedPhaseDespiteRepeatedIdentity()
     {
@@ -158,6 +233,82 @@ public sealed class TbcMetadataProjectionTests
                 "At field #1, Field phaseID sequence mismatch (1->4) (player may be paused)",
                 warning,
                 StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RepeatedProjectionOwnsMetadataAndSeparatesSourceSequenceFromOutputPosition()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using DecodeSession session = CreateSession(directory, laserDisc: true, verbose: false);
+            var metrics = new Dictionary<string, double> { ["wSNR"] = 11.0 };
+            int[] vbi = [77];
+            TbcDecodedField source = CreateField(55, true) with { VbiData = vbi, VitsMetrics = metrics };
+            var decision = new TbcFieldOrderDecision(3, true, true, false, true, 100, 0);
+            var repeatedSource = source with { StartSample = 255, AudioSampleCount = 17, EfmTValueCount = 9 };
+            TbcProjectedField[] fields = TbcMetadataProjection.ProjectFields(
+                session, [source, repeatedSource], [decision, decision with { IsDuplicateField = true }],
+                [source, source], reportWarning: null);
+            TbcProjectedField first = fields[0];
+            TbcProjectedField repeated = fields[1];
+            vbi[0] = 88;
+            metrics["wSNR"] = 22.0;
+
+            Assert.Equal(0, first.OutputIndex);
+            Assert.Equal(1, repeated.OutputIndex);
+            Assert.Equal(3, first.Metadata.SequenceNumber);
+            Assert.Equal(3, repeated.Metadata.SequenceNumber);
+            Assert.Equal(first.Metadata.FileLocation, repeated.Metadata.FileLocation);
+            Assert.Equal(77, Assert.Single(repeated.Metadata.VbiData!));
+            Assert.Equal(11.0, repeated.Metadata.VitsMetrics!["wSNR"]);
+            Assert.Equal(17, repeated.Metadata.AudioSampleCount);
+            Assert.Equal(9, repeated.Metadata.EfmTValueCount);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BatchVideoJsonAndSqliteReportOnePhaseWarningForOneProjectedField()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string output = Path.Combine(directory, "batch");
+            ParsedCommand command = new CommandLineParser().Parse(CliSpecs.LaserDisc, [
+                "--pal", "--dsp-backend", "exact", "--noEFM", "--disable_analog_audio", "input.s16", output
+            ]);
+            using DecodeSession session = DecodeSessionFactory.Create(command);
+            var first = CreateField(0, true) with
+            {
+                Samples = new ushort[session.TbcFrameSpec.FieldSampleCount],
+                FieldPhaseId = 1,
+            };
+            var second = first with { StartSample = 800_000, DetectedFirstField = false, FieldPhaseId = 4 };
+
+            TbcFieldSequenceDecodeResult result = TbcFieldBatchWriter.Write(
+                session, [first, second], new LaserDiscEfmOutputWriter());
+
+            Assert.True(result.Success);
+            Assert.Equal(2, result.WrittenFieldCount);
+            Assert.Single(File.ReadLines(output + ".log"),
+                line => line.Contains("At field #1, Field phaseID sequence mismatch (1->4)", StringComparison.Ordinal));
+            using JsonDocument json = JsonDocument.Parse(File.ReadAllBytes(output + ".tbc.json"));
+            Assert.Equal(2, json.RootElement.GetProperty("fields").GetArrayLength());
+            using var connection = new SqliteConnection(
+                new SqliteConnectionStringBuilder { DataSource = output + ".tbc.db", Pooling = false }.ToString());
+            connection.Open();
+            using SqliteCommand count = connection.CreateCommand();
+            count.CommandText = "SELECT COUNT(*) FROM field_record";
+            Assert.Equal(2L, count.ExecuteScalar());
         }
         finally
         {

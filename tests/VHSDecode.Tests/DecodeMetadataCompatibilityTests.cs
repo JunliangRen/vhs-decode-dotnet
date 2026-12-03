@@ -61,7 +61,7 @@ public sealed class DecodeMetadataCompatibilityTests
     public void VhsNtscFallbackFieldPhaseUsesDetectedParityLikeV040()
     {
         using DecodeSession session = CreateVhsSession("NTSC", "VHS", "phase");
-        var builder = new TbcMetadataProjection.FieldObjectBuilder(session);
+        var builder = new TbcMetadataProjection.FieldProjector(session);
         TbcFieldOrderDecision correctedDecision = BuildDecision(
             seqNo: 2,
             isFirstField: false,
@@ -69,9 +69,9 @@ public sealed class DecodeMetadataCompatibilityTests
             syncConfidence: 0,
             decodeFaults: 4);
 
-        JsonObject field = builder.Add(BuildField() with { SyncConfidence = 5 }, correctedDecision);
+        TbcFieldMetadata field = builder.Project(BuildField() with { SyncConfidence = 5 }, correctedDecision);
 
-        Assert.Equal(3, field["fieldPhaseID"]?.GetValue<int>());
+        Assert.Equal(3, field.FieldPhaseId);
     }
 
     [Theory(DisplayName = "Progressive field correction forces sync confidence 10 like v0.4.0")]
@@ -80,9 +80,9 @@ public sealed class DecodeMetadataCompatibilityTests
     public void ProgressiveFieldCorrectionForcesSyncConfidenceTenLikeV040(int decodeFaults)
     {
         using DecodeSession session = CreateVhsSession("NTSC", "VHS", "sync-confidence");
-        var builder = new TbcMetadataProjection.FieldObjectBuilder(session);
+        var builder = new TbcMetadataProjection.FieldProjector(session);
 
-        JsonObject corrected = builder.Add(
+        TbcFieldMetadata corrected = builder.Project(
             BuildField() with { SyncConfidence = 5 },
             BuildDecision(
                 seqNo: 2,
@@ -90,7 +90,7 @@ public sealed class DecodeMetadataCompatibilityTests
                 detectedFirstField: true,
                 syncConfidence: 10,
                 decodeFaults: decodeFaults));
-        JsonObject uncorrected = builder.Add(
+        TbcFieldMetadata uncorrected = builder.Project(
             BuildField() with { SyncConfidence = 5 },
             BuildDecision(
                 seqNo: 3,
@@ -99,8 +99,8 @@ public sealed class DecodeMetadataCompatibilityTests
                 syncConfidence: 100,
                 decodeFaults: 0));
 
-        Assert.Equal(10, corrected["syncConf"]?.GetValue<int>());
-        Assert.Equal(5, uncorrected["syncConf"]?.GetValue<int>());
+        Assert.Equal(10, corrected.SyncConfidence);
+        Assert.Equal(5, uncorrected.SyncConfidence);
     }
 
     private static DecodeSession CreateVhsSession(string system, string tapeFormat, string outputBase)

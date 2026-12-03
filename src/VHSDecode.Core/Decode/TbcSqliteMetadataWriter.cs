@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using VHSDecode.Core.Tbc;
 
@@ -146,6 +145,7 @@ public static class TbcSqliteMetadataWriter
         private readonly SqliteConnection _connection;
         private SqliteTransaction? _transaction;
         private long? _captureId;
+        private VideoOutputConverter? _lastOutputConverter;
         private int _fieldIndex;
         private bool _completed;
         private bool _disposed;
@@ -153,7 +153,8 @@ public static class TbcSqliteMetadataWriter
         public SequenceWriter(
             DecodeSession session,
             string dbPath,
-            Action<string>? normalizeSqliteHeader = null)
+            Action<string>? normalizeSqliteHeader = null,
+            Action<SqliteConnection>? configureSchema = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
             _session = session;
@@ -187,6 +188,7 @@ public static class TbcSqliteMetadataWriter
                     Execute(_connection, transaction: null, NormalizeSchemaSql(statement));
                 }
 
+                configureSchema?.Invoke(_connection);
                 _transaction = _connection.BeginTransaction();
             }
             catch
@@ -197,38 +199,28 @@ public static class TbcSqliteMetadataWriter
             }
         }
 
-        public void Add(
-            JsonObject fieldInfo,
-            int fieldCount,
-            VideoOutputConverter? converter)
+        internal void Add(TbcProjectedField field)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (fieldCount != _fieldIndex + 1)
+            if (field.OutputIndex != _fieldIndex)
             {
                 throw new InvalidOperationException(
-                    $"SQLite metadata field count {fieldCount} did not follow committed field count {_fieldIndex}.");
+                    $"SQLite metadata output position {field.OutputIndex} did not follow committed field count {_fieldIndex}.");
             }
 
-            JsonObject header = TbcMetadataProjection.BuildHeader(
-                _session,
-                fieldCount,
-                converter ?? _session.VideoOutput);
+            _lastOutputConverter = field.OutputConverter ?? _lastOutputConverter;
+            TbcCaptureMetadata header = TbcMetadataProjection.ProjectHeader(
+                _session, _fieldIndex + 1, _lastOutputConverter);
             if (!_captureId.HasValue)
             {
                 _captureId = InsertCapture(_connection, Transaction, header);
-                InsertPcmAudioParameters(_connection, Transaction, header, _captureId.Value);
+                InsertPcmAudioParameters(_connection, Transaction, header.PcmAudio, _captureId.Value);
                 CommitAndBeginTransaction();
             }
 
-            InsertField(
-                _connection,
-                Transaction,
-                _session,
-                fieldInfo,
-                _captureId.Value,
-                _fieldIndex);
+            InsertField(_connection, Transaction, _session, field, _captureId.Value);
             UpdateCapture(_connection, Transaction, header, _captureId.Value);
-            UpdatePcmAudioParameters(_connection, Transaction, header, _captureId.Value);
+            UpdatePcmAudioParameters(_connection, Transaction, header.PcmAudio, _captureId.Value);
             CommitAndBeginTransaction();
             _fieldIndex++;
         }
@@ -331,28 +323,23 @@ public static class TbcSqliteMetadataWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
 
-        JsonObject metadata = TbcMetadataProjection.BuildDocument(
-            session,
-            fields,
-            fieldOrder,
-            fieldIdentities,
+        _ = TbcMetadataProjection.ProjectHeader(
+            session, fields.Count, fields.LastOrDefault(field => field.OutputConverter is not null)?.OutputConverter);
+        TbcProjectedField[] projected = TbcMetadataProjection.ProjectFields(
+            session, fields, fieldOrder, fieldIdentities,
             message => DecodeSessionLogWriter.Append(session, "WARNING", message));
-        JsonArray metadataFields = RequiredArray(metadata, "fields");
-        using var writer = new SequenceWriter(session, dbPath);
-        VideoOutputConverter? converter = null;
-        for (int i = 0; i < metadataFields.Count; i++)
-        {
-            JsonObject field = metadataFields[i]?.AsObject()
-                ?? throw new InvalidOperationException("Field metadata entry was not an object.");
-            if (i < fields.Count && fields[i].OutputConverter is not null)
-            {
-                converter = fields[i].OutputConverter;
-            }
+        WriteProjected(session, projected, dbPath);
+    }
 
-            writer.Add(field, i + 1, converter);
+    internal static void WriteProjected(DecodeSession session, IReadOnlyList<TbcProjectedField> fields, string dbPath)
+    {
+        using var writer = new SequenceWriter(session, dbPath);
+        foreach (TbcProjectedField field in fields)
+        {
+            writer.Add(field);
         }
 
-        writer.Complete(metadataFields.Count);
+        writer.Complete(fields.Count);
     }
 
     private static void NormalizeSqliteHeader(string dbPath)
@@ -364,9 +351,8 @@ public static class TbcSqliteMetadataWriter
         stream.Write(version);
     }
 
-    private static long InsertCapture(SqliteConnection connection, SqliteTransaction transaction, JsonObject metadata)
+    private static long InsertCapture(SqliteConnection connection, SqliteTransaction transaction, TbcCaptureMetadata video)
     {
-        JsonObject video = RequiredObject(metadata, "videoParameters");
         Execute(
             connection,
             transaction,
@@ -380,23 +366,23 @@ public static class TbcSqliteMetadataWriter
                 is_mapped, is_subcarrier_locked, is_widescreen
             ) VALUES ($p0, $p1, $p2, $p3, $p4, $p5, $p6, $p7, $p8, $p9, $p10, $p11, $p12, $p13, $p14, $p15, $p16, $p17)
             """,
-            StringValue(video, "system") ?? "NTSC",
-            StringValue(video, "decoder") ?? "ld-decode",
-            StringValue(video, "gitBranch") ?? "",
-            StringValue(video, "gitCommit") ?? "",
-            NumberValue(video, "sampleRate"),
-            DbValue(video, "activeVideoStart"),
-            DbValue(video, "activeVideoEnd"),
-            DbValue(video, "fieldWidth"),
-            DbValue(video, "fieldHeight"),
-            DbValue(video, "numberOfSequentialFields"),
-            DbValue(video, "colourBurstStart"),
-            DbValue(video, "colourBurstEnd"),
-            DbValue(video, "white16bIre"),
-            DbValue(video, "black16bIre"),
-            DbValue(video, "blanking16bIre"),
+            video.System,
+            "ld-decode",
+            video.GitBranch,
+            video.GitCommit,
+            FiniteValue(video.SampleRate),
+            video.ActiveVideoStart,
+            video.ActiveVideoEnd,
+            video.Width,
+            video.Height,
+            video.FieldCount,
+            video.ColourBurstStart,
+            video.ColourBurstEnd,
+            FiniteValue(video.WhiteIre),
+            FiniteValue(video.BlackIre),
+            FiniteValue(video.BlankingIre),
             0,
-            (StringValue(video, "system") ?? "NTSC").Equals("NTSC", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+            (video.System).Equals("NTSC", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
             0);
 
         using SqliteCommand command = connection.CreateCommand();
@@ -408,11 +394,9 @@ public static class TbcSqliteMetadataWriter
     private static void UpdateCapture(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        JsonObject metadata,
+        TbcCaptureMetadata video,
         long captureId)
     {
-        JsonObject video = RequiredObject(metadata, "videoParameters");
-        string system = StringValue(video, "system") ?? "NTSC";
         Execute(
             connection,
             transaction,
@@ -438,23 +422,23 @@ public static class TbcSqliteMetadataWriter
                 is_widescreen = $p17
             WHERE capture_id = $p18
             """,
-            system,
-            StringValue(video, "decoder") ?? "ld-decode",
-            StringValue(video, "gitBranch") ?? "",
-            StringValue(video, "gitCommit") ?? "",
-            NumberValue(video, "sampleRate"),
-            DbValue(video, "activeVideoStart"),
-            DbValue(video, "activeVideoEnd"),
-            DbValue(video, "fieldWidth"),
-            DbValue(video, "fieldHeight"),
-            DbValue(video, "numberOfSequentialFields"),
-            DbValue(video, "colourBurstStart"),
-            DbValue(video, "colourBurstEnd"),
-            DbValue(video, "white16bIre"),
-            DbValue(video, "black16bIre"),
-            DbValue(video, "blanking16bIre"),
+            video.System,
+            "ld-decode",
+            video.GitBranch,
+            video.GitCommit,
+            FiniteValue(video.SampleRate),
+            video.ActiveVideoStart,
+            video.ActiveVideoEnd,
+            video.Width,
+            video.Height,
+            video.FieldCount,
+            video.ColourBurstStart,
+            video.ColourBurstEnd,
+            FiniteValue(video.WhiteIre),
+            FiniteValue(video.BlackIre),
+            FiniteValue(video.BlankingIre),
             0,
-            system.Equals("NTSC", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+            video.System.Equals("NTSC", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
             0,
             captureId);
     }
@@ -462,10 +446,9 @@ public static class TbcSqliteMetadataWriter
     private static void InsertPcmAudioParameters(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        JsonObject metadata,
+        TbcPcmAudioMetadata pcm,
         long captureId)
     {
-        JsonObject pcm = RequiredObject(metadata, "pcmAudioParameters");
         Execute(
             connection,
             transaction,
@@ -475,19 +458,18 @@ public static class TbcSqliteMetadataWriter
             ) VALUES ($p0, $p1, $p2, $p3, $p4)
             """,
             captureId,
-            DbValue(pcm, "bits"),
-            BoolIntValue(pcm, "isLittleEndian"),
-            BoolIntValue(pcm, "isSigned"),
-            NumberValue(pcm, "sampleRate"));
+            TbcPcmAudioMetadata.Bits,
+            1,
+            1,
+            pcm.SqliteSampleRate);
     }
 
     private static void UpdatePcmAudioParameters(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        JsonObject metadata,
+        TbcPcmAudioMetadata pcm,
         long captureId)
     {
-        JsonObject pcm = RequiredObject(metadata, "pcmAudioParameters");
         Execute(
             connection,
             transaction,
@@ -499,10 +481,10 @@ public static class TbcSqliteMetadataWriter
                 sample_rate = $p3
             WHERE capture_id = $p4
             """,
-            DbValue(pcm, "bits"),
-            BoolIntValue(pcm, "isLittleEndian"),
-            BoolIntValue(pcm, "isSigned"),
-            NumberValue(pcm, "sampleRate"),
+            TbcPcmAudioMetadata.Bits,
+            1,
+            1,
+            pcm.SqliteSampleRate,
             captureId);
     }
 
@@ -510,26 +492,19 @@ public static class TbcSqliteMetadataWriter
         SqliteConnection connection,
         SqliteTransaction transaction,
         DecodeSession session,
-        JsonObject field,
-        long captureId,
-        int fieldIndex)
+        TbcProjectedField projected,
+        long captureId)
     {
-        long fieldCaptureId = session.Spec.Name is "vhs" or "cvbs"
+        TbcFieldMetadata field = projected.Metadata;
+        long fieldCaptureId = field.Format is TbcMetadataFormat.Vhs or TbcMetadataFormat.Cvbs
             ? session.DropoutOptions.Enabled ? captureId : 0L
             : captureId;
-        int fieldId = fieldIndex;
-        if (session.Spec.Name is "vhs" or "cvbs")
-        {
-            int sequenceNumber = IntValue(field, "seqNo")
-                ?? throw new InvalidOperationException("VHS/CVBS field metadata did not contain 'seqNo'.");
-            // VHS can write the same decoded field twice with the same JSON seqNo.
-            // Use its position in the TBC output to identify each occurrence.
-            if (session.Spec.Name == "cvbs")
-            {
-                fieldId = sequenceNumber - 1;
-            }
-        }
-        int? decodeFaults = IntValue(field, "decodeFaults");
+        // VHS may repeat a source field with the same JSON sequence number.
+        // CVBS retains its upstream sequence-number ID.
+        int fieldId = field.Format == TbcMetadataFormat.Cvbs
+            ? field.SequenceNumber - 1
+            : projected.OutputIndex;
+        bool isLaserDisc = field.Format == TbcMetadataFormat.LaserDisc;
         Execute(
             connection,
             transaction,
@@ -542,32 +517,31 @@ public static class TbcSqliteMetadataWriter
             """,
             fieldCaptureId,
             fieldId,
-            session.Spec.Name == "ld" ? DbValue(field, "audioSamples") : null,
-            decodeFaults == 0 ? null : decodeFaults,
-            NumberValue(field, "diskLoc"),
-            session.Spec.Name == "ld" ? DbValue(field, "efmTValues") : null,
-            DbValue(field, "fieldPhaseID"),
-            DbValue(field, "fileLoc"),
-            BoolIntValue(field, "isFirstField") ?? 0,
-            session.Spec.Name == "ld" ? NumberValue(field, "medianBurstIRE") : null,
+            isLaserDisc ? field.AudioSampleCount : null,
+            field.DecodeFaults == 0 ? null : field.DecodeFaults,
+            FiniteValue(field.DiskLocation),
+            isLaserDisc ? field.EfmTValueCount : null,
+            field.FieldPhaseId,
+            field.FileLocation,
+            field.IsFirstField ? 1 : 0,
+            isLaserDisc ? FiniteValue(field.MedianBurstIre) : null,
             0,
-            DbValue(field, "syncConf"));
+            field.SyncConfidence);
 
-        InsertVitsMetrics(connection, transaction, session, field, fieldCaptureId, fieldId);
-        InsertVbi(connection, transaction, field, fieldCaptureId, fieldId);
-        InsertDropouts(connection, transaction, session, field, fieldCaptureId, fieldId);
+        InsertVitsMetrics(connection, transaction, field, fieldCaptureId, fieldId);
+        InsertVbi(connection, transaction, field.VbiData, fieldCaptureId, fieldId);
+        InsertDropouts(connection, transaction, field.Dropouts, fieldCaptureId, fieldId);
     }
 
     private static void InsertVitsMetrics(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        DecodeSession session,
-        JsonObject field,
+        TbcFieldMetadata field,
         long captureId,
         int fieldId)
     {
-        JsonObject? metrics = OptionalObject(field, "vitsMetrics");
-        if (session.Spec.Name == "ld" && (metrics is null || metrics.Count == 0))
+        IReadOnlyDictionary<string, double>? metrics = field.VitsMetrics;
+        if (field.Format == TbcMetadataFormat.LaserDisc && metrics is null or { Count: 0 })
         {
             return;
         }
@@ -582,19 +556,18 @@ public static class TbcSqliteMetadataWriter
             """,
             captureId,
             fieldId,
-            NumberValue(metrics, "wSNR") ?? 0.0,
-            NumberValue(metrics, "bPSNR") ?? 0.0);
+            metrics?.GetValueOrDefault("wSNR") ?? 0.0,
+            metrics?.GetValueOrDefault("bPSNR") ?? 0.0);
     }
 
     private static void InsertVbi(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        JsonObject field,
+        int[]? vbiData,
         long captureId,
         int fieldId)
     {
-        JsonArray? vbiData = OptionalObject(field, "vbi")?["vbiData"]?.AsArray();
-        if (vbiData is null || vbiData.Count == 0)
+        if (vbiData is not { Length: > 0 })
         {
             return;
         }
@@ -609,39 +582,24 @@ public static class TbcSqliteMetadataWriter
             """,
             captureId,
             fieldId,
-            ArrayInt(vbiData, 0),
-            ArrayInt(vbiData, 1),
-            ArrayInt(vbiData, 2));
+            vbiData[0],
+            vbiData.Length > 1 ? vbiData[1] : 0,
+            vbiData.Length > 2 ? vbiData[2] : 0);
     }
 
     private static void InsertDropouts(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        DecodeSession session,
-        JsonObject field,
+        TbcDropoutMap? dropouts,
         long captureId,
         int fieldId)
     {
-        if (!session.DropoutOptions.Enabled)
-        {
-            return;
-        }
-
-        JsonObject? dropouts = OptionalObject(field, "dropOuts");
         if (dropouts is null)
         {
             return;
         }
 
-        JsonArray? fieldLines = dropouts["fieldLine"]?.AsArray();
-        JsonArray? starts = dropouts["startx"]?.AsArray();
-        JsonArray? ends = dropouts["endx"]?.AsArray();
-        if (fieldLines is null || starts is null || ends is null)
-        {
-            return;
-        }
-
-        int count = Math.Min(fieldLines.Count, Math.Min(starts.Count, ends.Count));
+        int count = Math.Min(dropouts.FieldLine.Length, Math.Min(dropouts.StartX.Length, dropouts.EndX.Length));
         for (int i = 0; i < count; i++)
         {
             Execute(
@@ -654,9 +612,9 @@ public static class TbcSqliteMetadataWriter
                 """,
                 captureId,
                 fieldId,
-                ArrayInt(fieldLines, i),
-                ArrayInt(starts, i),
-                ArrayInt(ends, i));
+                dropouts.FieldLine[i],
+                dropouts.StartX[i],
+                dropouts.EndX[i]);
         }
     }
 
@@ -683,101 +641,6 @@ public static class TbcSqliteMetadataWriter
         return statement.ReplaceLineEndings("\n");
     }
 
-    private static JsonObject RequiredObject(JsonObject obj, string name)
-        => OptionalObject(obj, name)
-            ?? throw new InvalidOperationException($"Metadata did not contain '{name}'.");
-
-    private static JsonArray RequiredArray(JsonObject obj, string name)
-        => obj[name]?.AsArray()
-            ?? throw new InvalidOperationException($"Metadata did not contain '{name}'.");
-
-    private static JsonObject? OptionalObject(JsonObject? obj, string name)
-    {
-        JsonNode? node = obj?[name];
-        return node is null ? null : node.AsObject();
-    }
-
-    private static object? DbValue(JsonObject? obj, string name)
-    {
-        JsonNode? node = obj?[name];
-        if (node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null)
-        {
-            return null;
-        }
-
-        if (node is JsonValue value)
-        {
-            if (value.TryGetValue<bool>(out bool boolValue))
-            {
-                return boolValue ? 1 : 0;
-            }
-
-            if (value.TryGetValue<int>(out int intValue))
-            {
-                return intValue;
-            }
-
-            if (value.TryGetValue<long>(out long longValue))
-            {
-                return longValue;
-            }
-
-            if (value.TryGetValue<double>(out double doubleValue))
-            {
-                return double.IsFinite(doubleValue) ? doubleValue : null;
-            }
-
-            if (value.TryGetValue<string>(out string? stringValue))
-            {
-                return stringValue;
-            }
-        }
-
-        return null;
-    }
-
-    private static double? NumberValue(JsonObject? obj, string name)
-    {
-        object? value = DbValue(obj, name);
-        return value switch
-        {
-            int intValue => intValue,
-            long longValue => longValue,
-            double doubleValue => doubleValue,
-            _ => null
-        };
-    }
-
-    private static int? IntValue(JsonObject? obj, string name)
-    {
-        object? value = DbValue(obj, name);
-        return value switch
-        {
-            int intValue => intValue,
-            long longValue => checked((int)longValue),
-            double doubleValue => checked((int)doubleValue),
-            _ => null
-        };
-    }
-
-    private static int? BoolIntValue(JsonObject? obj, string name)
-    {
-        object? value = DbValue(obj, name);
-        return value switch
-        {
-            int intValue => intValue == 0 ? 0 : 1,
-            long longValue => longValue == 0 ? 0 : 1,
-            double doubleValue => doubleValue == 0.0 ? 0 : 1,
-            _ => null
-        };
-    }
-
-    private static string? StringValue(JsonObject? obj, string name)
-        => DbValue(obj, name) as string;
-
-    private static int ArrayInt(JsonArray array, int index)
-        => index < array.Count && array[index] is JsonNode node && IntValue(new JsonObject { ["value"] = node.DeepClone() }, "value") is { } value
-            ? value
-            : 0;
-
+    private static double? FiniteValue(double value)
+        => double.IsFinite(value) ? value : null;
 }

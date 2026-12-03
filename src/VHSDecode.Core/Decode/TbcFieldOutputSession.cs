@@ -182,7 +182,7 @@ internal sealed class TbcFieldOutputSession : IDisposable
 
         if (work.Prepared is { } prepared)
         {
-            _files.WritePayload(field, prepared);
+            _files.CommitField(field, prepared);
         }
         else
         {

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -11,40 +10,20 @@ namespace VHSDecode.Core.Decode;
 
 internal static class TbcMetadataProjection
 {
-    internal static JsonObject BuildDocument(
-        DecodeSession session,
-        IReadOnlyList<TbcDecodedField> fields,
-        IReadOnlyList<TbcFieldOrderDecision>? fieldOrder = null,
-        IReadOnlyList<TbcDecodedField>? fieldIdentities = null,
-        Action<string>? reportWarning = null)
-    {
-        VideoOutputConverter converter = fields.LastOrDefault(field => field.OutputConverter is not null)?.OutputConverter
-            ?? session.VideoOutput;
-        JsonObject root = BuildHeader(session, fields.Count, converter);
-        root["fields"] = BuildFieldArray(session, fields, fieldOrder, fieldIdentities, reportWarning);
-        return root;
-    }
-
     internal static JsonObject BuildHeader(
         DecodeSession session,
         int fieldCount,
         VideoOutputConverter? converter = null)
-    {
-        return new JsonObject
-        {
-            ["pcmAudioParameters"] = BuildPcmAudioParameters(session),
-            ["videoParameters"] = BuildVideoParameters(
-                session,
-                fieldCount,
-                converter ?? session.VideoOutput)
-        };
-    }
+        => TbcMetadataJson.BuildHeader(session, ProjectHeader(session, fieldCount, converter));
 
-    private static JsonObject BuildVideoParameters(
+    internal static TbcCaptureMetadata ProjectHeader(
         DecodeSession session,
         int fieldCount,
-        VideoOutputConverter converter)
+        VideoOutputConverter? converter = null)
     {
+        // Resolve PCM first, as the capture header did before separating its formats.
+        TbcPcmAudioMetadata pcm = ProjectPcmAudio(session);
+        converter ??= session.VideoOutput;
         double black16bIre = ConvertIreForMetadata(session, converter, session.BlackIre);
         double white16bIre = ConvertIreForMetadata(session, converter, 100.0);
         if (session.Spec.Name == "vhs" && session.LevelAdjust != 0.0)
@@ -53,142 +32,90 @@ internal static class TbcMetadataProjection
             white16bIre *= 1.0 + session.LevelAdjust;
         }
 
-        JsonObject videoParameters = new()
-        {
-            ["numberOfSequentialFields"] = fieldCount,
-            ["osInfo"] = DecodeVersionInfo.OsInfo(),
-            ["version"] = DecodeVersionInfo.Version
-        };
-
         (string gitBranch, string gitCommit) = DecodeVersionInfo.ExtractGitVersionParts(DecodeVersionInfo.Version);
-        if (!string.IsNullOrEmpty(gitBranch))
+        return new TbcCaptureMetadata(
+            pcm,
+            fieldCount,
+            MetadataSystemName(session),
+            gitBranch,
+            gitCommit,
+            session.TbcFrameSpec.OutputLineLength,
+            session.TbcFrameSpec.OutputLineCount,
+            session.TbcFrameSpec.OutputSampleRateHz,
+            black16bIre,
+            white16bIre,
+            ConvertIreForMetadata(session, converter, 0.0),
+            session.TbcFrameSpec.ColourBurstStart,
+            session.TbcFrameSpec.ColourBurstEnd,
+            session.TbcFrameSpec.ActiveVideoStart,
+            session.TbcFrameSpec.ActiveVideoEnd,
+            ProjectApproximation(session.ExecutionOptions));
+    }
+
+    private static TbcApproximationMetadata? ProjectApproximation(DecodeExecutionOptions options)
+    {
+        if (options.DspBackend != DspBackend.ApproxFast)
         {
-            videoParameters["gitBranch"] = gitBranch;
+            return null;
         }
 
-        if (!string.IsNullOrEmpty(gitCommit))
-        {
-            videoParameters["gitCommit"] = gitCommit;
-        }
-
-        videoParameters["system"] = MetadataSystemName(session);
-        videoParameters["fieldWidth"] = session.TbcFrameSpec.OutputLineLength;
-        videoParameters["sampleRate"] = session.TbcFrameSpec.OutputSampleRateHz;
-        videoParameters["black16bIre"] = black16bIre;
-        videoParameters["white16bIre"] = white16bIre;
-        videoParameters["blanking16bIre"] = ConvertIreForMetadata(session, converter, 0.0);
-        videoParameters["fieldHeight"] = session.TbcFrameSpec.OutputLineCount;
-
-        AddIfPresent(videoParameters, "colourBurstStart", session.TbcFrameSpec.ColourBurstStart);
-        AddIfPresent(videoParameters, "colourBurstEnd", session.TbcFrameSpec.ColourBurstEnd);
-        AddIfPresent(videoParameters, "activeVideoStart", session.TbcFrameSpec.ActiveVideoStart);
-        AddIfPresent(videoParameters, "activeVideoEnd", session.TbcFrameSpec.ActiveVideoEnd);
-        if (session.Spec.Name == "vhs")
-        {
-            videoParameters["tapeFormat"] = session.Parameters.TapeFormat;
-        }
-
-        if (session.UsesVhsCudaCurrentFft)
-        {
-            videoParameters["dspBackend"] = DspBackendParser.CudaFastValue;
-        }
-
-        if (session.ExecutionOptions.DspBackend == DspBackend.ApproxFast)
-        {
-            ApproxProvider provider = session.ExecutionOptions.ApproxProvider
-                ?? throw new InvalidOperationException(
-                    "The approx-fast backend did not resolve an Approx provider.");
-            ApproxResampler resampler = session.ExecutionOptions.ApproxResampler
-                ?? throw new InvalidOperationException(
-                    "The approx-fast backend did not resolve an Approx resampler.");
-            ApproxPrecision precision = session.ExecutionOptions.ApproxPrecision
-                ?? throw new InvalidOperationException(
-                    "The approx-fast backend did not resolve an Approx precision contract.");
-            videoParameters["dspBackend"] = DspBackendParser.ApproxFastValue;
-            videoParameters["approximationContract"] =
-                ApproximationContract.ForSelection(resampler, precision);
-            videoParameters["approxProvider"] =
-                ApproxProviderParser.ToCommandLineValue(provider);
-            videoParameters["approxResampler"] =
-                ApproxResamplerParser.ToCommandLineValue(resampler);
-            if (session.ExecutionOptions.ApproxPrecisionIsExplicit
-                || precision == ApproxPrecision.Aggressive)
-            {
-                videoParameters["approxPrecision"] =
-                    ApproxPrecisionParser.ToCommandLineValue(precision);
-            }
-            videoParameters["approxProviderSelection"] =
-                session.ExecutionOptions.ApproxProviderIsExplicit
-                    ? "explicit"
-                    : "automatic";
-            videoParameters["approxProviderFallback"] =
-                session.ExecutionOptions.ApproxProviderFellBackFromIpp;
-            if (session.ExecutionOptions.ApproxProviderFellBackFromIpp
-                && !string.IsNullOrWhiteSpace(
-                    session.ExecutionOptions.ApproxProviderDiagnostic))
-            {
-                videoParameters["approxProviderFallbackReason"] =
-                    session.ExecutionOptions.ApproxProviderDiagnostic;
-            }
-            if (session.ExecutionOptions.ApproxProviderProcessArchitecture is { } architecture)
-            {
-                videoParameters["approxProviderArchitecture"] = architecture.ToString();
-            }
-        }
-
-        return videoParameters;
+        ApproxProvider provider = options.ApproxProvider
+            ?? throw new InvalidOperationException("The approx-fast backend did not resolve an Approx provider.");
+        ApproxResampler resampler = options.ApproxResampler
+            ?? throw new InvalidOperationException("The approx-fast backend did not resolve an Approx resampler.");
+        ApproxPrecision precision = options.ApproxPrecision
+            ?? throw new InvalidOperationException("The approx-fast backend did not resolve an Approx precision contract.");
+        return new TbcApproximationMetadata(
+            ApproximationContract.ForSelection(resampler, precision),
+            ApproxProviderParser.ToCommandLineValue(provider),
+            ApproxResamplerParser.ToCommandLineValue(resampler),
+            options.ApproxPrecisionIsExplicit || precision == ApproxPrecision.Aggressive
+                ? ApproxPrecisionParser.ToCommandLineValue(precision)
+                : null,
+            options.ApproxProviderIsExplicit,
+            options.ApproxProviderFellBackFromIpp,
+            options.ApproxProviderFellBackFromIpp && !string.IsNullOrWhiteSpace(options.ApproxProviderDiagnostic)
+                ? options.ApproxProviderDiagnostic
+                : null,
+            options.ApproxProviderProcessArchitecture?.ToString());
     }
 
     internal static void ValidatePcmAudioParameters(DecodeSession session)
-        => _ = BuildPcmAudioParameters(session);
+        => _ = ProjectPcmAudio(session);
 
-    private static JsonObject BuildPcmAudioParameters(DecodeSession session)
+    private static TbcPcmAudioMetadata ProjectPcmAudio(DecodeSession session)
     {
         LaserDiscAudioOptions? audioOptions = session.LaserDiscAudioOptions;
-        JsonNode sampleRateNode;
         if (audioOptions?.AnalogAudioFrequencyInteger is { } integerSampleRate)
         {
             if (integerSampleRate.Sign >= 0)
             {
-                sampleRateNode = JsonNode.Parse(
-                    integerSampleRate.ToString(CultureInfo.InvariantCulture))!;
-            }
-            else
-            {
-                double lineMultiplier = (double)BigInteger.Abs(integerSampleRate);
-                if (!double.IsFinite(lineMultiplier))
-                {
-                    throw new OverflowException("int too large to convert to float");
-                }
-
-                double sampleRate = (1_000_000.0 / JsonDouble(session.Parameters.SysParams, "line_period"))
-                    * lineMultiplier;
-                sampleRateNode = JsonValue.Create(sampleRate);
-            }
-        }
-        else
-        {
-            double sampleRate = audioOptions?.AnalogAudioFrequency ?? 0.0;
-            if (sampleRate < 0.0)
-            {
-                sampleRate = (1_000_000.0 / JsonDouble(session.Parameters.SysParams, "line_period")) * -sampleRate;
+                return new TbcPcmAudioMetadata(integerSampleRate, null);
             }
 
-            bool isResolvedNtscRate = sampleRate != 0.0
-                && audioOptions?.UseNtscAudioRate == true
-                && FormatCatalog.ParentSystem(session.System) == "NTSC";
-            sampleRateNode = isResolvedNtscRate
-                ? JsonValue.Create(sampleRate)
-                : JsonValue.Create(checked((int)sampleRate));
+            double lineMultiplier = (double)BigInteger.Abs(integerSampleRate);
+            if (!double.IsFinite(lineMultiplier))
+            {
+                throw new OverflowException("int too large to convert to float");
+            }
+
+            double resolvedSampleRate = (1_000_000.0 / JsonDouble(session.Parameters.SysParams, "line_period"))
+                * lineMultiplier;
+            return new TbcPcmAudioMetadata(null, resolvedSampleRate);
         }
 
-        return new JsonObject
+        double sampleRate = audioOptions?.AnalogAudioFrequency ?? 0.0;
+        if (sampleRate < 0.0)
         {
-            ["bits"] = 16,
-            ["isLittleEndian"] = true,
-            ["isSigned"] = true,
-            ["sampleRate"] = sampleRateNode
-        };
+            sampleRate = (1_000_000.0 / JsonDouble(session.Parameters.SysParams, "line_period")) * -sampleRate;
+        }
+
+        bool isResolvedNtscRate = sampleRate != 0.0
+            && audioOptions?.UseNtscAudioRate == true
+            && FormatCatalog.ParentSystem(session.System) == "NTSC";
+        return isResolvedNtscRate
+            ? new TbcPcmAudioMetadata(null, sampleRate)
+            : new TbcPcmAudioMetadata(checked((int)sampleRate), null);
     }
 
     private static double ConvertIreForMetadata(
@@ -202,7 +129,7 @@ internal static class TbcMetadataProjection
             : converter.ConvertHz(hz);
     }
 
-    private static JsonArray BuildFieldArray(
+    internal static TbcProjectedField[] ProjectFields(
         DecodeSession session,
         IReadOnlyList<TbcDecodedField> fields,
         IReadOnlyList<TbcFieldOrderDecision>? fieldOrder,
@@ -219,8 +146,8 @@ internal static class TbcMetadataProjection
             throw new ArgumentException("Field identity count must match decoded field count.", nameof(fieldIdentities));
         }
 
-        var array = new JsonArray();
-        var builder = new FieldObjectBuilder(session, reportWarning);
+        var projections = new TbcProjectedField[fields.Count];
+        var builder = new FieldProjector(session, reportWarning);
         for (int i = 0; i < fields.Count; i++)
         {
             TbcDecodedField field = fields[i];
@@ -234,211 +161,168 @@ internal static class TbcMetadataProjection
                     WriteField: true,
                     SyncConfidence: field.SyncConfidence,
                     DecodeFaults: 0);
-            array.Add(builder.Add(field, decision, fieldIdentities?[i]));
+            projections[i] = new TbcProjectedField(
+                i, builder.Project(field, decision, fieldIdentities?[i]), field.OutputConverter);
         }
 
-        return array;
+        return projections;
     }
 
-    internal sealed class FieldObjectBuilder(DecodeSession session, Action<string>? reportWarning = null)
+    internal sealed class FieldProjector(DecodeSession session, Action<string>? reportWarning = null)
     {
-        private readonly ConditionalWeakTable<TbcDecodedField, WrittenMetadata> _writtenMetadata = new();
-        private sealed record WrittenMetadata(int SeqNo, JsonObject Metadata);
+        private readonly ConditionalWeakTable<TbcDecodedField, TbcFieldMetadata> _writtenMetadata = new();
         private TbcDecodedField? _previousLaserDiscFirstField;
         private int? _previousLaserDiscFirstFieldPhaseId;
         private int? _previousLaserDiscFieldPhaseId;
 
-        public JsonObject Add(
+        internal TbcFieldMetadata Project(
             TbcDecodedField field,
             TbcFieldOrderDecision decision,
             TbcDecodedField? fieldIdentity = null)
         {
             TbcDecodedField identity = fieldIdentity ?? field;
-            if (_writtenMetadata.TryGetValue(identity, out WrittenMetadata? previous)
-                && previous is not null
-                && previous.SeqNo == decision.SeqNo)
+            if (_writtenMetadata.TryGetValue(identity, out TbcFieldMetadata? previous)
+                && previous.SequenceNumber == decision.SeqNo)
             {
-                JsonObject duplicate = previous.Metadata.DeepClone().AsObject();
-                if (session.Spec.Name == "ld")
-                {
-                    duplicate["audioSamples"] = field.AudioSampleCount;
-                    duplicate["efmTValues"] = field.EfmTValueCount;
-                }
-
-                return duplicate;
+                return previous.Format == TbcMetadataFormat.LaserDisc
+                    ? previous with
+                    {
+                        AudioSampleCount = field.AudioSampleCount,
+                        EfmTValueCount = field.EfmTValueCount
+                    }
+                    : previous;
             }
 
-            int decodeFaults = decision.DecodeFaults;
             int syncConfidence = (decision.DecodeFaults & 1) != 0
                 ? 10
                 : Math.Min(decision.SyncConfidence, field.SyncConfidence);
-            JsonObject fieldInfo;
-
-            if (session.Spec.Name == "ld")
+            TbcFieldMetadata metadata = session.Spec.Name switch
             {
-                int fieldPhaseId = field.FieldPhaseId ?? EstimateLaserDiscFieldPhase(session, decision);
-                fieldInfo = new JsonObject
-                {
-                    ["isFirstField"] = decision.IsFirstField,
-                    ["syncConf"] = syncConfidence,
-                    ["seqNo"] = decision.SeqNo,
-                    ["diskLoc"] = field.DiskLocation ?? ComputeLaserDiscDiskLocation(session, field),
-                    ["fileLoc"] = session.ToSourceSampleLocation(field.StartSample),
-                    ["medianBurstIRE"] = TbcVitsMetrics.RoundMetadataFloat(field.MedianBurstIre ?? 0.0, 3)
-                };
-                AddDropouts(session, field, fieldInfo);
-                fieldInfo["fieldPhaseID"] = fieldPhaseId;
-
-                if (!decision.IsDuplicateField
-                    && _previousLaserDiscFieldPhaseId.HasValue
-                    && !IsExpectedLaserDiscFieldPhase(
-                        _previousLaserDiscFieldPhaseId.Value,
-                        fieldPhaseId,
-                        LaserDiscFieldPhaseCount(session)))
-                {
-                    decodeFaults |= 2;
-                    ReportFieldPhaseMismatch(decision, _previousLaserDiscFieldPhaseId.Value, fieldPhaseId);
-                }
-                if (!decision.IsDuplicateField)
-                {
-                    fieldInfo["decodeFaults"] = decodeFaults;
-                    IReadOnlyDictionary<string, double>? metrics = field.VitsMetrics is { Count: > 0 }
-                        ? field.VitsMetrics
-                        : TbcVitsMetrics.ComputeBasicVitsMetrics(
-                            session,
-                            field,
-                            decision.IsFirstField,
-                            _previousLaserDiscFirstField,
-                            fieldPhaseId,
-                            _previousLaserDiscFirstFieldPhaseId);
-                    fieldInfo["vitsMetrics"] = ToJsonObject(metrics);
-                    fieldInfo["vbi"] = new JsonObject
-                    {
-                        ["vbiData"] = ToJsonArray(field.VbiData ?? [])
-                    };
-
-                    LaserDiscVbiInterpretation? vbiInterpretation = InterpretLaserDiscVbi(
-                        session,
-                        decision,
-                        _previousLaserDiscFirstField,
-                        field);
-                    if (vbiInterpretation is not null)
-                    {
-                        AddLaserDiscVerboseVbiFields(fieldInfo, vbiInterpretation);
-                    }
-                }
-
-                _previousLaserDiscFieldPhaseId = fieldPhaseId;
-                if (!decision.IsDuplicateField && decision.IsFirstField)
-                {
-                    _previousLaserDiscFirstField = field;
-                    _previousLaserDiscFirstFieldPhaseId = fieldPhaseId;
-                }
-
-                fieldInfo["audioSamples"] = field.AudioSampleCount;
-                fieldInfo["efmTValues"] = field.EfmTValueCount;
-            }
-            else if (session.Spec.Name == "vhs")
-            {
-                fieldInfo = new JsonObject
-                {
-                    ["isFirstField"] = decision.IsFirstField,
-                    ["detectedFirstField"] = decision.DetectedFirstField,
-                    ["isDuplicateField"] = decision.IsDuplicateField,
-                    ["burstStartLine"] = field.BurstStartLine ?? 0,
-                    ["syncConf"] = syncConfidence,
-                    ["seqNo"] = decision.SeqNo,
-                    ["diskLoc"] = field.DiskLocation ?? ComputeTapeDiskLocation(session, field),
-                    ["fileLoc"] = session.ToSourceSampleLocation(field.StartSample),
-                    ["fieldPhaseID"] = field.FieldPhaseId ?? EstimateTapeFieldPhase(session, decision)
-                };
-                AddDropouts(session, field, fieldInfo);
-                IReadOnlyDictionary<string, double>? metrics = field.VitsMetrics is { Count: > 0 }
-                    ? field.VitsMetrics
-                    : TbcVitsMetrics.ComputeBasicVitsMetrics(session, field, decision.IsFirstField);
-                fieldInfo["vitsMetrics"] = ToJsonObject(metrics);
-                if (decodeFaults != 0)
-                {
-                    fieldInfo["decodeFaults"] = decodeFaults;
-                }
-            }
-            else if (session.Spec.Name == "cvbs")
-            {
-                int fieldPhaseId = field.FieldPhaseId ?? EstimateCvbsFieldPhase(session, decision);
-                fieldInfo = new JsonObject
-                {
-                    ["isFirstField"] = decision.IsFirstField,
-                    ["syncConf"] = syncConfidence,
-                    ["seqNo"] = decision.SeqNo,
-                    ["diskLoc"] = field.DiskLocation ?? ComputeLaserDiscDiskLocation(session, field),
-                    ["fileLoc"] = field.StartSample,
-                    ["medianBurstIRE"] = TbcVitsMetrics.RoundMetadataFloat(CvbsMedianBurstIre(field.MedianBurstIre), 3)
-                };
-                AddDropouts(session, field, fieldInfo);
-                fieldInfo["fieldPhaseID"] = fieldPhaseId;
-                // The NTSC receiver leaves an unlocked burst as captured. Its
-                // required metadata default carries no measured phase evidence.
-                int? verifiedPhaseId = session.TbcRenderer.UseCvbsReceiver && session.System == "NTSC"
-                    ? field.FieldPhaseId
-                    : fieldPhaseId;
-                if (!decision.IsDuplicateField
-                    && verifiedPhaseId is int currentPhase
-                    && _previousLaserDiscFieldPhaseId.HasValue
-                    && !IsExpectedLaserDiscFieldPhase(
-                        _previousLaserDiscFieldPhaseId.Value,
-                        currentPhase,
-                        LaserDiscFieldPhaseCount(session)))
-                {
-                    decodeFaults |= 2;
-                    ReportFieldPhaseMismatch(decision, _previousLaserDiscFieldPhaseId.Value, fieldPhaseId);
-                }
-                if (!decision.IsDuplicateField)
-                {
-                    fieldInfo["decodeFaults"] = decodeFaults;
-                    IReadOnlyDictionary<string, double>? metrics = field.VitsMetrics is { Count: > 0 }
-                        ? field.VitsMetrics
-                        : TbcVitsMetrics.ComputeBasicVitsMetrics(session, field, decision.IsFirstField);
-                    fieldInfo["vitsMetrics"] = ToJsonObject(metrics);
-                    fieldInfo["vbi"] = new JsonObject
-                    {
-                        ["vbiData"] = ToJsonArray(field.VbiData ?? [])
-                    };
-                }
-                _previousLaserDiscFieldPhaseId = verifiedPhaseId;
-            }
-            else
-            {
-                throw new InvalidOperationException($"Unsupported metadata decoder '{session.Spec.Name}'.");
-            }
+                "ld" => ProjectLaserDisc(field, decision, syncConfidence),
+                "vhs" => ProjectVhs(field, decision, syncConfidence),
+                "cvbs" => ProjectCvbs(field, decision, syncConfidence),
+                _ => throw new InvalidOperationException($"Unsupported metadata decoder '{session.Spec.Name}'.")
+            };
 
             _writtenMetadata.Remove(identity);
-            _writtenMetadata.Add(identity, new WrittenMetadata(decision.SeqNo, fieldInfo));
-            return fieldInfo;
+            _writtenMetadata.Add(identity, metadata);
+            return metadata;
         }
 
-        private void ReportFieldPhaseMismatch(TbcFieldOrderDecision decision, int previous, int current)
+        private TbcFieldMetadata ProjectLaserDisc(
+            TbcDecodedField field, TbcFieldOrderDecision decision, int syncConfidence)
         {
-            reportWarning?.Invoke(
-                $"At field #{decision.SeqNo - 1}, Field phaseID sequence mismatch ({previous}->{current}) (player may be paused)");
-        }
-    }
+            int fieldPhaseId = field.FieldPhaseId ?? EstimateLaserDiscFieldPhase(session, decision);
+            double diskLocation = field.DiskLocation ?? ComputeLaserDiscDiskLocation(session, field);
+            long fileLocation = session.ToSourceSampleLocation(field.StartSample);
+            double medianBurstIre = TbcVitsMetrics.RoundMetadataFloat(field.MedianBurstIre ?? 0.0, 3);
+            TbcDropoutMap? dropouts = ProjectDropouts(field);
+            int decodeFaults = ProjectPhaseFaults(decision, fieldPhaseId);
 
-    private static void AddDropouts(
-        DecodeSession session,
-        TbcDecodedField field,
-        JsonObject fieldInfo)
-    {
-        if (!session.DropoutOptions.Enabled || field.Dropouts is not { Count: > 0 } dropouts)
-        {
-            return;
+            IReadOnlyDictionary<string, double>? metrics = null;
+            int[]? vbiData = null;
+            LaserDiscVbiInterpretation? verboseVbi = null;
+            if (!decision.IsDuplicateField)
+            {
+                metrics = ProjectVitsMetrics(field.VitsMetrics is { Count: > 0 }
+                    ? field.VitsMetrics
+                    : TbcVitsMetrics.ComputeBasicVitsMetrics(
+                        session, field, decision.IsFirstField, _previousLaserDiscFirstField,
+                        fieldPhaseId, _previousLaserDiscFirstFieldPhaseId));
+                vbiData = field.VbiData is { } codes ? [.. codes] : [];
+                verboseVbi = InterpretLaserDiscVbi(session, decision, _previousLaserDiscFirstField, field);
+            }
+
+            _previousLaserDiscFieldPhaseId = fieldPhaseId;
+            if (!decision.IsDuplicateField && decision.IsFirstField)
+            {
+                _previousLaserDiscFirstField = field;
+                _previousLaserDiscFirstFieldPhaseId = fieldPhaseId;
+            }
+
+            return new TbcFieldMetadata(
+                TbcMetadataFormat.LaserDisc, decision.SeqNo, decision.IsFirstField,
+                syncConfidence, diskLocation, fileLocation, fieldPhaseId)
+            {
+                DecodeFaults = decision.IsDuplicateField ? null : decodeFaults,
+                MedianBurstIre = medianBurstIre,
+                AudioSampleCount = field.AudioSampleCount,
+                EfmTValueCount = field.EfmTValueCount,
+                VitsMetrics = metrics,
+                VbiData = vbiData,
+                VerboseVbi = verboseVbi,
+                Dropouts = dropouts
+            };
         }
 
-        fieldInfo["dropOuts"] = new JsonObject
+        private TbcFieldMetadata ProjectVhs(
+            TbcDecodedField field, TbcFieldOrderDecision decision, int syncConfidence)
+            => new(
+                TbcMetadataFormat.Vhs, decision.SeqNo, decision.IsFirstField, syncConfidence,
+                field.DiskLocation ?? ComputeTapeDiskLocation(session, field),
+                session.ToSourceSampleLocation(field.StartSample),
+                field.FieldPhaseId ?? EstimateTapeFieldPhase(session, decision))
+            {
+                DetectedFirstField = decision.DetectedFirstField,
+                IsDuplicateField = decision.IsDuplicateField,
+                BurstStartLine = field.BurstStartLine ?? 0,
+                Dropouts = ProjectDropouts(field),
+                VitsMetrics = ProjectBasicVitsMetrics(field, decision),
+                DecodeFaults = decision.DecodeFaults == 0 ? null : decision.DecodeFaults
+            };
+
+        private TbcFieldMetadata ProjectCvbs(
+            TbcDecodedField field, TbcFieldOrderDecision decision, int syncConfidence)
         {
-            ["fieldLine"] = ToJsonArray(dropouts.FieldLine),
-            ["startx"] = ToJsonArray(dropouts.StartX),
-            ["endx"] = ToJsonArray(dropouts.EndX)
-        };
+            int fieldPhaseId = field.FieldPhaseId ?? EstimateCvbsFieldPhase(session, decision);
+            double diskLocation = field.DiskLocation ?? ComputeLaserDiscDiskLocation(session, field);
+            double medianBurstIre = TbcVitsMetrics.RoundMetadataFloat(CvbsMedianBurstIre(field.MedianBurstIre), 3);
+            TbcDropoutMap? dropouts = ProjectDropouts(field);
+            // The metadata default for unlocked NTSC burst is not measured phase evidence.
+            int? verifiedPhaseId = session.TbcRenderer.UseCvbsReceiver && session.System == "NTSC"
+                ? field.FieldPhaseId
+                : fieldPhaseId;
+            int decodeFaults = ProjectPhaseFaults(decision, verifiedPhaseId);
+            var metadata = new TbcFieldMetadata(
+                TbcMetadataFormat.Cvbs, decision.SeqNo, decision.IsFirstField,
+                syncConfidence, diskLocation, field.StartSample, fieldPhaseId)
+            {
+                DecodeFaults = decision.IsDuplicateField ? null : decodeFaults,
+                MedianBurstIre = medianBurstIre,
+                VitsMetrics = decision.IsDuplicateField ? null : ProjectBasicVitsMetrics(field, decision),
+                VbiData = decision.IsDuplicateField ? null : field.VbiData is { } codes ? [.. codes] : [],
+                Dropouts = dropouts
+            };
+            _previousLaserDiscFieldPhaseId = verifiedPhaseId;
+            return metadata;
+        }
+
+        private int ProjectPhaseFaults(TbcFieldOrderDecision decision, int? fieldPhaseId)
+        {
+            int decodeFaults = decision.DecodeFaults;
+            if (!decision.IsDuplicateField
+                && fieldPhaseId is int current
+                && _previousLaserDiscFieldPhaseId is int previous
+                && !IsExpectedLaserDiscFieldPhase(previous, current, LaserDiscFieldPhaseCount(session)))
+            {
+                decodeFaults |= 2;
+                reportWarning?.Invoke(
+                    $"At field #{decision.SeqNo - 1}, Field phaseID sequence mismatch ({previous}->{current}) (player may be paused)");
+            }
+
+            return decodeFaults;
+        }
+
+        private IReadOnlyDictionary<string, double> ProjectBasicVitsMetrics(
+            TbcDecodedField field, TbcFieldOrderDecision decision)
+            => ProjectVitsMetrics(field.VitsMetrics is { Count: > 0 }
+                ? field.VitsMetrics
+                : TbcVitsMetrics.ComputeBasicVitsMetrics(session, field, decision.IsFirstField));
+
+        private TbcDropoutMap? ProjectDropouts(TbcDecodedField field)
+            => session.DropoutOptions.Enabled && field.Dropouts is { Count: > 0 } dropouts
+                ? new TbcDropoutMap([.. dropouts.FieldLine], [.. dropouts.StartX], [.. dropouts.EndX])
+                : null;
     }
 
     private static bool IsExpectedLaserDiscFieldPhase(int previous, int current, int fieldPhaseCount)
@@ -474,28 +358,6 @@ internal static class TbcMetadataProjection
         return LaserDiscVbiInterpreter.Interpret(
             firstCodes.Concat(secondCodes),
             string.Equals(session.System, "PAL", StringComparison.OrdinalIgnoreCase) ? 25 : 30);
-    }
-
-    private static void AddLaserDiscVerboseVbiFields(JsonObject fieldInfo, LaserDiscVbiInterpretation interpretation)
-    {
-        if (interpretation.FrameNumber.HasValue)
-        {
-            fieldInfo["cavFrameNr"] = interpretation.FrameNumber.Value;
-        }
-
-        if (interpretation.IsClv && interpretation.ClvMinutes.HasValue)
-        {
-            fieldInfo["clvMinutes"] = interpretation.ClvMinutes.Value;
-        }
-
-        if (interpretation.IsClv
-            && !interpretation.IsEarlyClv
-            && interpretation.ClvSeconds.HasValue
-            && interpretation.ClvFrameNumber.HasValue)
-        {
-            fieldInfo["clvSeconds"] = interpretation.ClvSeconds.Value;
-            fieldInfo["clvFrameNr"] = interpretation.ClvFrameNumber.Value;
-        }
     }
 
     private static double ComputeLaserDiscDiskLocation(DecodeSession session, TbcDecodedField field)
@@ -556,14 +418,6 @@ internal static class TbcMetadataProjection
         => Math.Max(1, JsonInt(session.Parameters.SysParams, "fieldPhases") ?? 1);
 
 
-    private static void AddIfPresent(JsonObject target, string name, int? value)
-    {
-        if (value.HasValue)
-        {
-            target[name] = value.Value;
-        }
-    }
-
     private static string MetadataSystemName(DecodeSession session)
     {
         if ((session.Spec.Name is "vhs" or "cvbs")
@@ -580,24 +434,18 @@ internal static class TbcMetadataProjection
         return session.System;
     }
 
-    private static JsonArray ToJsonArray(int[] values)
+    private static IReadOnlyDictionary<string, double> ProjectVitsMetrics(IReadOnlyDictionary<string, double> values)
     {
-        JsonArray array = [.. values];
-        return array;
-    }
-
-    private static JsonObject ToJsonObject(IReadOnlyDictionary<string, double> values)
-    {
-        var obj = new JsonObject();
+        var metrics = new Dictionary<string, double>(values.Count);
         foreach ((string key, double value) in values)
         {
             if (double.IsFinite(value))
             {
-                obj[key] = value;
+                metrics[key] = value;
             }
         }
 
-        return obj;
+        return metrics;
     }
 
     private static double JsonDouble(JsonElement element, string propertyName)
