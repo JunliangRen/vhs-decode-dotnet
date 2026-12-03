@@ -1,4 +1,4 @@
-#include "gui_rf_preview_internal.h"
+#include "gui_rf_preview_frontend.h"
 #include "gui_rf_preview_session.h"
 #include "gui_rf_preview_filters.h"
 #include "gui_rf_preview_geometry.h"
@@ -153,13 +153,10 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
         scratch = NULL;
     }
     /* The lane runner and its scratch are owner wiring, not decode state. */
-    gui_rf_lane_runner_t lane_runner=d->lane_runner;
+    rf_front_workspace front=d->front;
     gui_rf_parallel_fn parallel=d->parallel;
     void *draw_context=d->draw_context;
     gui_rf_field_sink_t field_sink=d->field_sink;
-    bool have_lane_runner=d->have_lane_runner;
-    float *lane_buf=d->lane_buf;
-    size_t lane_cap=d->lane_cap;
     int cvbs_mode=d->cvbs_mode;
     memset(d,0,sizeof(*d));
     d->cvbs_mode=cvbs_mode;
@@ -167,8 +164,7 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
     d->svhs_scratch = scratch;
     d->parallel=parallel; d->draw_context=draw_context;
     d->field_sink=field_sink;
-    d->lane_runner=lane_runner; d->have_lane_runner=have_lane_runner;
-    d->lane_buf=lane_buf; d->lane_cap=lane_cap;
+    d->front=front;
     d->full_frame=full_frame;   /* Display mode survives resets/rebinds. */
     d->luma=storage; d->sync=storage+RF_RING_SIZE;
     d->ci=storage+2u*RF_RING_SIZE; d->cq=storage+3u*RF_RING_SIZE;
@@ -179,6 +175,7 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
     d->profile=profile;
     d->format=gui_rf_profile_format(profile);
     d->p=rf_profiles[profile];
+    d->video_path=rf_select_video_path(d);
     d->raw_rate=gui_rf_profile_video_rate_hz(profile);
     d->raw_decimation=(unsigned)(d->raw_rate/RF_VIDEO_RATE);
     if(svhs)
@@ -355,7 +352,7 @@ gui_rf_decoder_t *gui_rf_decoder_create(gui_rf_format_t format) {
 void gui_rf_decoder_destroy(gui_rf_decoder_t *d) {
     if (!d) return;
     free(d->svhs_scratch);
-    free(d->lane_buf);
+    free(d->front.buffer);
     free(d->signal); free(d->storage); free(d->rgba); free(d);
 }
 

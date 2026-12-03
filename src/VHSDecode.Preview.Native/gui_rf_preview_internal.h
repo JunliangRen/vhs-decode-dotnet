@@ -88,6 +88,20 @@ typedef struct {
     double cvbs_pending_candidate_start;
 } rf_field_timing;
 
+typedef enum {
+    RF_VIDEO_FUSED_TAPE,
+    RF_VIDEO_STAGED_TAPE,
+    RF_VIDEO_PACKED_BETA,
+    RF_VIDEO_COMPOSITE
+} rf_video_path;
+
+typedef struct {
+    gui_rf_lane_runner_t runner;
+    bool have_runner;
+    float *buffer;
+    size_t capacity;
+} rf_front_workspace;
+
 struct gui_rf_decoder {
     gui_rf_format_t format;
     gui_rf_profile_t profile;
@@ -148,19 +162,10 @@ struct gui_rf_decoder {
     unsigned ready_fields;
     bool ready_color[2];
     gui_rf_decode_status_t status;
-    /* Pipelined front end (see gui_rf_decoder_set_lane_runner). lane_buf
-     * holds two chunk sets of decimated yi|yq|ci|cq, lane_cap floats per
-     * plane; the runner fills one set while the back end drains the other. */
-    gui_rf_lane_runner_t lane_runner;
-    bool have_lane_runner;
-    float *lane_buf;
-    size_t lane_cap;
-    const float *lane_samples;
-    size_t lane_count;
-    uint64_t lane_first;
-    unsigned lane_set;
-    size_t lane_produced[2];
-    uint64_t lane_first_pos[2];
+    /* Owner wiring and the two reusable I/Q buffers. In-flight jobs borrow
+     * these buffers only during gui_rf_decoder_process. */
+    rf_front_workspace front;
+    rf_video_path video_path;
 };
 
 typedef enum { RF_REJECT_CADENCE, RF_REJECT_PARITY, RF_REJECT_LINE_MAP } rf_reject_t;
