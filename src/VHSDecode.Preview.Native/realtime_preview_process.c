@@ -56,17 +56,17 @@ PREVIEW_EXPORT int realtime_set_threads(preview_handle *handle, int threads) {
         }
         workers->count++;
     }
-    if (handle->audio.track == PREVIEW_AUDIO_VHS_HIFI)
-        return gui_vhs_hifi_set_parallel(handle->audio.decoder.vhs, preview_parallel_ranges, workers);
+    if (handle->audio.mode == PREVIEW_AUDIO_MODE_VHS_ONLY)
+        return preview_audio_set_vhs_parallel(&handle->audio, preview_parallel_ranges, workers);
 
     gui_rf_lane_runner_t runner = {preview_start_lane, preview_wait_lane, workers->lanes};
-    bool beta_audio = handle->audio.track == PREVIEW_AUDIO_BETA_HIFI;
+    bool beta_audio = handle->audio.mode == PREVIEW_AUDIO_MODE_BETA_VIDEO;
     /* With one helper the combined Beta session reserves it for audio. */
     if (!beta_audio || workers->count > 1)
         gui_rf_decoder_set_lane_runner(handle->core, &runner);
     if (beta_audio && workers->count >= 3) {
         runner.context = &workers->lanes[workers->count - 2];
-        workers->parallel_carriers = gui_beta_hifi_set_runner(handle->audio.decoder.beta, runner);
+        workers->parallel_carriers = preview_audio_set_beta_runner(&handle->audio, runner);
     }
     gui_rf_decoder_set_parallel_renderer(handle->core, preview_parallel_ranges, workers);
     return 1;
@@ -105,32 +105,8 @@ static bool preview_prepare_block(preview_handle *handle, const int16_t *input, 
 }
 
 typedef struct {
-    preview_audio *audio;
-    const preview_block *block;
-    preview_lane *lane;
-    preview_audio_buffer *buffer;
-    preview_pcm_fn sink;
-    void *context;
-} preview_audio_job;
-
-static void preview_decode_audio(void *context) {
-    preview_audio_job *job = context;
-    preview_audio_decode(job->audio, job->block, preview_buffer_audio, job->buffer);
-}
-
-/* Only the caller publishes audio. It drains once, before a field from the same
- * block or at block completion if there was no field. The worker owns the
- * buffer until it completes, even if another stage already joined that lane. */
-static void preview_deliver_audio(preview_audio_job *job) {
-    if (!job->lane) return;
-    if (job->lane->busy) preview_wait_lane(job->lane);
-    job->lane = NULL;
-    preview_audio_buffer_publish(job->buffer, job->sink, job->context);
-}
-
-typedef struct {
     gui_rf_field_callback_t sink;
-    preview_audio_job *audio;
+    preview_pcm_job *audio;
     void *context;
     preview_fp_state host_mode;
 } preview_field_output;
@@ -140,7 +116,7 @@ static void preview_field_in_host_mode(void *context, const uint8_t *rgba, int w
     preview_field_output *output = context;
     preview_fp_state dsp_mode = preview_fp_get();
     preview_fp_set(output->host_mode);
-    preview_deliver_audio(output->audio);
+    preview_pcm_job_deliver(output->audio);
     output->sink(output->context, rgba, width, rows, parity, start, x, y, active_width, active_height);
     preview_fp_set(dsp_mode);
 }
@@ -153,24 +129,22 @@ PREVIEW_EXPORT int realtime_process(preview_handle *handle, const int16_t *input
     if (!preview_prepare_block(handle, input, count, first_sample, &block)) return 0;
     if (!block.samples) return 1;
 
-    if (handle->audio.track == PREVIEW_AUDIO_VHS_HIFI) {
+    if (handle->audio.mode == PREVIEW_AUDIO_MODE_VHS_ONLY) {
         preview_audio_decode(&handle->audio, &block, audio_sink, context);
         return 1;
     }
 
     preview_workers *workers = &handle->workers;
     /* LD and four-carrier Betamax can reserve the first helper for audio. */
-    bool parallel_audio = workers->count > 0 && handle->audio.track != PREVIEW_AUDIO_NONE &&
+    bool parallel_audio = workers->count > 0 && handle->audio.mode != PREVIEW_AUDIO_MODE_NONE &&
         (workers->count >= 2 || handle->audio_can_share_first_lane);
-    preview_audio_job audio = {
+    preview_pcm_job audio = {
         .audio = &handle->audio, .block = &block, .buffer = &handle->buffered_audio,
         .sink = audio_sink, .context = context
     };
     if (parallel_audio) {
-        audio.lane = &workers->lanes[workers->count - 1];
-        preview_audio_buffer_clear(audio.buffer);
-        preview_start_lane(audio.lane, preview_decode_audio, &audio);
-    } else if (handle->audio.track != PREVIEW_AUDIO_NONE) {
+        preview_pcm_job_start(&audio, &workers->lanes[workers->count - 1]);
+    } else if (handle->audio.mode != PREVIEW_AUDIO_MODE_NONE) {
         preview_audio_decode(&handle->audio, &block, audio_sink, context);
     }
 
@@ -186,6 +160,6 @@ PREVIEW_EXPORT int realtime_process(preview_handle *handle, const int16_t *input
     gui_rf_decoder_process(handle->core, block.samples, block.count, block.first_sample, NULL, NULL);
     if (flush_video) preview_fp_set(output.host_mode);
     gui_rf_decoder_swap_field_sink(handle->core, saved_sink);
-    preview_deliver_audio(&audio);
+    preview_pcm_job_deliver(&audio);
     return !parallel_audio || !handle->buffered_audio.failed;
 }

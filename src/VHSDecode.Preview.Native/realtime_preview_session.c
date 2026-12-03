@@ -39,7 +39,8 @@ static preview_handle *preview_open(int source, int pal, int full, uint32_t inpu
     preview_handle *handle = calloc(1, sizeof(*handle));
     if (!handle) return NULL;
 
-    bool audio_only = audio_track == PREVIEW_AUDIO_VHS_HIFI;
+    preview_audio_select(&handle->audio, audio_track);
+    bool audio_only = handle->audio.mode == PREVIEW_AUDIO_MODE_VHS_ONLY;
     bool needs_resampler = audio_only ? input_rate == 40000000u : input_rate != GUI_RF_DECODE_RATE_HZ;
     if (needs_resampler) {
         handle->source.resampler = gui_rf_resampler_create(input_rate);
@@ -53,7 +54,7 @@ static preview_handle *preview_open(int source, int pal, int full, uint32_t inpu
         handle->core = gui_rf_decoder_create_with_cvbs_mode(profile, cvbs_mode);
     }
     uint32_t decoder_rate = needs_resampler ? GUI_RF_DECODE_RATE_HZ : input_rate;
-    bool audio_opened = preview_audio_open(&handle->audio, audio_track, pal != 0, decoder_rate);
+    bool audio_opened = preview_audio_open(&handle->audio, pal != 0, decoder_rate);
     if (!audio_opened || (!audio_only && !handle->core)) {
         preview_audio_close(&handle->audio);
         if (handle->core) gui_rf_decoder_destroy(handle->core);
@@ -66,7 +67,7 @@ static preview_handle *preview_open(int source, int pal, int full, uint32_t inpu
         bool laserdisc = gui_rf_decoder_is_laserdisc(handle->core);
         gui_rf_profile_t profile = gui_rf_decoder_get_profile(handle->core);
         handle->audio_can_share_first_lane = laserdisc || profile == GUI_RF_PROFILE_NTSC_BETAMAX_HIFI;
-        handle->flush_video = handle->audio.track == PREVIEW_AUDIO_BETA_HIFI || laserdisc
+        handle->flush_video = handle->audio.mode == PREVIEW_AUDIO_MODE_BETA_VIDEO || laserdisc
             || profile == GUI_RF_PROFILE_PAL_BETAMAX;
     }
     return handle;
@@ -107,7 +108,7 @@ PREVIEW_EXPORT void realtime_close(preview_handle *handle) {
     preview_workers *workers = &handle->workers;
     for (int i = 0; i < workers->count; ++i) preview_stop_lane(&workers->lanes[i]);
     free(workers->lanes);
-    preview_audio_buffer_release(&handle->buffered_audio);
+    preview_pcm_buffer_release(&handle->buffered_audio);
     preview_audio_close(&handle->audio);
     if (handle->core) gui_rf_decoder_destroy(handle->core);
     gui_rf_resampler_destroy(handle->source.resampler);
@@ -122,8 +123,8 @@ PREVIEW_EXPORT int realtime_lock_flags(const preview_handle *handle) {
 
 PREVIEW_EXPORT void realtime_reset(preview_handle *handle) {
     handle->source.have_sample = false;
-    bool reset_audio_after_video = handle->audio.track == PREVIEW_AUDIO_BETA_HIFI
-        || handle->audio.track == PREVIEW_AUDIO_VHS_HIFI;
+    bool reset_audio_after_video = handle->audio.mode == PREVIEW_AUDIO_MODE_BETA_VIDEO
+        || handle->audio.mode == PREVIEW_AUDIO_MODE_VHS_ONLY;
     if (!reset_audio_after_video) preview_audio_reset(&handle->audio);
     if (handle->core) gui_rf_decoder_reset_profile(handle->core, gui_rf_decoder_get_profile(handle->core));
     if (reset_audio_after_video) preview_audio_reset(&handle->audio);

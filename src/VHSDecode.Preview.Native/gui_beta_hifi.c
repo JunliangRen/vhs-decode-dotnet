@@ -184,7 +184,7 @@ static bool beta_select_iq_kernel(gui_beta_hifi_decoder_t *d,
     else if(selected==GUI_BETA_HIFI_IQ_AVX2 && avx2) pair=beta_dot_iq_avx2;
 #endif
     if(!pair) return false;
-    d->requested_kernel=requested;d->active_kernel=selected;d->iq_pair=pair;
+    d->kernel.requested=requested;d->kernel.active=selected;d->kernel.iq_pair=pair;
     return true;
 }
 static inline void beta_mix_carrier(beta_carrier_t *c,int pos,float sample) {
@@ -199,7 +199,7 @@ static inline void beta_mix_carrier(beta_carrier_t *c,int pos,float sample) {
 static inline void beta_observe_carrier(gui_beta_hifi_decoder_t *d,beta_carrier_t *c,int pos,
                                         uint64_t tick,double *real,double *imaginary,double *power) {
     double re,im;
-    d->iq_pair(c->real+pos,c->imag+pos,d->iq_taps,&re,&im);
+    d->kernel.iq_pair(c->real+pos,c->imag+pos,d->stream.iq_taps,&re,&im);
     *real=re;
     *imaginary=im;
     *power=fmax(1e-30,beta_filter(&c->power_filter,re*re+im*im));
@@ -214,18 +214,18 @@ static inline void beta_observe_carrier(gui_beta_hifi_decoder_t *d,beta_carrier_
 static void beta_reduced_sample(gui_beta_hifi_decoder_t *d,float sample,
                                  uint64_t end_sample,gui_beta_hifi_pcm_callback_t callback,
                                  void *context) {
-    int pos=d->iq_pos;
+    int pos=d->stream.iq_pos;
     for(int branch=0;branch<4;branch++) {
-        beta_carrier_t *c=&d->carrier[branch];
+        beta_carrier_t *c=&d->stream.carrier[branch];
         beta_mix_carrier(c,pos,sample);
     }
-    d->iq_pos=(pos+1)%BETA_IQ_TAPS;
-    if(++d->iq_phase!=10) return;
-    d->iq_phase=0;
+    d->stream.iq_pos=(pos+1)%BETA_IQ_TAPS;
+    if(++d->stream.iq_phase!=10) return;
+    d->stream.iq_phase=0;
     double real[4],imaginary[4],power[4];
     for(int branch=0;branch<4;branch++) {
-        beta_carrier_t *c=&d->carrier[branch];
-        beta_observe_carrier(d,c,d->iq_pos,d->iq_count,&real[branch],&imaginary[branch],&power[branch]);
+        beta_carrier_t *c=&d->stream.carrier[branch];
+        beta_observe_carrier(d,c,d->stream.iq_pos,d->stream.iq_count,&real[branch],&imaginary[branch],&power[branch]);
     }
     gui_beta_hifi_recover_iq(d,real,imaginary,power,end_sample,callback,context);
 }
@@ -239,10 +239,10 @@ typedef struct {
 static void beta_carrier_group(void *context) {
     beta_group_job *job=context;
     gui_beta_hifi_decoder_t *d=job->decoder;
-    beta_group_buffer *buffer=d->group_buffer;
-    int pos=d->iq_pos,phase=d->iq_phase;
+    beta_group_buffer *buffer=d->workspace.buffer;
+    int pos=d->stream.iq_pos,phase=d->stream.iq_phase;
     size_t tick=0;
-    beta_carrier_t *pair=&d->carrier[2*job->group];
+    beta_carrier_t *pair=&d->stream.carrier[2*job->group];
     beta_pair_sample *result=buffer->result[job->group];
     for(size_t i=0;i<job->count;i++) {
         for(int j=0;j<2;j++)
@@ -251,7 +251,7 @@ static void beta_carrier_group(void *context) {
         if(++phase!=10) continue;
         phase=0;
         for(int j=0;j<2;j++)
-            beta_observe_carrier(d,&pair[j],pos,d->iq_count+tick,&result[tick].real[j],
+            beta_observe_carrier(d,&pair[j],pos,d->stream.iq_count+tick,&result[tick].real[j],
                                  &result[tick].imag[j],&result[tick].power[j]);
         tick++;
     }
@@ -262,31 +262,31 @@ static void beta_group_batch(gui_beta_hifi_decoder_t *d,size_t n,uint64_t first_
     /* Consume both pairs in source order after their independent RF filters finish.
      * Calibration observes input power on the original per-sample clock. */
     beta_group_job jobs[]={{d,n,0},{d,n,1}};
-    d->runner.start(d->runner.context,beta_carrier_group,&jobs[1]);
+    d->workspace.runner.start(d->workspace.runner.context,beta_carrier_group,&jobs[1]);
     beta_carrier_group(&jobs[0]);
-    d->runner.wait(d->runner.context);
+    d->workspace.runner.wait(d->workspace.runner.context);
     size_t tick=0;
     for(size_t i=0;i<n;i++) {
-        double x=d->group_buffer->reduced[i];
-        d->input_power+=.00002*(x*x-d->input_power);
-        if (++d->iq_phase!=10) continue;
-        d->iq_phase=0;
+        double x=d->workspace.buffer->reduced[i];
+        d->stream.input_power+=.00002*(x*x-d->stream.input_power);
+        if (++d->stream.iq_phase!=10) continue;
+        d->stream.iq_phase=0;
         double real[4],imag[4],power[4];
         for (int j=0;j<4;j++) {
-            beta_pair_sample *p=&d->group_buffer->result[j/2][tick];
+            beta_pair_sample *p=&d->workspace.buffer->result[j/2][tick];
             real[j]=p->real[j%2];imag[j]=p->imag[j%2];power[j]=p->power[j%2];
         }
-        d->status.input_samples=first_input_count+4*i;
+        d->stream.status.input_samples=first_input_count+4*i;
         gui_beta_hifi_recover_iq(d,real,imag,power,first_end+4*i,cb,ctx);
         tick++;
     }
-    d->iq_pos=(d->iq_pos+n)%BETA_IQ_TAPS;
+    d->stream.iq_pos=(d->stream.iq_pos+n)%BETA_IQ_TAPS;
 }
 
 bool gui_beta_hifi_set_runner(gui_beta_hifi_decoder_t *d,gui_rf_lane_runner_t runner) {
-    if (!d->group_buffer) d->group_buffer=malloc(sizeof(*d->group_buffer));
-    if (!d->group_buffer) return false;
-    d->runner=runner;
+    if (!d->workspace.buffer) d->workspace.buffer=malloc(sizeof(*d->workspace.buffer));
+    if (!d->workspace.buffer) return false;
+    d->workspace.runner=runner;
     return true;
 }
 
@@ -298,28 +298,25 @@ gui_beta_hifi_decoder_t *gui_beta_hifi_create(void) {
 
 void gui_beta_hifi_destroy(gui_beta_hifi_decoder_t *decoder) {
     if (!decoder) return;
-    free(decoder->group_buffer);
+    free(decoder->workspace.buffer);
     free(decoder);
 }
 
 void gui_beta_hifi_reset(gui_beta_hifi_decoder_t *d) {
     if(!d) return;
-    uint64_t resets=d->status.resets+1;
-    gui_beta_hifi_iq_kernel_t requested=d->requested_kernel;
-    gui_rf_lane_runner_t runner=d->runner;
-    beta_group_buffer *buffer=d->group_buffer;
-    memset(d,0,sizeof(*d));
-    d->runner=runner;
-    d->group_buffer=buffer;
-    (void)beta_select_iq_kernel(d,requested);
-    d->status.resets=resets;
+    uint64_t resets=d->stream.status.resets+1;
+    gui_beta_hifi_iq_kernel_t requested = d->kernel.requested;
+    memset(&d->stream, 0, sizeof(d->stream));
+    d->kernel = (beta_kernel_t){0};
+    (void)beta_select_iq_kernel(d, requested);
+    d->stream.status.resets=resets;
     gui_beta_hifi_set_reason(d,"Calibrating NTSC Beta HiFi; muted");
-    beta_fir_design(d->rf_taps,BETA_RF_TAPS,.25,5,1);
-    beta_fir_design(d->iq_taps,BETA_IQ_TAPS,110000.0/2500000.0,8.6,1);
-    beta_fir_design(d->resample_taps,BETA_AUDIO_TAPS,1.0/125,5,12);
+    beta_fir_design(d->stream.rf_taps,BETA_RF_TAPS,.25,5,1);
+    beta_fir_design(d->stream.iq_taps,BETA_IQ_TAPS,110000.0/2500000.0,8.6,1);
+    beta_fir_design(d->stream.resample_taps,BETA_AUDIO_TAPS,1.0/125,5,12);
     const double carrier_multiples[4]={87.75,97.25,106.75,116.25};
     for(int branch=0;branch<4;branch++) {
-        beta_carrier_t *c=&d->carrier[branch];
+        beta_carrier_t *c=&d->stream.carrier[branch];
         double phase=-2*BETA_PI*carrier_multiples[branch]*(15750000.0/1001)/5000000;
         c->osc_re=1;c->step_re=cos(phase);c->step_im=sin(phase);
         /* Causal power tracking must have a nonnegative step response. The
@@ -330,12 +327,12 @@ void gui_beta_hifi_reset(gui_beta_hifi_decoder_t *d) {
     }
     for(int channel=0;channel<2;channel++) {
         /* Causal Butterworth-5 at the reference's 20 kHz cutoff. */
-        d->audio_low[channel][0]=beta_first_lowpass(BETA_IQ_RATE,20000);
-        d->audio_low[channel][1]=beta_lowpass(BETA_IQ_RATE,20000,.6180339887498948);
-        d->audio_low[channel][2]=beta_lowpass(BETA_IQ_RATE,20000,1.618033988749895);
-        d->audio_high[channel]=beta_highpass(BETA_IQ_RATE,15,.7071067811865475);
+        d->stream.audio_low[channel][0]=beta_first_lowpass(BETA_IQ_RATE,20000);
+        d->stream.audio_low[channel][1]=beta_lowpass(BETA_IQ_RATE,20000,.6180339887498948);
+        d->stream.audio_low[channel][2]=beta_lowpass(BETA_IQ_RATE,20000,1.618033988749895);
+        d->stream.audio_high[channel]=beta_highpass(BETA_IQ_RATE,15,.7071067811865475);
     }
-    gui_beta_hifi_pcm_reset(&d->audio);
+    gui_beta_hifi_pcm_reset(&d->stream.audio);
 }
 
 /* Check RF storage before treating it as a float. In fast-math builds Clang
@@ -355,8 +352,8 @@ void gui_beta_hifi_process(gui_beta_hifi_decoder_t *d,const float *samples,
                            size_t count,uint64_t first_sample,
                            gui_beta_hifi_pcm_callback_t callback,void *context) {
     if(!d || !samples || !count) return;
-    if(d->have_position && first_sample!=d->expected_sample) gui_beta_hifi_reset(d);
-    d->have_position=true;
+    if(d->stream.have_position && first_sample!=d->stream.expected_sample) gui_beta_hifi_reset(d);
+    d->stream.have_position=true;
     size_t boundary = count;
     if (count >= 2 * BETA_RF_TAPS) {
         // From the first full RF window onwards the caller's contiguous
@@ -371,59 +368,59 @@ void gui_beta_hifi_process(gui_beta_hifi_decoder_t *d,const float *samples,
         float sample=0;
         if (beta_rf_finite(bits)) memcpy(&sample,&bits,sizeof(sample));
         else gui_beta_hifi_unlock(d,"Invalid RF sample; muted");
-        int pos=d->rf_pos;
-        d->rf_history[pos]=d->rf_history[pos+BETA_RF_TAPS]=sample;
-        d->rf_pos=(pos+1)%BETA_RF_TAPS;
-        d->status.input_samples++;
-        if(++d->rf_phase==4) {
-            d->rf_phase=0;
-            float reduced=beta_dot(d->rf_history+d->rf_pos,d->rf_taps,BETA_RF_TAPS);
-            d->input_power += .00002*((double)reduced*reduced-d->input_power);
+        int pos=d->stream.rf_pos;
+        d->stream.rf_history[pos]=d->stream.rf_history[pos+BETA_RF_TAPS]=sample;
+        d->stream.rf_pos=(pos+1)%BETA_RF_TAPS;
+        d->stream.status.input_samples++;
+        if(++d->stream.rf_phase==4) {
+            d->stream.rf_phase=0;
+            float reduced=beta_dot(d->stream.rf_history+d->stream.rf_pos,d->stream.rf_taps,BETA_RF_TAPS);
+            d->stream.input_power += .00002*((double)reduced*reduced-d->stream.input_power);
             beta_reduced_sample(d,reduced,first_sample+i+1,callback,context);
         }
     }
     if (boundary < count) {
-        size_t i = boundary + (3u - d->rf_phase);
-        uint64_t initial_count = d->status.input_samples;
-        while (d->group_buffer && i<count && count-i>=4096) {
+        size_t i = boundary + (3u - d->stream.rf_phase);
+        uint64_t initial_count = d->stream.status.input_samples;
+        while (d->workspace.buffer && i<count && count-i>=4096) {
             size_t n=(count-i+3)/4;
             if (n>BETA_GROUP_BATCH) n=BETA_GROUP_BATCH;
             for(size_t k=0;k<n;k++)
-                d->group_buffer->reduced[k]=beta_dot(samples+i+4*k+1-BETA_RF_TAPS,d->rf_taps,BETA_RF_TAPS);
+                d->workspace.buffer->reduced[k]=beta_dot(samples+i+4*k+1-BETA_RF_TAPS,d->stream.rf_taps,BETA_RF_TAPS);
             beta_group_batch(d,n,first_sample+i+1,initial_count+i+1-boundary,callback,context);
             i+=4*n;
         }
         for (; i < count; i += 4) {
-            float reduced = beta_dot(samples+i+1-BETA_RF_TAPS, d->rf_taps, BETA_RF_TAPS);
-            d->input_power += .00002*((double)reduced*reduced-d->input_power);
-            d->status.input_samples = initial_count+i+1-boundary;
+            float reduced = beta_dot(samples+i+1-BETA_RF_TAPS, d->stream.rf_taps, BETA_RF_TAPS);
+            d->stream.input_power += .00002*((double)reduced*reduced-d->stream.input_power);
+            d->stream.status.input_samples = initial_count+i+1-boundary;
             beta_reduced_sample(d, reduced, first_sample+i+1, callback, context);
         }
-        d->status.input_samples = initial_count+count-boundary;
-        d->rf_phase = (d->rf_phase + count-boundary) & 3u;
-        memcpy(d->rf_history, samples+count-BETA_RF_TAPS, BETA_RF_TAPS*sizeof(float));
-        memcpy(d->rf_history+BETA_RF_TAPS, d->rf_history, BETA_RF_TAPS*sizeof(float));
-        d->rf_pos = 0;
+        d->stream.status.input_samples = initial_count+count-boundary;
+        d->stream.rf_phase = (d->stream.rf_phase + count-boundary) & 3u;
+        memcpy(d->stream.rf_history, samples+count-BETA_RF_TAPS, BETA_RF_TAPS*sizeof(float));
+        memcpy(d->stream.rf_history+BETA_RF_TAPS, d->stream.rf_history, BETA_RF_TAPS*sizeof(float));
+        d->stream.rf_pos = 0;
     }
-    d->expected_sample=first_sample+count;
+    d->stream.expected_sample=first_sample+count;
     gui_beta_hifi_pcm_emit(d,callback,context);
 }
 
 void gui_beta_hifi_get_status(const gui_beta_hifi_decoder_t *d,
                               gui_beta_hifi_status_t *status) {
     if(status) {
-        if(d) *status=d->status;
+        if(d) *status=d->stream.status;
         else memset(status,0,sizeof(*status));
     }
 }
 
 bool gui_beta_hifi_set_iq_kernel(gui_beta_hifi_decoder_t *d,
                                 gui_beta_hifi_iq_kernel_t kernel) {
-    if(!d || d->status.input_samples) return false;
+    if(!d || d->stream.status.input_samples) return false;
     return beta_select_iq_kernel(d,kernel);
 }
 
 gui_beta_hifi_iq_kernel_t gui_beta_hifi_get_iq_kernel(
     const gui_beta_hifi_decoder_t *d) {
-    return d ? d->active_kernel : GUI_BETA_HIFI_IQ_AUTO;
+    return d ? d->kernel.active : GUI_BETA_HIFI_IQ_AUTO;
 }

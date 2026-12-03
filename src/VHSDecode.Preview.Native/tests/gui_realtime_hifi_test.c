@@ -258,7 +258,9 @@ static void test_beta_rf(void) {
     compare_pcm(&whole,&chunked,2e-5f);
 
     after_gap.first_sample=count+101;
+    size_t calls_before_gap=lane.calls;
     feed_beta(parallel,rf,count,&after_gap,true);
+    CHECK(lane.calls > calls_before_gap && !lane.job);
     check_audible(&after_gap,19200,2);
     CHECK(gui_beta_hifi_get_iq_kernel(parallel) == selected);
     compare_pcm(&chunked,&after_gap,0);
@@ -283,6 +285,16 @@ static void test_beta_rf(void) {
     CHECK(!final.locked);
     CHECK(final.resets == 1 && final.input_samples == count + 193);
     CHECK(strcmp(final.reason,"Invalid RF sample; muted") == 0);
+
+    gui_beta_hifi_reset(parallel);
+    gui_beta_hifi_get_status(parallel,&final);
+    CHECK(!final.locked && final.resets == 3);
+    CHECK(final.input_samples == 0 && final.pcm_frames == 0);
+    CHECK(final.head_switches == 0 && final.dropouts == 0);
+    CHECK(gui_beta_hifi_get_iq_kernel(parallel) == selected);
+    size_t calls_before_reset_input=lane.calls;
+    gui_beta_hifi_process(parallel,rf,16384,0,NULL,NULL);
+    CHECK(lane.calls > calls_before_reset_input && !lane.job);
 
     gui_beta_hifi_destroy(serial);
     gui_beta_hifi_destroy(parallel);

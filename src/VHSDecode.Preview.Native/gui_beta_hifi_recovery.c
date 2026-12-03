@@ -5,17 +5,17 @@
 #include <stdio.h>
 
 void gui_beta_hifi_set_reason(gui_beta_hifi_decoder_t *d,const char *reason) {
-    snprintf(d->status.reason,sizeof(d->status.reason),"%s",reason);
+    snprintf(d->stream.status.reason,sizeof(d->stream.status.reason),"%s",reason);
 }
 
 void gui_beta_hifi_unlock(gui_beta_hifi_decoder_t *d,const char *reason) {
-    if(d->status.locked) {
-        gui_beta_hifi_pcm_reset(&d->audio);
-        d->cal_count=d->cal_next=0;
-        d->calibration_iq_start=d->iq_count;
+    if(d->stream.status.locked) {
+        gui_beta_hifi_pcm_reset(&d->stream.audio);
+        d->stream.cal_count=d->stream.cal_next=0;
+        d->stream.calibration_iq_start=d->stream.iq_count;
     }
-    d->status.locked=false;
-    d->gate=0;
+    d->stream.status.locked=false;
+    d->stream.gate=0;
     gui_beta_hifi_set_reason(d,reason);
 }
 
@@ -38,13 +38,13 @@ static double beta_quantile(double *values,int count,double fraction) {
  * invalid refresh must retain the last verified calibration; the independent
  * live cadence and active-carrier loss guards decide when a lock is lost. */
 static void beta_calibrate(gui_beta_hifi_decoder_t *d) {
-    if(d->cal_count<250 || d->iq_count-d->calibration_iq_start<125000) return;
+    if(d->stream.cal_count<250 || d->stream.iq_count-d->stream.calibration_iq_start<125000) return;
     double values[BETA_CAL_POINTS],p10,p90;
-    for(int i=0;i<d->cal_count;i++) values[i]=d->calibration[i][4];
-    p10=beta_quantile(values,d->cal_count,.1);
-    p90=beta_quantile(values,d->cal_count,.9);
+    for(int i=0;i<d->stream.cal_count;i++) values[i]=d->stream.calibration[i][4];
+    p10=beta_quantile(values,d->stream.cal_count,.1);
+    p90=beta_quantile(values,d->stream.cal_count,.9);
     if(p90-p10<=10) {
-        if(!d->status.locked)
+        if(!d->stream.status.locked)
             gui_beta_hifi_unlock(d,"Waiting for alternating NTSC Beta HiFi carriers");
         return;
     }
@@ -53,10 +53,10 @@ static void beta_calibrate(gui_beta_hifi_decoder_t *d) {
      * physical head states can lie on the same side of zero dominance.
      * Reclassify this ordered 1 ms window with the newly measured midpoint;
      * using the provisional live detector here would deadlock calibration. */
-    int oldest=(d->cal_next+BETA_CAL_POINTS-d->cal_count)%BETA_CAL_POINTS;
+    int oldest=(d->stream.cal_next+BETA_CAL_POINTS-d->stream.cal_count)%BETA_CAL_POINTS;
     int previous_head=0,last_edge=-1,window_switches=0,regular_switches=0;
-    for(int i=0;i<d->cal_count;i++) {
-        double centered=d->calibration[(oldest+i)%BETA_CAL_POINTS][4]-midpoint;
+    for(int i=0;i<d->stream.cal_count;i++) {
+        double centered=d->stream.calibration[(oldest+i)%BETA_CAL_POINTS][4]-midpoint;
         int current=centered>=3 ? 1 : centered<=-3 ? -1 : 0;
         if(!current) continue;
         if(previous_head && current!=previous_head) {
@@ -67,21 +67,21 @@ static void beta_calibrate(gui_beta_hifi_decoder_t *d) {
         previous_head=current;
     }
     if(window_switches<8 || regular_switches*10<(window_switches-1)*7) {
-        if(!d->status.locked)
+        if(!d->stream.status.locked)
             gui_beta_hifi_unlock(d,"Waiting for regular NTSC Beta HiFi head cadence");
         return;
     }
     for(int branch=0;branch<4;branch++) {
         int active=0;
         bool group_a=(branch&1)==0;
-        for(int i=0;i<d->cal_count;i++) {
-            double dom=d->calibration[i][4]-midpoint;
+        for(int i=0;i<d->stream.cal_count;i++) {
+            double dom=d->stream.calibration[i][4]-midpoint;
             if((group_a && dom>3) || (!group_a && dom<-3))
-                values[active++]=d->calibration[i][branch];
+                values[active++]=d->stream.calibration[i][branch];
         }
         references[branch]=beta_quantile(values,active,.9);
-        if(active<40 || references[branch]<fmax(1e-20,d->input_power*1e-7)) {
-            if(!d->status.locked)
+        if(active<40 || references[branch]<fmax(1e-20,d->stream.input_power*1e-7)) {
+            if(!d->stream.status.locked)
                 gui_beta_hifi_unlock(d,"Missing NTSC Beta HiFi carrier");
             return;
         }
@@ -92,20 +92,20 @@ static void beta_calibrate(gui_beta_hifi_decoder_t *d) {
          * carrier independently after joint dominance/cadence classification. */
     }
     /* Commit the candidate as a whole only after every acquisition check. */
-    d->midpoint=midpoint;
-    for(int i=0;i<4;i++) d->carrier[i].reference=references[i];
-    if(!d->status.locked) {
-        d->bad_count=0;
-        gui_beta_hifi_pcm_reset(&d->audio);
-        d->head=previous_head;
-        d->have_head=true;
-        d->candidate_head=previous_head;d->candidate_run=0;
+    d->stream.midpoint=midpoint;
+    for(int i=0;i<4;i++) d->stream.carrier[i].reference=references[i];
+    if(!d->stream.status.locked) {
+        d->stream.bad_count=0;
+        gui_beta_hifi_pcm_reset(&d->stream.audio);
+        d->stream.head=previous_head;
+        d->stream.have_head=true;
+        d->stream.candidate_head=previous_head;d->stream.candidate_run=0;
         /* iq_count already includes this observation; switch timestamps and
          * the same-sample cadence check use its zero-based IQ index. */
-        d->last_switch=d->last_good_switch=d->iq_count-1
-                             -(uint64_t)(d->cal_count-1-last_edge)*500;
+        d->stream.last_switch=d->stream.last_good_switch=d->stream.iq_count-1
+                             -(uint64_t)(d->stream.cal_count-1-last_edge)*500;
     }
-    d->status.locked=true;
+    d->stream.status.locked=true;
     gui_beta_hifi_set_reason(d,"NTSC Beta HiFi locked");
 }
 
@@ -114,12 +114,12 @@ static void beta_calibrate(gui_beta_hifi_decoder_t *d) {
  * is silent; importantly, a contaminated endpoint is never an anchor. */
 static double beta_repair_sample(gui_beta_hifi_decoder_t *d,int channel,
                                   double value,bool valid,uint64_t index) {
-    beta_repair_t *r=&d->repair[channel];
+    beta_repair_t *r=&d->stream.repair[channel];
     size_t slot=(size_t)(index%BETA_REPAIR_DELAY);
     r->pending[slot]=valid ? value : 0;
     r->invalid[slot]=!valid;
     if(!valid) {
-        if(r->bad_run==0) d->status.dropouts++;
+        if(r->bad_run==0) d->stream.status.dropouts++;
         if(r->bad_run<BETA_REPAIR_DELAY) r->bad_run++;
     } else {
         if(r->bad_run>0 && r->bad_run<=40 && r->previous_valid) {
@@ -142,39 +142,39 @@ void gui_beta_hifi_recover_iq(gui_beta_hifi_decoder_t *d,double real[4],double i
                      double power[4],
                      uint64_t end_sample,gui_beta_hifi_pcm_callback_t callback,
                      void *context) {
-    uint64_t index=d->iq_count++;
+    uint64_t index=d->stream.iq_count++;
     double dominance=5/log(10.0)*(log(fmax(power[0],1e-30))+log(fmax(power[2],1e-30))
                          -log(fmax(power[1],1e-30))-log(fmax(power[3],1e-30)));
-    double centered=dominance-d->midpoint;
+    double centered=dominance-d->stream.midpoint;
     int candidate=centered>=3 ? 1 : centered<=-3 ? -1 : 0;
-    if(candidate && candidate==d->candidate_head) {
+    if(candidate && candidate==d->stream.candidate_head) {
         /* Only the qualification threshold matters; bound long single-head RF. */
-        if(d->candidate_run<75) d->candidate_run++;
+        if(d->stream.candidate_run<75) d->stream.candidate_run++;
     }
-    else {d->candidate_head=candidate;d->candidate_run=candidate ? 1 : 0;}
+    else {d->stream.candidate_head=candidate;d->stream.candidate_run=candidate ? 1 : 0;}
     bool switched=false;
-    if(d->candidate_run>=75 && (!d->have_head || candidate!=d->head)) {
-        if(!d->have_head || index-d->last_switch>(uint64_t)(.5*BETA_FIELD_IQ)) {
-            if(d->have_head) {
-                double period=(double)(index-d->last_switch);
-                d->status.head_switches++;
+    if(d->stream.candidate_run>=75 && (!d->stream.have_head || candidate!=d->stream.head)) {
+        if(!d->stream.have_head || index-d->stream.last_switch>(uint64_t)(.5*BETA_FIELD_IQ)) {
+            if(d->stream.have_head) {
+                double period=(double)(index-d->stream.last_switch);
+                d->stream.status.head_switches++;
                 if(fabs(period/BETA_FIELD_IQ-1)<=.2) {
-                    d->last_good_switch=index;
+                    d->stream.last_good_switch=index;
                 }
                 switched=true;
             }
-            d->last_switch=index;d->head=candidate;d->have_head=true;
+            d->stream.last_switch=index;d->stream.head=candidate;d->stream.have_head=true;
         }
     }
-    if(++d->cal_phase==500) {
-        d->cal_phase=0;
-        for(int branch=0;branch<4;branch++) d->calibration[d->cal_next][branch]=power[branch];
-        d->calibration[d->cal_next][4]=dominance;
-        d->cal_next=(d->cal_next+1)%BETA_CAL_POINTS;
-        if(d->cal_count<BETA_CAL_POINTS) d->cal_count++;
-        if(d->cal_count>=250 && d->cal_next%50==0) beta_calibrate(d);
+    if(++d->stream.cal_phase==500) {
+        d->stream.cal_phase=0;
+        for(int branch=0;branch<4;branch++) d->stream.calibration[d->stream.cal_next][branch]=power[branch];
+        d->stream.calibration[d->stream.cal_next][4]=dominance;
+        d->stream.cal_next=(d->stream.cal_next+1)%BETA_CAL_POINTS;
+        if(d->stream.cal_count<BETA_CAL_POINTS) d->stream.cal_count++;
+        if(d->stream.cal_count>=250 && d->stream.cal_next%50==0) beta_calibrate(d);
     }
-    if(d->status.locked && index-d->last_good_switch>25000)
+    if(d->stream.status.locked && index-d->stream.last_good_switch>25000)
         gui_beta_hifi_unlock(d,"Beta HiFi head cadence lost; muted");
     /* Power tracking and calibration can select a different head on this very
      * sample. Demodulate its two carriers only after that decision, retaining
@@ -182,30 +182,30 @@ void gui_beta_hifi_recover_iq(gui_beta_hifi_decoder_t *d,double real[4],double i
      * The inactive pair's atan2 results were never consumed by the audio path. */
     double frequency[4]={0,0,0,0};
     for(int channel=0;channel<2;channel++) {
-        int branch=2*channel+(d->head>0 ? 0 : 1);
-        beta_carrier_t *c=&d->carrier[branch];
+        int branch=2*channel+(d->stream.head>0 ? 0 : 1);
+        beta_carrier_t *c=&d->stream.carrier[branch];
         double re=real[branch],im=imaginary[branch];
         frequency[branch]=c->previous ? atan2(im*c->prev_re-re*c->prev_im,
                               re*c->prev_re+im*c->prev_im)*(BETA_IQ_RATE/(2*BETA_PI)) : 0;
     }
     for(int branch=0;branch<4;branch++) {
-        beta_carrier_t *c=&d->carrier[branch];
+        beta_carrier_t *c=&d->stream.carrier[branch];
         c->prev_re=real[branch];c->prev_im=imaginary[branch];c->previous=true;
     }
     double audio[2];bool pair_valid=true;
     for(int channel=0;channel<2;channel++) {
-        int branch=2*channel+(d->head>0 ? 0 : 1);
-        bool valid=d->status.locked && d->have_head && !switched
+        int branch=2*channel+(d->stream.head>0 ? 0 : 1);
+        bool valid=d->stream.status.locked && d->stream.have_head && !switched
                     && beta_finite(frequency[branch]) && fabs(frequency[branch])<=112500
-                    && power[branch]>d->carrier[branch].reference*.003981071705534973;
+                    && power[branch]>d->stream.carrier[branch].reference*.003981071705534973;
         if(!valid) pair_valid=false;
         audio[channel]=beta_repair_sample(d,channel,frequency[branch],valid,index);
-        for(int k=0;k<3;k++) audio[channel]=beta_filter(&d->audio_low[channel][k],audio[channel]);
-        audio[channel]=beta_filter(&d->audio_high[channel],audio[channel])*(.5/75000);
+        for(int k=0;k<3;k++) audio[channel]=beta_filter(&d->stream.audio_low[channel][k],audio[channel]);
+        audio[channel]=beta_filter(&d->stream.audio_high[channel],audio[channel])*(.5/75000);
     }
-    if(!pair_valid) {if(d->bad_count<10000) d->bad_count++;}
-    else d->bad_count=0;
-    if(d->status.locked && d->bad_count>=5000)
+    if(!pair_valid) {if(d->stream.bad_count<10000) d->stream.bad_count++;}
+    else d->stream.bad_count=0;
+    if(d->stream.status.locked && d->stream.bad_count>=5000)
         gui_beta_hifi_unlock(d,"Beta HiFi carrier RF lost; muted");
     gui_beta_hifi_pcm_resample(d,audio[0],audio[1],end_sample,callback,context);
 }
