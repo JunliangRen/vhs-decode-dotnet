@@ -192,7 +192,7 @@ public sealed class LaserDiscOrderedTailTests : IDisposable
         using DecodeSession session = CreateExactSession();
         using var status = new StringWriter();
         session.RuntimeReporter = new DecodeRuntimeReporter(status, TextWriter.Null);
-        Assert.Null(StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader));
+        Assert.Null(session.MappedReadAhead);
         var reads = new List<int>();
         var writes = new List<int>();
         var engine = new TbcFieldSequenceDecodeEngine(
@@ -254,7 +254,7 @@ public sealed class LaserDiscOrderedTailTests : IDisposable
         {
             loader.EnableMappedReadAhead(cancellationToken);
             Assert.Equal(new double[] { 0.0 }, loader.Read(Stream.Null, 0, 1));
-            Assert.NotNull(loader.ActiveMappedReadAhead);
+            Assert.NotNull(loader.ActiveCompletion);
             Assert.True(loader.HasExactFifoWithoutWait());
             return loader;
         }

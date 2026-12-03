@@ -268,7 +268,7 @@ public sealed class RfContainerLoaderIntegrationTests
             Assert.Equal(2_048, expected.Length);
             Assert.Equal(expected, Assert.IsType<double[]>(fallback.Read(Stream.Null, 0, 2_048)));
             Assert.Equal(FfmpegPcm16SeekMode.Exact, fallback.SelectedSeekMode);
-            Assert.Null(fallback.ActiveMappedReadAhead);
+            Assert.Null(fallback.ActiveCompletion);
 
             double[]? expectedTail = null;
             double[]? actualTail = null;

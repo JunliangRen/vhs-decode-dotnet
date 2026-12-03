@@ -21,8 +21,8 @@ public sealed partial class RfBlockStreamDecoder
     {
         private readonly RfBlockStreamDecoder _owner;
         private CancellationToken? _cudaIppRfFftPreparationToken;
-        private StaleRawFlacFallbackSampleLoader? _cudaMappedReadAheadFallback;
-        private StaleRawFlacFallbackSampleLoader? _exactRfSixMappedFallback;
+        private IRfMappedReadAhead? _cudaMappedReadAheadFallback;
+        private IRfMappedReadAhead? _exactRfSixMappedFallback;
         private static readonly ParallelOptions ExactRfSixOptions = new() { MaxDegreeOfParallelism = 6 };
         internal readonly double[] EnvelopeShape;
 
@@ -66,7 +66,7 @@ public sealed partial class RfBlockStreamDecoder
             ProjectExactRawDemod = true;
         }
 
-        internal void EnableExactMappedRfSix(StaleRawFlacFallbackSampleLoader mappedFallback)
+        internal void EnableExactMappedRfSix(IRfMappedReadAhead mappedFallback)
         {
             if (!ProjectExactRawDemod || _exactRfSixMappedFallback is not null
                 || Volatile.Read(ref _owner._hasStartedRead) != 0)
@@ -78,7 +78,7 @@ public sealed partial class RfBlockStreamDecoder
         }
 
         internal ParallelOptions? ActiveExactMappedRfSixOptions
-            => _exactRfSixMappedFallback?.ActiveMappedReadAhead is not null ? ExactRfSixOptions : null;
+            => _exactRfSixMappedFallback?.ActiveCompletion is not null ? ExactRfSixOptions : null;
 
         internal bool ReuseExactLaserDiscS0 { get; private set; }
 
@@ -254,7 +254,7 @@ public sealed partial class RfBlockStreamDecoder
         internal bool UsesCudaEfmIppRfFft => CanPrepareCudaEfmIppRfFft && _owner._pipeline.UsesIppComplexFft;
 
         internal void PrepareCudaIppRfFftOnFirstRead(
-            CancellationToken cancellationToken, StaleRawFlacFallbackSampleLoader? mappedReadAheadFallback = null)
+            CancellationToken cancellationToken, IRfMappedReadAhead? mappedReadAheadFallback = null)
         {
             _owner.GuardOwnedDomain(this);
             if (((CudaRfHighPassOverlapToken is null || mappedReadAheadFallback is not null)
@@ -280,7 +280,7 @@ public sealed partial class RfBlockStreamDecoder
                 if (_cudaIppRfFftPreparationToken is { } cancellationToken)
                 {
                     _cudaIppRfFftPreparationToken = null;
-                    StaleRawFlacFallbackSampleLoader? mappedReadAheadFallback = _cudaMappedReadAheadFallback;
+                    IRfMappedReadAhead? mappedReadAheadFallback = _cudaMappedReadAheadFallback;
                     _cudaMappedReadAheadFallback = null;
                     if (stream.CanSeek)
                     {

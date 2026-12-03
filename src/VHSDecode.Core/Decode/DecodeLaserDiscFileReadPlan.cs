@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Dsp;
-using VHSDecode.Core.Rf;
 using VHSDecode.Core.Tbc;
 
 namespace VHSDecode.Core.Decode;
@@ -66,7 +65,7 @@ internal readonly record struct DecodeLaserDiscFileReadPlan(
                 && session.StreamDecoder.PrefetchBlocks == 0
                 && DecodeRunner.HasStandardLaserDiscReadAheadOptions(command))
             {
-                StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)
+                session.MappedReadAhead
                     ?.EnableMappedReadAhead(cancellationToken);
             }
         }
@@ -89,7 +88,7 @@ internal readonly record struct DecodeLaserDiscFileReadPlan(
             && session.StreamDecoder.PrefetchBlocks == 0
             && session.DropoutOptions is { Enabled: true, Mode: TbcDropoutDetectionMode.LaserDiscDemod }
             && DecodeRunner.HasStandardLaserDiscReadAheadOptions(command)
-            && StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader) is { } exactMappedFallback)
+            && session.MappedReadAhead is { } exactMappedFallback)
         {
             exactMappedFallback.EnableMappedReadAhead(cancellationToken);
             overlapExactBufferedCpuTail = true;

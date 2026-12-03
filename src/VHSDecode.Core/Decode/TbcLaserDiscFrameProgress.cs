@@ -1,5 +1,3 @@
-using VHSDecode.Core.Rf;
-
 namespace VHSDecode.Core.Decode;
 
 // VBI/status for an accepted pair is committed behind that pair's payload.
@@ -37,8 +35,8 @@ internal sealed class TbcLaserDiscFrameProgress(
                 && !cancellationToken.IsCancellationRequested && !laserDiscLeadOut
                 && !TbcOutputMetadataWriter.ShouldWriteRecoverySnapshot(plannedFieldCount)
                 && (allowExactBufferedCpuTail
-                    ? StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.HasExactFifoWithoutWait() == true
-                    : StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.ActiveMappedReadAhead is not null))
+                    ? session.MappedReadAhead?.HasExactFifoWithoutWait() == true
+                    : session.MappedReadAhead?.ActiveCompletion is not null))
             {
                 // Interpret owned VBI values without changing frame or MTF state.
                 LaserDiscVbiInterpretation interpretation =

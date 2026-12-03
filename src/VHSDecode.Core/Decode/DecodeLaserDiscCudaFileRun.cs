@@ -73,10 +73,10 @@ internal sealed class DecodeLaserDiscCudaFileRun(
                 || (session.LaserDiscAudioOptions is { DecodeDigitalAudio: true }
                     && reader.CanPrepareCudaEfmIppRfFft)))
         {
-            StaleRawFlacFallbackSampleLoader? cudaMappedFallback = null;
+            IRfMappedReadAhead? cudaMappedFallback = null;
             if (reader.CanPrepareCudaEfmIppRfFft && DecodeRunner.HasStandardLaserDiscReadAheadOptions(command))
             {
-                cudaMappedFallback = StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader);
+                cudaMappedFallback = session.MappedReadAhead;
             }
 
             reader.PrepareCudaIppRfFftOnFirstRead(cancellationToken, cudaMappedFallback);

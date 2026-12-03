@@ -50,9 +50,9 @@ internal static class TbcSequenceFileOutput
                 OrderedLaserDiscTailOutput: options.OverlapLaserDiscTail ? output : null));
             output.DrainPendingWrites();
             bool closeMappedInputBeforeCompletion = options.CloseMappedInputBeforeReport;
-            FfmpegPcm16SampleLoader? mappedInput = closeMappedInputBeforeCompletion
+            IRfReadAheadCompletion? mappedInput = closeMappedInputBeforeCompletion
                 || (options.UseOwnedLaserDiscTail && session.ExecutionOptions.DspBackend == DspBackend.IppFast)
-                ? StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.ActiveMappedReadAhead
+                ? session.MappedReadAhead?.ActiveCompletion
                 : null;
             if (session.Spec.Name == "cvbs")
             {
@@ -71,7 +71,7 @@ internal static class TbcSequenceFileOutput
                 string restoration = vhdRestoration.Apply(output.WrittenFieldCount);
                 DecodeSessionLogWriter.Append(session, "INFO", restoration);
             }
-            mappedInput?.CompleteMappedReadAhead();
+            mappedInput?.Complete();
             if (closeMappedInputBeforeCompletion && mappedInput is not null && result.Success)
             {
                 // Report once, after the real close and before the caller's CUDA block diagnostics.

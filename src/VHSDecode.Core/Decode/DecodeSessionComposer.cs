@@ -129,7 +129,7 @@ internal static class DecodeSessionComposer
                 && executionOptions is { DspBackend: DspBackend.Exact, RequestedThreads: 6, WorkerThreads: 6,
                     UpstreamBehaviorProfile: UpstreamBehaviorProfile.V040 }
                 && pipeline.CanProjectOwnedExactLdRawDemod
-                && StaleRawFlacFallbackSampleLoader.GetMappedFallback(loader) is not null)
+                && loader is IRfReadAheadSource { MappedReadAhead: not null })
             {
                 executionOptions = executionOptions with { WorkerThreads = 4 };
             }

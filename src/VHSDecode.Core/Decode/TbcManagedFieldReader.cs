@@ -1,6 +1,5 @@
 using System.Numerics;
 using VHSDecode.Core.Dsp;
-using VHSDecode.Core.Rf;
 
 namespace VHSDecode.Core.Decode;
 
@@ -48,7 +47,7 @@ internal static class TbcManagedFieldReader
             && session.DecodeSampleRateHz == 40_000_000.0 && session.BlockLength == 32_768
             && session.StreamDecoder.BlockStride == 31_712 && session.StreamDecoder.PrefetchBlocks == 0
             && session.LaserDiscAudioOptions is { DecodeDigitalAudio: true, DecodeAnalogAudio: true }
-            && StaleRawFlacFallbackSampleLoader.GetMappedFallback(session.Loader)?.ActiveMappedReadAhead is not null)
+            && session.MappedReadAhead?.ActiveCompletion is not null)
         {
             return fieldDecoder.DecodeOwnedIppLaserDiscWithParallelLines(lease.Span, fieldNumber);
         }

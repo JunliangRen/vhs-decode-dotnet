@@ -7,6 +7,7 @@ internal sealed class LibsndfilePcm16SampleLoader :
     IReusableRfSampleLoader,
     IFloat32RfSampleLoader,
     IInt16RfSampleLoader,
+    IRfReadAheadSource,
     IDisposable
 {
     private readonly record struct MappedReadPlan(
@@ -17,8 +18,8 @@ internal sealed class LibsndfilePcm16SampleLoader :
     internal const int MaximumRetainedDecodedBufferLength = ReusableRfDecodeBuffers.MaximumLength;
     internal const int MaximumRetainedDecodedBufferCount = ReusableRfDecodeBuffers.MaximumCount;
     internal const int NativeRewindCapacityFrames =
-        FfmpegPcm16SampleLoader.DefaultRewindSize / sizeof(short);
-    private const int SeekThresholdFrames = FfmpegPcm16SampleLoader.DefaultSeekThreshold / sizeof(short);
+        Pcm16RfReadDefaults.RewindBytes / sizeof(short);
+    private const int SeekThresholdFrames = Pcm16RfReadDefaults.SeekThresholdBytes / sizeof(short);
     private readonly string _filename;
     private readonly Func<string, ILibsndfilePcm16Source> _openSource;
     private readonly IRfSampleLoader _fallback;
@@ -77,8 +78,8 @@ internal sealed class LibsndfilePcm16SampleLoader :
         _sampleMapper = sampleMapper;
     }
 
-    internal StaleRawFlacFallbackSampleLoader? MappedReadAheadFallback
-        => _fallback as StaleRawFlacFallbackSampleLoader;
+    public IRfMappedReadAhead? MappedReadAhead =>
+        (_fallback as IRfReadAheadSource)?.MappedReadAhead;
 
     public double[]? Read(Stream stream, long sample, int readLength)
         => ReadCore(stream, sample, readLength, reuseDecodedBuffer: false);
@@ -524,7 +525,7 @@ internal sealed class LibsndfilePcm16SampleLoader :
         }
     }
 
-    internal bool TryConsumeExact(long sample, int readLength, out double[]? result)
+    public bool TryConsumeExact(long sample, int readLength, out double[]? result)
     {
         result = null;
         if (!Monitor.TryEnter(_gate))
@@ -534,7 +535,7 @@ internal sealed class LibsndfilePcm16SampleLoader :
 
         try
         {
-            return !_disposed && _fallbackActive && _fallback is StaleRawFlacFallbackSampleLoader fallback
+            return !_disposed && _fallbackActive && _fallback is IRfReadAheadSource fallback
                 && fallback.TryConsumeExact(sample, readLength, out result);
         }
         finally
