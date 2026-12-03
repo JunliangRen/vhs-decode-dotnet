@@ -47,6 +47,65 @@ public static partial class SosFilter
             return inputLength == 0 || edge == 0 ? 0 : checked(inputLength + 2 * edge);
         }
 
+        internal void ApplyToDouble(ReadOnlySpan<double> input, Span<double> output, int? padLength = null)
+        {
+            ValidateOutputLength(input.Length, output.Length);
+            if (!input.IsEmpty)
+            {
+                ApplyForwardBackwardFloat32Core(
+                    sections: null, input, output, GetPadLength(padLength), plan: this);
+            }
+        }
+
+        internal void ApplyToDouble(ReadOnlySpan<float> input, Span<double> output, int? padLength = null)
+        {
+            ValidateOutputLength(input.Length, output.Length);
+            if (!input.IsEmpty)
+            {
+                ApplyForwardBackwardFloat32Core(
+                    sections: null, input, output, GetPadLength(padLength), plan: this);
+            }
+        }
+
+        internal void ApplyToSingle(ReadOnlySpan<double> input, Span<float> output, int? padLength = null)
+        {
+            ValidateOutputLength(input.Length, output.Length);
+            if (input.IsEmpty)
+            {
+                return;
+            }
+
+            int edge = GetPadLength(padLength);
+            if (_sections.Length == 4)
+            {
+                ValidateDirectFloat32Padding(input.Length, edge);
+                ApplyForwardBackwardFloat32ToSingleDirect(_sections, _initialState, input, output, edge);
+                return;
+            }
+
+            ApplyForwardBackwardFloat32ToSinglePadded(sections: null, input, output, edge, plan: this);
+        }
+
+        private int GetPadLength(int? padLength)
+        {
+            int edge = padLength ?? PadLength;
+            if (edge < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(padLength));
+            }
+
+            return edge;
+        }
+
+        private static void ValidateOutputLength(int inputLength, int outputLength)
+        {
+            if (outputLength != inputLength)
+            {
+                throw new ArgumentException(
+                    "Float32 forward/backward output length must match the input length.", "output");
+            }
+        }
+
         internal float[] Apply(ReadOnlySpan<float> input, bool groupInSixes = false)
         {
             if (input.IsEmpty)
@@ -110,7 +169,7 @@ public static partial class SosFilter
             extended.Slice(edge, input.Length).CopyTo(output);
         }
 
-        private void Filter(Span<float> values, bool groupInSixes)
+        internal void Filter(Span<float> values, bool groupInSixes)
             => ApplyForwardBackwardFloat32InPlace(_sections, _initialState, values, groupInSixes);
     }
 }

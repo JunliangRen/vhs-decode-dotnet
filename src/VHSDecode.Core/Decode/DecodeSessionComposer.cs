@@ -8,17 +8,19 @@ namespace VHSDecode.Core.Decode;
 
 internal static class DecodeSessionComposer
 {
-    internal static DecodeSession Compose(DecodeSessionPlan plan, IVhsCudaRealFft? vhsCudaFft)
+    internal static DecodeSession Compose(
+        DecodeSessionPlan plan, IVhsCudaRealFft? vhsCudaFft, bool useOwnedVhsSosPlans = false)
     {
         IRfSampleLoader loader = OpenInput(plan.Source, out bool verifiedWrappedInput);
-        return Compose(plan, loader, verifiedWrappedInput, vhsCudaFft);
+        return Compose(plan, loader, verifiedWrappedInput, vhsCudaFft, useOwnedVhsSosPlans);
     }
 
     internal static DecodeSession Compose(
         DecodeSessionPlan plan,
         IRfSampleLoader loader,
         bool verifiedExactLaserDiscRfSixInput = false,
-        IVhsCudaRealFft? vhsCudaFft = null)
+        IVhsCudaRealFft? vhsCudaFft = null,
+        bool useOwnedVhsSosPlans = false)
     {
         DecodeSessionSourceSettings source = plan.Source;
         string specName = source.Spec.Name;
@@ -113,7 +115,8 @@ internal static class DecodeSessionComposer
                     && executionOptions.DspBackend == DspBackend.ApproxFast
                     && executionOptions.ApproxPrecision == ApproxPrecision.Aggressive
                     && executionOptions.ApproxResampler == ApproxResampler.CatmullRom4,
-                vhsCudaFft: vhsCudaFft);
+                vhsCudaFft: vhsCudaFft,
+                useOwnedVhsSosPlans: useOwnedVhsSosPlans && specName == "vhs");
             if (executionOptions.ApproxPrecision == ApproxPrecision.Aggressive
                 && !pipeline.UsesApproxFrequencyDomainChroma)
             {

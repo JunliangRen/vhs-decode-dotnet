@@ -9,13 +9,15 @@ public static class DecodeSessionFactory
     public const int DefaultBlockLength = 32 * 1024;
 
     public static DecodeSession Create(ParsedCommand command, int blockLength = DefaultBlockLength)
-        => Create(new FileDecodeRequest(command), blockLength);
+        => Create(new FileDecodeRequest(command), blockLength, enforceVhsFieldClass: true);
 
+    // File and preview requests keep the built filters inside the owning decoder.
     internal static DecodeSession Create(FileDecodeRequest request, int blockLength = DefaultBlockLength)
         => Create(
             request,
             blockLength,
-            enforceVhsFieldClass: true);
+            enforceVhsFieldClass: true,
+            useOwnedVhsSosPlans: true);
 
     internal static DecodeSession CreateForPrivateExactLaserDiscRfSix(ParsedCommand command)
         => Create(new FileDecodeRequest(command), DefaultBlockLength, enforceVhsFieldClass: true,
@@ -32,7 +34,7 @@ public static class DecodeSessionFactory
         }
 
         return Create(new FileDecodeRequest(exactComplementCommand), fft.RealLength, enforceVhsFieldClass: true,
-            vhsCudaFft: fft);
+            vhsCudaFft: fft, useOwnedVhsSosPlans: true);
     }
 
     internal static DecodeSession OpenPreviewSource(
@@ -42,13 +44,15 @@ public static class DecodeSessionFactory
         DecodeSessionPlan plan = DecodeSessionPlanResolver.Resolve(
             request, DefaultBlockLength, enforceVhsFieldClass: true,
             verifyExactLaserDiscRfSixInput: false, usesVhsCudaFft: false);
-        DecodeSession session = DecodeSessionComposer.Compose(plan, vhsCudaFft: null);
+        DecodeSession session = DecodeSessionComposer.Compose(
+            plan, vhsCudaFft: null, useOwnedVhsSosPlans: true);
         source = plan.Source;
         return session;
     }
 
     internal static DecodeSession CreateForPreviewWindow(DecodeSessionSourceSettings source, FileDecodeWindow window)
-        => DecodeSessionComposer.Compose(source.BindWindow(window), vhsCudaFft: null);
+        => DecodeSessionComposer.Compose(
+            source.BindWindow(window), vhsCudaFft: null, useOwnedVhsSosPlans: true);
 
     internal static DecodeSession CreateForRfParameterProbe(
         ParsedCommand command,
@@ -63,12 +67,13 @@ public static class DecodeSessionFactory
         int blockLength,
         bool enforceVhsFieldClass,
         bool verifyExactLaserDiscRfSixInput = false,
-        IVhsCudaRealFft? vhsCudaFft = null)
+        IVhsCudaRealFft? vhsCudaFft = null,
+        bool useOwnedVhsSosPlans = false)
     {
         DecodeSessionPlan plan = DecodeSessionPlanResolver.Resolve(
             request, blockLength, enforceVhsFieldClass,
             verifyExactLaserDiscRfSixInput, vhsCudaFft is not null);
-        return DecodeSessionComposer.Compose(plan, vhsCudaFft);
+        return DecodeSessionComposer.Compose(plan, vhsCudaFft, useOwnedVhsSosPlans);
     }
 
     internal static void ValidateTwentyMspsVhsMode(

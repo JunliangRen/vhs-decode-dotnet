@@ -9,8 +9,11 @@ internal readonly struct VhsRfChromaDecoder(
     bool useChromaAfc,
     bool useApproxFrequencyDomainChroma,
     bool useCurrentChromaShiftDc,
-    IppSos32FilterPool? chromaBurstIppSos)
+    IppSos32FilterPool? chromaBurstIppSos,
+    SosFilter.Float32Plan? chromaSosPlan = null)
 {
+    internal bool UsesManagedSosPlan => chromaSosPlan is not null;
+
     internal readonly record struct BlockPlan(
         bool UseApproxFrequencyDomainChroma,
         bool KeepCompactChroma,
@@ -76,7 +79,8 @@ internal readonly struct VhsRfChromaDecoder(
                         filters,
                         useCurrentChromaShiftDc,
                         reusableDestination,
-                        chromaBurstIppSos))
+                        chromaBurstIppSos,
+                        chromaSosPlan))
             }
             : demodulated with
             {
@@ -90,7 +94,8 @@ internal readonly struct VhsRfChromaDecoder(
                             : input,
                         filters,
                         useCurrentChromaShiftDc,
-                        chromaBurstIppSos)
+                        chromaBurstIppSos,
+                        chromaSosPlan)
             };
     }
 
@@ -98,13 +103,14 @@ internal readonly struct VhsRfChromaDecoder(
         ReadOnlySpan<double> input,
         DecodeFilterSet filters,
         bool useCurrentChromaShiftDc,
-        IppSos32FilterPool? ippFilter)
+        IppSos32FilterPool? ippFilter,
+        SosFilter.Float32Plan? sosPlan)
     {
         bool retainFloat32 = filters.ChromaBurstSos is not null
             && !filters.ChromaBurstUsesDemodulatedVideo;
         double[] chroma = filters.ChromaBurstSos is not null
             ? retainFloat32
-                ? ApplyFloat32SosToDouble(filters.ChromaBurstSos, input, ippFilter)
+                ? ApplyFloat32SosToDouble(filters.ChromaBurstSos, input, ippFilter, sosPlan)
                 : SosFilter.ApplyForwardBackward(filters.ChromaBurstSos, input)
             : FilterRealSignal(
                 PocketFftComplex.ForwardReal(input),
@@ -162,26 +168,19 @@ internal readonly struct VhsRfChromaDecoder(
         DecodeFilterSet filters,
         bool useCurrentChromaShiftDc,
         float[]? destination,
-        IppSos32FilterPool? ippFilter)
+        IppSos32FilterPool? ippFilter,
+        SosFilter.Float32Plan? sosPlan)
     {
         IReadOnlyList<SosSection> chromaBurstSos = filters.ChromaBurstSos
             ?? throw new InvalidOperationException("A float32 chroma burst SOS filter is required.");
-        float[] chroma;
-        if (destination is null)
+        float[] chroma = destination ?? (input.IsEmpty ? [] : new float[input.Length]);
+        if (sosPlan is null)
         {
-            chroma = SosFilter.ApplyForwardBackwardFloat32ToSingle(
-                chromaBurstSos,
-                input,
-                ippFilter: ippFilter);
+            SosFilter.ApplyForwardBackwardFloat32ToSingle(chromaBurstSos, input, chroma, ippFilter: ippFilter);
         }
         else
         {
-            SosFilter.ApplyForwardBackwardFloat32ToSingle(
-                chromaBurstSos,
-                input,
-                destination,
-                ippFilter: ippFilter);
-            chroma = destination;
+            sosPlan.ApplyToSingle(input, chroma);
         }
 
         return useCurrentChromaShiftDc
@@ -196,14 +195,19 @@ internal readonly struct VhsRfChromaDecoder(
     private static double[] ApplyFloat32SosToDouble(
         IReadOnlyList<SosSection> sections,
         ReadOnlySpan<double> input,
-        IppSos32FilterPool? ippFilter)
+        IppSos32FilterPool? ippFilter,
+        SosFilter.Float32Plan? sosPlan)
     {
         var output = new double[input.Length];
-        SosFilter.ApplyForwardBackwardFloat32(
-            sections,
-            input,
-            output,
-            ippFilter: ippFilter);
+        if (sosPlan is null)
+        {
+            SosFilter.ApplyForwardBackwardFloat32(sections, input, output, ippFilter: ippFilter);
+        }
+        else
+        {
+            sosPlan.ApplyToDouble(input, output);
+        }
+
         return output;
     }
 

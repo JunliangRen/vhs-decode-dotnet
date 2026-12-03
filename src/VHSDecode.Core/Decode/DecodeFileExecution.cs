@@ -129,7 +129,7 @@ internal sealed class DecodeFileExecution(
             && DecodeRunner.HasStandardLaserDiscReadAheadOptions(command);
         DecodeSession session = considerExactRfSix
             ? DecodeSessionFactory.CreateForPrivateExactLaserDiscRfSix(command)
-            : DecodeSessionFactory.Create(command);
+            : DecodeSessionFactory.Create(new FileDecodeRequest(command));
         try
         {
             if (session.Spec.Name == "ld"
