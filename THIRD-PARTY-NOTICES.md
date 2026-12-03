@@ -60,7 +60,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## NumPy
 
-`VHSDecode.Core.Dsp.IirFilterDesign`, `NumpyComplexMath`,
+`VHSDecode.Core.Dsp.IirFilterDesign`, `ScipyIirCompatibility`,
+`NumpyComplexMath`,
 `NumpyComplex64Fft`, `NumpyReduction`, and the
 NumPy-compatible magnitude path in
 `VHSDecode.Core.HiFi.HiFiDropoutCompensator` contain modified C# adaptations
@@ -73,7 +74,8 @@ text is in `third_party/licenses/numpy-LICENSE.txt`.
 
 ## SciPy
 
-`VHSDecode.Core.Dsp.IirFilterDesign`,
+`VHSDecode.Core.Dsp.IirFilterDesign`, `ChebyshevIirDesign`,
+`IirPoleZeroDesign`, `IirFrequencyResponse`, `ScipyIirCompatibility`,
 `VHSDecode.Core.Dsp.ScipyCubicNotAKnotInterpolator`,
 `VHSDecode.Core.HiFi.SciPyPeakFinder`, and the STFT, ISTFT, temporal-filter,
 and mask-convolution paths in `HiFiSpectralNoiseReduction` contain modified

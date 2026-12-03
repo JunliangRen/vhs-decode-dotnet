@@ -30,7 +30,7 @@ public readonly record struct SosSection(
 
 public static partial class SosFilter
 {
-    private readonly record struct FloatSosSection(
+    internal readonly record struct FloatSosSection(
         float B0,
         float B1,
         float B2,
@@ -670,11 +670,6 @@ public static partial class SosFilter
         int? padLength = null)
         => ApplyForwardBackwardFloat32(sections, input, padLength, groupInSixes: false);
 
-    internal static float[] ApplyForwardBackwardFloat32InGroupsOfSix(
-        IReadOnlyList<SosSection> sections,
-        ReadOnlySpan<float> input)
-        => ApplyForwardBackwardFloat32(sections, input, padLength: null, groupInSixes: true);
-
     private static float[] ApplyForwardBackwardFloat32(
         IReadOnlyList<SosSection> sections,
         ReadOnlySpan<float> input,
@@ -744,10 +739,20 @@ public static partial class SosFilter
         Span<float> zi = floatSections.Length <= MaxStackSections
             ? stackalloc float[stateLength]
             : new float[stateLength];
-        Span<float> scaledZi = floatSections.Length <= MaxStackSections
-            ? stackalloc float[stateLength]
-            : new float[stateLength];
         SteadyStateInitialConditionsFloat32(floatSections, zi);
+        ApplyForwardBackwardFloat32InPlace(floatSections, zi, values, groupInSixes);
+    }
+
+    private static void ApplyForwardBackwardFloat32InPlace(
+        ReadOnlySpan<FloatSosSection> floatSections,
+        ReadOnlySpan<float> zi,
+        Span<float> values,
+        bool groupInSixes)
+    {
+        const int MaxStackSections = 32;
+        Span<float> scaledZi = floatSections.Length <= MaxStackSections
+            ? stackalloc float[zi.Length]
+            : new float[zi.Length];
         ScaleInitialConditionsFloat32(zi, values[0], scaledZi);
         const int GroupSize = 6;
         if (!groupInSixes || floatSections.Length <= GroupSize)

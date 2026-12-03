@@ -519,12 +519,14 @@ public sealed class HiFiCompatibilityTests
         float[] first = CreateDeterministicFloatInput(8205);
         float[] second = first.Reverse().ToArray();
 
-        var stereo = SosFilter.TryApplyForwardBackwardFloat32Stereo(left, right, first);
+        var leftPlan = new SosFilter.Float32Plan(left);
+        var rightPlan = new SosFilter.Float32Plan(right);
+        var stereo = SosFilter.TryApplyForwardBackwardFloat32Stereo(leftPlan, rightPlan, first);
         Assert.True(stereo.HasValue);
         Check(left, first, stereo.Value.Left);
         Check(right, first, stereo.Value.Right);
 
-        var pair = SosFilter.TryApplyForwardBackwardFloat32StereoPair(left, right, first, second);
+        var pair = SosFilter.TryApplyForwardBackwardFloat32StereoPair(leftPlan, rightPlan, first, second);
         Assert.True(pair.HasValue);
         Check(left, first, pair.Value.First.Left);
         Check(right, first, pair.Value.First.Right);

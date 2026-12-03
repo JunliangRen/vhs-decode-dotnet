@@ -21,7 +21,7 @@ internal sealed class IppSos32FilterPool : IDisposable
     {
         _sections = sections;
         _maximumRetainedContexts = maximumRetainedContexts;
-        _steadyState = CreateSteadyState(sections);
+        _steadyState = SosFilter.CreateFloat32InitialState(sections);
     }
 
     internal int RetainedContextCount => Volatile.Read(ref _retainedContextCount);
@@ -142,37 +142,6 @@ internal sealed class IppSos32FilterPool : IDisposable
             Interlocked.Decrement(ref _retainedContextCount);
             popped.Dispose();
         }
-    }
-
-    private static float[] CreateSteadyState(IReadOnlyList<SosSection> sections)
-    {
-        var result = new float[checked(sections.Count * 2)];
-        float scale = 1.0F;
-        for (int index = 0; index < sections.Count; index++)
-        {
-            SosSection source = sections[index];
-            float b0 = (float)source.B0;
-            float b1 = (float)source.B1;
-            float b2 = (float)source.B2;
-            float a0 = (float)source.A0;
-            float a1 = (float)source.A1;
-            float a2 = (float)source.A2;
-            float firstTerm = b1 - (a1 * b0);
-            float secondTerm = b2 - (a2 * b0);
-            float numeratorSum = (0.0F + firstTerm) + secondTerm;
-            float denominatorSum = (1.0F + a1) + a2;
-            float z0 = numeratorSum / denominatorSum;
-            float z1 = ((1.0F + a1) * z0) - firstTerm;
-            int stateOffset = index * 2;
-            result[stateOffset] = scale * z0;
-            result[stateOffset + 1] = scale * z1;
-
-            float numeratorDc = ((0.0F + b0) + b1) + b2;
-            float denominatorDc = ((0.0F + a0) + a1) + a2;
-            scale *= numeratorDc / denominatorDc;
-        }
-
-        return result;
     }
 
     private static void ScaleInitialConditions(
