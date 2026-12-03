@@ -17,20 +17,20 @@ public static partial class SosFilter
         Vector128<float> A1, Vector128<float> A2);
 
     internal static (float[] Left, float[] Right)? TryApplyForwardBackwardFloat32Stereo(
-        IReadOnlyList<SosSection> left,
-        IReadOnlyList<SosSection> right,
+        Float32Plan left,
+        Float32Plan right,
         ReadOnlySpan<float> input)
     {
-        int sectionCount = left.Count;
+        int sectionCount = left.Sections.Length;
         int tail = sectionCount % StereoGroupSize;
-        if (!Sse2.IsSupported || input.IsEmpty || sectionCount != right.Count
+        if (!Sse2.IsSupported || input.IsEmpty || sectionCount != right.Sections.Length
             || sectionCount is < 1 or > 32 || tail is not (0 or StereoTailSize))
         {
             return null;
         }
 
-        int edge = DefaultPadLength(left);
-        if (edge != DefaultPadLength(right) || input.Length <= edge)
+        int edge = left.PadLength;
+        if (edge != right.PadLength || input.Length <= edge)
         {
             return null;
         }
@@ -49,11 +49,8 @@ public static partial class SosFilter
                 return null;
             }
 
-            Span<FloatSosSection> leftSections = stackalloc FloatSosSection[sectionCount];
-            Span<FloatSosSection> rightSections = stackalloc FloatSosSection[sectionCount];
-            ConvertToFloat32(left, leftSections);
-            ConvertToFloat32(right, rightSections);
-
+            ReadOnlySpan<FloatSosSection> leftSections = left.Sections;
+            ReadOnlySpan<FloatSosSection> rightSections = right.Sections;
             Span<StereoSosSection> sections = stackalloc StereoSosSection[sectionCount];
             for (int i = 0; i < sectionCount; i++)
             {
@@ -64,11 +61,8 @@ public static partial class SosFilter
                     Stereo(l.A1, r.A1), Stereo(l.A2, r.A2));
             }
 
-            Span<float> leftZi = stackalloc float[2 * sectionCount];
-            Span<float> rightZi = stackalloc float[2 * sectionCount];
-            SteadyStateInitialConditionsFloat32(leftSections, leftZi);
-            SteadyStateInitialConditionsFloat32(rightSections, rightZi);
-
+            ReadOnlySpan<float> leftZi = left.InitialState;
+            ReadOnlySpan<float> rightZi = right.InitialState;
             Span<Vector128<float>> state = stackalloc Vector128<float>[2 * sectionCount];
             ScaleStereoState(leftZi, rightZi, samples[0], state);
             ApplyStereoPass(sections, samples, state, backward: false);

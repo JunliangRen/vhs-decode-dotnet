@@ -7,6 +7,7 @@ public sealed class HiFiAfeFilter
     private const int FilterOrder = 22;
     private const double StopAttenuationDb = 220.0;
     private readonly SosSection[] _sections;
+    private readonly SosFilter.Float32Plan _filter;
 
     public HiFiAfeFilter(
         int sampleRateHz,
@@ -37,6 +38,7 @@ public sealed class HiFiAfeFilter
             carrierHz - bandPassHalfWidthHz,
             carrierHz + bandPassHalfWidthHz,
             sampleRateHz);
+        _filter = new SosFilter.Float32Plan(_sections);
     }
 
     public int SampleRateHz { get; }
@@ -45,15 +47,15 @@ public sealed class HiFiAfeFilter
     public ReadOnlyMemory<SosSection> Sections => _sections;
 
     public float[] Apply(ReadOnlySpan<float> input)
-        => SosFilter.ApplyForwardBackwardFloat32InGroupsOfSix(_sections, input);
+        => _filter.Apply(input, groupInSixes: true);
 
     internal (float[] Left, float[] Right)? TryApplyStereo(
         HiFiAfeFilter right, ReadOnlySpan<float> input)
-        => SosFilter.TryApplyForwardBackwardFloat32Stereo(_sections, right._sections, input);
+        => SosFilter.TryApplyForwardBackwardFloat32Stereo(_filter, right._filter, input);
 
     internal ((float[] Left, float[] Right) First, (float[] Left, float[] Right) Second)?
         TryApplyStereoPair(HiFiAfeFilter right, ReadOnlySpan<float> first, ReadOnlySpan<float> second)
-        => SosFilter.TryApplyForwardBackwardFloat32StereoPair(_sections, right._sections, first, second);
+        => SosFilter.TryApplyForwardBackwardFloat32StereoPair(_filter, right._filter, first, second);
 
     public static (HiFiAfeFilter Left, HiFiAfeFilter Right) FromPlan(HiFiDecodePlan plan)
     {

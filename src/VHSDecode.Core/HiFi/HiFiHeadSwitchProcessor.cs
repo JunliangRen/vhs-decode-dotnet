@@ -24,6 +24,7 @@ internal sealed class HiFiHeadSwitchProcessor
     private const double InterpolationPaddingSeconds = 35e-6;
     private const double NeighborRangeSeconds = 200e-6;
     private readonly SosSection[] _sections;
+    private readonly SosFilter.Float32Plan _filter;
 
     internal HiFiHeadSwitchProcessor(int sampleRateHz, double fieldRateHz)
     {
@@ -44,6 +45,7 @@ internal sealed class HiFiHeadSwitchProcessor
             FilterStopAttenuationDb,
             FilterCutoffHz,
             sampleRateHz);
+        _filter = new SosFilter.Float32Plan(_sections);
     }
 
     internal int SampleRateHz { get; }
@@ -52,7 +54,7 @@ internal sealed class HiFiHeadSwitchProcessor
 
     internal HiFiHeadSwitchDetection Detect(ReadOnlySpan<float> audio)
     {
-        float[] filtered = SosFilter.ApplyForwardBackwardFloat32(_sections, audio);
+        float[] filtered = _filter.Apply(audio);
         var absolute = new float[filtered.Length];
         for (int i = 0; i < absolute.Length; i++)
         {

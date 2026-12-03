@@ -15,21 +15,21 @@ public static partial class SosFilter
 
     internal static ((float[] Left, float[] Right) First, (float[] Left, float[] Right) Second)?
         TryApplyForwardBackwardFloat32StereoPair(
-            IReadOnlyList<SosSection> left,
-            IReadOnlyList<SosSection> right,
+            Float32Plan left,
+            Float32Plan right,
             ReadOnlySpan<float> first,
             ReadOnlySpan<float> second)
     {
-        int sectionCount = left.Count;
+        int sectionCount = left.Sections.Length;
         int tail = sectionCount % StereoGroupSize;
-        if (!Sse2.IsSupported || first.Length != second.Length || sectionCount != right.Count
+        if (!Sse2.IsSupported || first.Length != second.Length || sectionCount != right.Sections.Length
             || sectionCount is < 1 or > 32 || tail is not (0 or StereoTailSize))
         {
             return null;
         }
 
-        int edge = DefaultPadLength(left);
-        if (edge != DefaultPadLength(right) || first.Length <= edge
+        int edge = left.PadLength;
+        if (edge != right.PadLength || first.Length <= edge
             || first.Length > MaximumStereoPairSamples - 2 * edge)
         {
             return null;
@@ -40,10 +40,8 @@ public static partial class SosFilter
         WriteOddExtensionEdgesFloat32(first, firstEdges[..edge], firstEdges[edge..]);
         WriteOddExtensionEdgesFloat32(second, secondEdges[..edge], secondEdges[edge..]);
 
-        Span<FloatSosSection> leftSections = stackalloc FloatSosSection[sectionCount];
-        Span<FloatSosSection> rightSections = stackalloc FloatSosSection[sectionCount];
-        ConvertToFloat32(left, leftSections);
-        ConvertToFloat32(right, rightSections);
+        ReadOnlySpan<FloatSosSection> leftSections = left.Sections;
+        ReadOnlySpan<FloatSosSection> rightSections = right.Sections;
         Span<StereoSosSection> sections = stackalloc StereoSosSection[sectionCount];
         for (int i = 0; i < sectionCount; i++)
         {
@@ -54,10 +52,8 @@ public static partial class SosFilter
                 RepeatStereo(l.A1, r.A1), RepeatStereo(l.A2, r.A2));
         }
 
-        Span<float> leftZi = stackalloc float[2 * sectionCount];
-        Span<float> rightZi = stackalloc float[2 * sectionCount];
-        SteadyStateInitialConditionsFloat32(leftSections, leftZi);
-        SteadyStateInitialConditionsFloat32(rightSections, rightZi);
+        ReadOnlySpan<float> leftZi = left.InitialState;
+        ReadOnlySpan<float> rightZi = right.InitialState;
         Span<Vector128<float>> initial = stackalloc Vector128<float>[2 * sectionCount];
         Span<Vector128<float>> state = stackalloc Vector128<float>[2 * sectionCount];
         Vector128<float> head = PackTwoInputs(
