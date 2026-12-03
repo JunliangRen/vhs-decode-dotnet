@@ -1,5 +1,4 @@
 using VHSDecode.Core.Decode;
-using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.CudaFast;
 
 namespace VHSDecode.Preview;
@@ -13,11 +12,8 @@ internal sealed class PreviewWindowSource(
     PreviewTimeline timeline,
     PreviewMediaInfo mediaInfo,
     PreviewEncoderBackend encoderBackend,
-    CudaFastPreviewDecodeSession? cudaSession,
-    DecodeFilterSet? startupFilters) : IDisposable
+    CudaFastPreviewDecodeSession? cudaSession) : IDisposable
 {
-    private DecodeFilterSet? _firstWindowFilters = startupFilters;
-
     internal bool CudaFastEnabled => cudaSession is not null;
 
     internal PreviewSegmentWindow Generate(
@@ -75,8 +71,7 @@ internal sealed class PreviewWindowSource(
     {
         FileDecodeWindow window = FileDecodeWindow.FromSeconds(
             plan.DecodeStartSeconds, sourceSampleRateHz, plan.RequestedDecodeFrames);
-        DecodeFilterSet? filters = Interlocked.Exchange(ref _firstWindowFilters, null);
-        return DecodeSessionFactory.CreateForPreviewWindow(sourceSettings, window, filters);
+        return DecodeSessionFactory.CreateForPreviewWindow(sourceSettings, window);
     }
 
     private PreviewSegmentWindow GenerateCudaWindow(
@@ -101,9 +96,5 @@ internal sealed class PreviewWindowSource(
             cancellationToken);
     }
 
-    public void Dispose()
-    {
-        Interlocked.Exchange(ref _firstWindowFilters, null);
-        cudaSession?.Dispose();
-    }
+    public void Dispose() => cudaSession?.Dispose();
 }

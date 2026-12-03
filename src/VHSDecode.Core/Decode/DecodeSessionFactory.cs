@@ -47,9 +47,8 @@ public static class DecodeSessionFactory
         return session;
     }
 
-    internal static DecodeSession CreateForPreviewWindow(
-        DecodeSessionSourceSettings source, FileDecodeWindow window, DecodeFilterSet? preparedFilters = null)
-        => DecodeSessionComposer.Compose(source.BindWindow(window, preparedFilters), vhsCudaFft: null);
+    internal static DecodeSession CreateForPreviewWindow(DecodeSessionSourceSettings source, FileDecodeWindow window)
+        => DecodeSessionComposer.Compose(source.BindWindow(window), vhsCudaFft: null);
 
     internal static DecodeSession CreateForRfParameterProbe(
         ParsedCommand command,
