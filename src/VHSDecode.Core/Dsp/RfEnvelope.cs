@@ -63,7 +63,8 @@ internal static class RfEnvelope
         IReadOnlyList<SosSection> envelopeFilter,
         Span<double> rawEnvelope,
         double[]? destination = null,
-        IppSos32FilterPool? ippFilter = null)
+        IppSos32FilterPool? ippFilter = null,
+        SosFilter.Float32Plan? sosPlan = null)
     {
         if (filteredReal.IsEmpty)
         {
@@ -79,11 +80,14 @@ internal static class RfEnvelope
         }
 
         FillVhsRawEnvelope(filteredReal, rawEnvelope);
-        SosFilter.ApplyForwardBackwardFloat32(
-            envelopeFilter,
-            rawEnvelope,
-            envelope,
-            ippFilter: ippFilter);
+        if (sosPlan is null)
+        {
+            SosFilter.ApplyForwardBackwardFloat32(envelopeFilter, rawEnvelope, envelope, ippFilter: ippFilter);
+        }
+        else
+        {
+            sosPlan.ApplyToDouble(rawEnvelope, envelope);
+        }
         return envelope;
     }
 
@@ -92,7 +96,8 @@ internal static class RfEnvelope
         IReadOnlyList<SosSection> envelopeFilter,
         Span<float> rawEnvelope,
         double[]? destination = null,
-        IppSos32FilterPool? ippFilter = null)
+        IppSos32FilterPool? ippFilter = null,
+        SosFilter.Float32Plan? sosPlan = null)
     {
         if (filteredReal.IsEmpty)
         {
@@ -108,11 +113,14 @@ internal static class RfEnvelope
         }
 
         FillVhsRawEnvelope(filteredReal, rawEnvelope);
-        SosFilter.ApplyForwardBackwardFloat32(
-            envelopeFilter,
-            rawEnvelope,
-            envelope,
-            ippFilter: ippFilter);
+        if (sosPlan is null)
+        {
+            SosFilter.ApplyForwardBackwardFloat32(envelopeFilter, rawEnvelope, envelope, ippFilter: ippFilter);
+        }
+        else
+        {
+            sosPlan.ApplyToDouble(rawEnvelope, envelope);
+        }
         return envelope;
     }
 

@@ -31,6 +31,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
     private readonly bool _useNumpyComplexVhsAnalytic;
     private readonly IppSos32FilterPool? _chromaBurstIppSos;
     private readonly IppSos32FilterPool? _vhsEnvelopeIppSos;
+    private readonly SosFilter.Float32Plan? _vhsEnvelopeSosPlan;
     private readonly RfStreamOutputBufferPool _streamOutputPool;
 
     public RfBlockDecodePipeline(
@@ -80,7 +81,8 @@ public sealed class RfBlockDecodePipeline : IDisposable
         bool useDirectStreamOutputBufferLease = false,
         bool useApproxFrequencyDomainChroma = false,
         IVhsCudaRealFft? vhsCudaFft = null,
-        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null)
+        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null,
+        bool useOwnedVhsSosPlans = false)
     {
         _loader = loader;
         _filters = filters;
@@ -145,12 +147,27 @@ public sealed class RfBlockDecodePipeline : IDisposable
             _vhsEnvelopeIppSos = IppSos32FilterPool.TryCreate(filters.VhsEnvelopeSos);
         }
 
+        if (useOwnedVhsSosPlans && _vhsEnvelopeIppSos is null && filters.VhsEnvelopeSos is { } envelopeSos)
+        {
+            _vhsEnvelopeSosPlan = new SosFilter.Float32Plan(envelopeSos);
+        }
+
+        SosFilter.Float32Plan? chromaSosPlan = useOwnedVhsSosPlans
+            && _chromaBurstIppSos is null
+            && !_useApproxFrequencyDomainChroma
+            && !_filterOptions.UseChromaAfc
+            && !filters.ChromaBurstUsesDemodulatedVideo
+            && filters.CurrentChromaBlockGain is null
+            && filters.ChromaBurstSos is { } chromaSos
+                ? new SosFilter.Float32Plan(chromaSos)
+                : null;
         _vhsChroma = new VhsRfChromaDecoder(
             filters,
             _filterOptions.UseChromaAfc,
             _useApproxFrequencyDomainChroma,
             upstreamBehaviorProfile == UpstreamBehaviorProfile.Current,
-            _chromaBurstIppSos);
+            _chromaBurstIppSos,
+            chromaSosPlan);
     }
 
     public IRfInputProcessor? InputProcessor => _inputProcessor;
@@ -260,6 +277,10 @@ public sealed class RfBlockDecodePipeline : IDisposable
         _demodulator.IsVhsInverseCompanionSchedulerCreated;
 
     internal bool UsesIppVhsEnvelopeSos => _vhsEnvelopeIppSos is not null;
+
+    internal bool UsesManagedVhsEnvelopeSosPlan => _vhsEnvelopeSosPlan is not null;
+
+    internal bool UsesManagedVhsChromaSosPlan => _vhsChroma.UsesManagedSosPlan;
 
     internal int CreatedIppVhsEnvelopeSosContextCount =>
         _vhsEnvelopeIppSos?.CreatedContextCount ?? 0;
@@ -524,6 +545,7 @@ public sealed class RfBlockDecodePipeline : IDisposable
                 useNumpyComplexVhsAnalytic: _useNumpyComplexVhsAnalytic,
                 outputBuffers: streamOutputBuffers?.Demodulated,
                 vhsEnvelopeIppFilter: _vhsEnvelopeIppSos,
+                vhsEnvelopeSosPlan: _vhsEnvelopeSosPlan,
                 ownedInput: input,
                 ownedRfVideoFilter: _filters.RfVideo,
                 ownedRfMtfFilter: rfMtfOverride ?? _filters.RfMtf,

@@ -37,6 +37,7 @@ public sealed partial class RfDemodulator
         bool useNumpyComplexVhsAnalytic,
         RfDemodulatedBlockOutputBuffers? outputBuffers = null,
         IppSos32FilterPool? vhsEnvelopeIppFilter = null,
+        SosFilter.Float32Plan? vhsEnvelopeSosPlan = null,
         double[]? ownedInput = null,
         Complex[]? ownedRfVideoFilter = null,
         Complex[]? ownedRfMtfFilter = null,
@@ -577,14 +578,16 @@ public sealed partial class RfDemodulator
                     vhsEnvelopeFilter!,
                     residentApprox.RealOutput,
                     reusableEnvelope,
-                    vhsEnvelopeIppFilter)
+                    vhsEnvelopeIppFilter,
+                    vhsEnvelopeSosPlan)
             : vhsEnvelopeSource is not null && vhsEnvelopeFilter is not null
                 ? BuildVhsEnvelope(
                     vhsEnvelopeSource.AsSpan(0, input.Length),
                     vhsEnvelopeFilter,
                     vhsRealFftWorkspace!.RawEnvelope.AsSpan(0, input.Length),
                     reusableEnvelope,
-                    vhsEnvelopeIppFilter)
+                    vhsEnvelopeIppFilter,
+                    vhsEnvelopeSosPlan)
             : vhsAnalyticComponentsReady
                 ? BuildAnalyticMagnitudeEnvelope(
                         vhsRfFilteredReal!.AsSpan(0, input.Length),
