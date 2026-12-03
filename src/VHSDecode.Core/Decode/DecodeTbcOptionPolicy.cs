@@ -32,7 +32,7 @@ internal static class DecodeTbcOptionPolicy
             IsExportRawTbc(command),
             isCvbs && (BoolValueOrDefault(command, "cvbs_50ohms") || restoreVhdCvbsLuma),
             restoreVhdCvbsLuma,
-            TbcFieldPipelineFactory.ReadActiveVideoStartUs(command.Spec.Name, profile, parameters));
+            TbcFieldDecodePipeline.ReadActiveVideoStartUs(command.Spec.Name, profile, parameters));
     }
 
     private static HSyncRefineOptions BuildHSyncRefineOptions(ParsedCommand command)

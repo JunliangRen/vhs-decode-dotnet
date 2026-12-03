@@ -178,7 +178,7 @@ internal static class DecodeSessionComposer
                 UseCvbsReceiver = tbc.UseCvbsReceiver,
                 CaptureCvbsBlanking = tbc.RestoreVhdCvbsLuma
             };
-            tbcFieldDecoder = TbcFieldPipelineFactory.Create(
+            tbcFieldDecoder = TbcFieldDecodePipeline.CreateConfigured(
                 specName, system, parameters, sampleRateHz, blockCut, filters, filterOptions,
                 tbcFrameSpec, tbcRenderer, videoOutput,
                 new TbcFieldPipelineOptions(
