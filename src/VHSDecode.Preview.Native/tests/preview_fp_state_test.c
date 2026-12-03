@@ -65,20 +65,44 @@ static bool expect_handle(preview_handle *handle, bool valid, preview_close_fn c
 
 static bool check_open_contract(preview_open_rf_fn open_v8, preview_open_rf_fn open_v9,
                                 preview_open_cvbs_fn open_cvbs, preview_close_fn close) {
+    static const uint32_t video_rates[] = {20000000u, 40000000u};
+    static const uint32_t vhs_hifi_rates[] = {8000000u, 8192000u, 10000000u, 20000000u, 40000000u};
+    for (int pal = 0; pal <= 1; ++pal) {
+        for (int source = 0; source <= 10; ++source) {
+            for (size_t i = 0; i < sizeof(video_rates) / sizeof(video_rates[0]); ++i) {
+                const bool supported_v9 = source != 10 || pal != 0;
+                if (!expect_handle(open_v8(source, pal, 1, video_rates[i], 0), true, close) ||
+                    !expect_handle(open_v9(source, pal, 1, video_rates[i], 0), supported_v9, close)) {
+                    fprintf(stderr, "Unexpected video open result for wire source %d, PAL %d, rate %u\n",
+                            source, pal, (unsigned)video_rates[i]);
+                    return false;
+                }
+            }
+        }
+        for (size_t i = 0; i < sizeof(vhs_hifi_rates) / sizeof(vhs_hifi_rates[0]); ++i)
+            if (!expect_handle(open_v9(0, pal, 0, vhs_hifi_rates[i], 1), true, close)) return false;
+        for (size_t i = 0; i < sizeof(video_rates) / sizeof(video_rates[0]); ++i) {
+            if (!expect_handle(open_cvbs(pal, 0, video_rates[i], 0), true, close) ||
+                !expect_handle(open_cvbs(pal, 1, video_rates[i], 1), true, close)) return false;
+        }
+    }
     /* v8 deliberately retains the legacy default for unknown source numbers. */
     return expect_handle(open_v8(99, 0, 0, 20000000u, 0), true, close)
+        && expect_handle(open_v8(-1, 1, 0, 20000000u, -1), true, close)
         && expect_handle(open_v8(0, 0, 0, 20000000u, 99), true, close)
         && expect_handle(open_v9(0, 0, 0, 20000000u, -1), true, close)
         && expect_handle(open_v8(0, 1, 0, 8000000u, 1), true, close)
         && expect_handle(open_v9(0, 0, 0, 10000000u, 1), true, close)
         && expect_handle(open_v9(99, 0, 0, 20000000u, 0), false, close)
+        && expect_handle(open_v9(-1, 1, 0, 20000000u, 0), false, close)
         && expect_handle(open_v9(10, 0, 0, 20000000u, 0), false, close)
         && expect_handle(open_v9(10, 1, 0, 20000000u, 5), false, close)
         && expect_handle(open_v9(10, 1, 0, 20000000u, 99), false, close)
         && expect_handle(open_v9(10, 1, 0, 20000000u, 3), true, close)
         && expect_handle(open_v9(10, 1, 0, 20000000u, 4), true, close)
-        && expect_handle(open_cvbs(0, 0, 10000000u, 1), false, close)
-        && expect_handle(open_cvbs(1, 1, 40000000u, 1), true, close);
+        && expect_handle(open_v9(10, 1, 0, 20000000u, 6), false, close)
+        && expect_handle(open_v9(0, 1, 0, 12000000u, 1), false, close)
+        && expect_handle(open_cvbs(0, 0, 10000000u, 1), false, close);
 }
 
 static int check_library(const char *path) {

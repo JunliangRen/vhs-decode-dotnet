@@ -1,5 +1,9 @@
 using VHSDecode.Preview;
 using Xunit;
+using Audio = VHSDecode.Preview.PreviewAudioTrack;
+using Beta = VHSDecode.Preview.BetamaxVideoProfile;
+using Signal = VHSDecode.Preview.PreviewSourceFormat;
+using Standard = VHSDecode.Preview.PreviewVideoStandard;
 
 namespace VHSDecode.Tests;
 
@@ -32,6 +36,80 @@ public sealed class RealtimePreviewSessionPlanTests
         Assert.False(plan.IsCvbs);
         Assert.True(plan.HasVideo);
         Assert.Equal(track != PreviewAudioTrack.None, plan.HasAudio);
+    }
+
+    [Fact]
+    public void CapabilityAndSessionPlanMatchTheCompleteWireMatrix()
+    {
+        var rows = new[]
+        {
+            (Signal.Vhs, Standard.Ntsc, Beta.Standard, Audio.None, 0),
+            (Signal.Vhs, Standard.Pal, Beta.Standard, Audio.None, 0),
+            (Signal.Vhs, Standard.Ntsc, Beta.Standard, Audio.VhsHiFi, 0),
+            (Signal.Vhs, Standard.Pal, Beta.Standard, Audio.VhsHiFi, 0),
+            (Signal.LaserDisc, Standard.Ntsc, Beta.Standard, Audio.None, 3),
+            (Signal.LaserDisc, Standard.Ntsc, Beta.Standard, Audio.LaserDiscAnalog, 3),
+            (Signal.LaserDisc, Standard.Ntsc, Beta.Standard, Audio.LaserDiscDigitalPcm, 3),
+            (Signal.LaserDisc, Standard.Ntsc, Beta.Standard, Audio.LaserDiscDts, 3),
+            (Signal.LaserDisc, Standard.Ntsc, Beta.Standard, Audio.LaserDiscAc3Rf, 3),
+            (Signal.LaserDisc, Standard.Pal, Beta.Standard, Audio.None, 10),
+            (Signal.LaserDisc, Standard.Pal, Beta.Standard, Audio.LaserDiscAnalog, 10),
+            (Signal.LaserDisc, Standard.Pal, Beta.Standard, Audio.LaserDiscDigitalPcm, 10),
+            (Signal.Betamax, Standard.Pal, Beta.Standard, Audio.None, 1),
+            (Signal.Betamax, Standard.Ntsc, Beta.Standard, Audio.None, 1),
+            (Signal.Betamax, Standard.Ntsc, Beta.Standard, Audio.BetamaxHiFi, 2),
+            (Signal.Betamax, Standard.Ntsc, Beta.HiFi, Audio.None, 2),
+            (Signal.Betamax, Standard.Ntsc, Beta.HiFi, Audio.BetamaxHiFi, 2),
+            (Signal.Betamax, Standard.Ntsc, Beta.SuperBeta, Audio.None, 5),
+            (Signal.Betamax, Standard.Ntsc, Beta.SuperBetaHiFi, Audio.None, 6),
+            (Signal.Betamax, Standard.Ntsc, Beta.SuperBetaHiFi, Audio.BetamaxHiFi, 6),
+            (Signal.Betamax, Standard.Ntsc, Beta.EdBeta, Audio.None, 9),
+            (Signal.Betamax, Standard.Ntsc, Beta.EdBeta, Audio.BetamaxHiFi, 9),
+            (Signal.Cvbs, Standard.Pal, Beta.Standard, Audio.None, 0),
+            (Signal.Cvbs, Standard.Ntsc, Beta.Standard, Audio.None, 0),
+            (Signal.SVhs, Standard.Pal, Beta.Standard, Audio.None, 4),
+            (Signal.SVhs, Standard.Ntsc, Beta.Standard, Audio.None, 4),
+            (Signal.SecamVhs, Standard.Pal, Beta.Standard, Audio.None, 7),
+            (Signal.SecamVhs, Standard.Secam, Beta.Standard, Audio.None, 7),
+            (Signal.MesecamVhs, Standard.Pal, Beta.Standard, Audio.None, 8),
+            (Signal.MesecamVhs, Standard.Secam, Beta.Standard, Audio.None, 8)
+        };
+        int[] videoRates = [20_000_000, 40_000_000];
+        int[] vhsAudioRates = [8_000_000, 8_192_000, 10_000_000, 20_000_000, 40_000_000];
+        var expected = new Dictionary<RealtimePreviewCombination, int>();
+        foreach (var (source, standard, profile, track, wire) in rows)
+            foreach (int rate in track == Audio.VhsHiFi ? vhsAudioRates : videoRates)
+                expected.Add(new(source, standard, rate, profile, track), wire);
+
+        IReadOnlyList<RealtimePreviewCombination> combinations = RealtimePreviewCapabilities.SupportedCombinations;
+        Assert.Equal(expected.Count, combinations.Count);
+        Assert.Equal(expected.Count, combinations.Distinct().Count());
+        Assert.All(combinations, combination => Assert.Contains(combination, expected.Keys));
+
+        int[] candidateRates = [.. vhsAudioRates, 32_000_000];
+        foreach (Signal source in Enum.GetValues<Signal>())
+        foreach (Standard standard in Enum.GetValues<Standard>())
+        foreach (Beta profile in Enum.GetValues<Beta>())
+        foreach (Audio track in Enum.GetValues<Audio>())
+        foreach (int rate in candidateRates)
+        {
+            var combination = new RealtimePreviewCombination(source, standard, rate, profile, track);
+            var options = new RealtimePreviewOptions(source, standard, rate)
+            {
+                BetamaxProfile = profile,
+                AudioTrack = track
+            };
+            bool supported = expected.TryGetValue(combination, out int wire);
+            Assert.True(supported == RealtimePreviewCapabilities.IsSupported(options), combination.ToString());
+            if (!supported)
+                continue;
+
+            RealtimePreviewSessionPlan plan = RealtimePreviewSessionPlan.Resolve(options);
+            Assert.Equal(wire, (int)plan.NativeSource);
+            Assert.Equal(source == Signal.Cvbs, plan.IsCvbs);
+            Assert.Equal(track != Audio.None, plan.HasAudio);
+            Assert.Equal(track != Audio.VhsHiFi, plan.HasVideo);
+        }
     }
 
     [Theory]

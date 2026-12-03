@@ -19,18 +19,18 @@ internal enum RealtimeNativeSource
 internal readonly record struct RealtimePreviewSessionPlan
 {
     private const int HalfBandDelay = 15;
-
-    private RealtimePreviewSessionPlan(RealtimePreviewOptions options, RealtimeNativeSource nativeSource)
+    private RealtimePreviewSessionPlan(RealtimePreviewOptions options, RealtimePreviewRoute route)
     {
         Options = options;
-        NativeSource = nativeSource;
+        NativeSource = route.NativeSource;
+        HasVideo = route.Combination.HasVideo;
     }
 
     internal RealtimePreviewOptions Options { get; }
     internal RealtimeNativeSource NativeSource { get; }
     internal bool IsCvbs => Options.SourceFormat == PreviewSourceFormat.Cvbs;
     internal bool HasAudio => Options.AudioTrack != PreviewAudioTrack.None;
-    internal bool HasVideo => Options.AudioTrack != PreviewAudioTrack.VhsHiFi;
+    internal bool HasVideo { get; }
     internal double FieldsPerSecond => Options.Standard != PreviewVideoStandard.Ntsc ? 50 : 60_000.0 / 1001;
     internal int AudioSampleRateHz =>
         Options.AudioTrack is PreviewAudioTrack.LaserDiscDigitalPcm or PreviewAudioTrack.LaserDiscDts ? 44_100 : 48_000;
@@ -47,27 +47,11 @@ internal readonly record struct RealtimePreviewSessionPlan
         : checked((long)end);
 
     internal static RealtimePreviewSessionPlan Resolve(RealtimePreviewOptions options)
-    {
-        Validate(options);
-        RealtimeNativeSource source = options.SourceFormat switch
-        {
-            PreviewSourceFormat.LaserDisc when options.Standard == PreviewVideoStandard.Pal => RealtimeNativeSource.PalLaserDisc,
-            PreviewSourceFormat.LaserDisc => RealtimeNativeSource.NtscLaserDisc,
-            PreviewSourceFormat.SVhs => RealtimeNativeSource.SVhs,
-            PreviewSourceFormat.SecamVhs => RealtimeNativeSource.SecamVhs,
-            PreviewSourceFormat.MesecamVhs => RealtimeNativeSource.MesecamVhs,
-            PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.EdBeta => RealtimeNativeSource.EdBeta,
-            PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.SuperBeta => RealtimeNativeSource.SuperBeta,
-            PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.SuperBetaHiFi => RealtimeNativeSource.SuperBetaHiFi,
-            PreviewSourceFormat.Betamax when options.BetamaxProfile == BetamaxVideoProfile.HiFi
-                || options.AudioTrack == PreviewAudioTrack.BetamaxHiFi => RealtimeNativeSource.BetamaxHiFi,
-            PreviewSourceFormat.Betamax => RealtimeNativeSource.Betamax,
-            _ => RealtimeNativeSource.Vhs
-        };
-        return new(options, source);
-    }
+        => new(options, ResolveRoute(options));
 
-    internal static void Validate(RealtimePreviewOptions options)
+    internal static void Validate(RealtimePreviewOptions options) => _ = ResolveRoute(options);
+
+    private static RealtimePreviewRoute ResolveRoute(RealtimePreviewOptions options)
     {
         if (!Enum.IsDefined(options.Standard) || !Enum.IsDefined(options.SourceFormat)
             || !Enum.IsDefined(options.Region) || !Enum.IsDefined(options.AudioTrack)
@@ -78,7 +62,8 @@ internal readonly record struct RealtimePreviewSessionPlan
                 "Realtime preview supports 1 to 64 decode threads.");
         if (options.Cvbs50Ohms && options.SourceFormat != PreviewSourceFormat.Cvbs)
             throw new NotSupportedException("The 50 ohm preset requires CVBS input.");
-        if (!RealtimePreviewCapabilities.IsSupported(options))
+        if (!RealtimePreviewCapabilities.TryResolveRoute(options, out RealtimePreviewRoute route))
             throw new NotSupportedException("Unsupported Realtime source, standard, sample rate, Betamax profile or audio track.");
+        return route;
     }
 }
