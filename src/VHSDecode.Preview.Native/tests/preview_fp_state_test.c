@@ -52,6 +52,29 @@ static int check_worker_fp_state(void) {
     return result;
 }
 
+typedef struct preview_handle preview_handle;
+typedef preview_handle *(*preview_open_rf_fn)(int source, int pal, int full, uint32_t rate, int audio);
+typedef preview_handle *(*preview_open_cvbs_fn)(int pal, int full, uint32_t rate, int restore);
+typedef void (*preview_close_fn)(preview_handle *handle);
+
+static bool expect_handle(preview_handle *handle, bool valid, preview_close_fn close) {
+    bool opened = handle != NULL;
+    if (opened) close(handle);
+    return opened == valid;
+}
+
+static bool check_open_contract(preview_open_rf_fn open_v8, preview_open_rf_fn open_v9,
+                                preview_open_cvbs_fn open_cvbs, preview_close_fn close) {
+    /* v8 deliberately retains the legacy default for unknown source numbers. */
+    return expect_handle(open_v8(99, 0, 0, 20000000u, 0), true, close)
+        && expect_handle(open_v9(99, 0, 0, 20000000u, 0), false, close)
+        && expect_handle(open_v9(10, 0, 0, 20000000u, 0), false, close)
+        && expect_handle(open_v9(10, 1, 0, 20000000u, 5), false, close)
+        && expect_handle(open_v9(10, 1, 0, 20000000u, 4), true, close)
+        && expect_handle(open_cvbs(0, 0, 10000000u, 1), false, close)
+        && expect_handle(open_cvbs(1, 1, 40000000u, 1), true, close);
+}
+
 static int check_library(const char *path) {
     static const char *const exported_names[] = {
         "realtime_close", "realtime_enable_signal", "realtime_finish", "realtime_has_dts",
@@ -86,6 +109,21 @@ static int check_library(const char *path) {
 #endif
         fprintf(stderr, "Missing Realtime ABI symbol: %s\n", exported_names[i]);
         if (!result) result = 13;
+    }
+
+    if (!result) {
+#ifdef _WIN32
+        preview_open_rf_fn open_v8 = (preview_open_rf_fn)GetProcAddress(library, "realtime_open_v8");
+        preview_open_rf_fn open_v9 = (preview_open_rf_fn)GetProcAddress(library, "realtime_open_v9");
+        preview_open_cvbs_fn open_cvbs = (preview_open_cvbs_fn)GetProcAddress(library, "realtime_open_cvbs");
+        preview_close_fn close = (preview_close_fn)GetProcAddress(library, "realtime_close");
+#else
+        preview_open_rf_fn open_v8 = (preview_open_rf_fn)dlsym(library, "realtime_open_v8");
+        preview_open_rf_fn open_v9 = (preview_open_rf_fn)dlsym(library, "realtime_open_v9");
+        preview_open_cvbs_fn open_cvbs = (preview_open_cvbs_fn)dlsym(library, "realtime_open_cvbs");
+        preview_close_fn close = (preview_close_fn)dlsym(library, "realtime_close");
+#endif
+        if (!check_open_contract(open_v8, open_v9, open_cvbs, close)) result = 14;
     }
 
 #ifdef _WIN32

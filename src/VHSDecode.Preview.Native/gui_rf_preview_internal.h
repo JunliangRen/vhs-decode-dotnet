@@ -1,7 +1,7 @@
 #ifndef GUI_RF_PREVIEW_INTERNAL_H
 #define GUI_RF_PREVIEW_INTERNAL_H
 
-#include "gui_rf_preview.h"
+#include "gui_rf_preview_session.h"
 #include "gui_ld_rf_demod.h"
 #include "cvbs_frontend.h"
 #include <math.h>
@@ -60,6 +60,34 @@ typedef struct {
     bool nr_valid[RF_MAX_LINES/2];
 } rf_svhs_scratch_t;
 
+/* Edge classification and measured horizontal references. */
+typedef struct {
+    bool in_pulse;
+    double pulse_start, previous_sync;
+    double last_h, previous_h, last_h_width, previous_h_width;
+    double first_eq, last_pulse, last_pulse_end, first_v;
+    int eq_run, v_run, candidate_v_run, good_h;
+    bool have_short_broad, have_split_broad, split_broad_weak;
+    double short_broad_start, short_broad_end, split_broad_start;
+    double split_tail_start, split_tail_end;
+    double split_follow_start[3], split_follow_end[3];
+    int split_follow_count;
+    rf_pulse_kind_t last_kind;
+    double h_positions[RF_PULSE_SIZE];
+    unsigned h_head, h_count;
+    double h_width_avg;
+} rf_pulse_history;
+
+/* Pending field boundaries and last examined recovery candidates. */
+typedef struct {
+    double pal_checked_field_start;
+    double field_start;
+    int field_parity;
+    bool have_field;
+    double cvbs_checked_start;
+    double cvbs_pending_candidate_start;
+} rf_field_timing;
+
 struct gui_rf_decoder {
     gui_rf_format_t format;
     gui_rf_profile_t profile;
@@ -70,8 +98,6 @@ struct gui_rf_decoder {
     int cvbs_mode; /* 0: RF, 1: direct composite, 2: DdD AC restoration */
     cvbs_frontend_t cvbs;
     uint64_t cvbs_sync_retry;
-    double cvbs_checked_start;
-    double cvbs_pending_candidate_start;
     bool full_frame;   /* Active/Full display mode (see set_frame_mode). */
     float *storage, *luma, *sync, *ci, *cq, *envelope, *sync_luma, *secam_fm;
     uint8_t *rgba;
@@ -106,6 +132,7 @@ struct gui_rf_decoder {
     bool have_luma_wow, use_shelf_deemph;
     gui_rf_parallel_fn parallel;
     void *draw_context;
+    gui_rf_field_sink_t field_sink;
     rf_svhs_scratch_t *svhs_scratch;
 
     /* One field of native line-sequential C, never the opposite field. */
@@ -116,24 +143,8 @@ struct gui_rf_decoder {
     double display_blank_hz, display_hz_ire;
     uint64_t display_level_search_after;
     bool display_levels_valid;
-    bool in_pulse;
-    double pulse_start, previous_sync;
-    double last_h, previous_h, last_h_width, previous_h_width;
-    double first_eq, last_pulse, last_pulse_end, first_v;
-    int eq_run, v_run, candidate_v_run, good_h;
-    bool have_short_broad, have_split_broad, split_broad_weak;
-    double short_broad_start, short_broad_end, split_broad_start;
-    double split_tail_start, split_tail_end;
-    double split_follow_start[3], split_follow_end[3];
-    int split_follow_count;
-    rf_pulse_kind_t last_kind;
-    double h_positions[RF_PULSE_SIZE];
-    unsigned h_head, h_count;
-    double h_width_avg;
-    double pal_checked_field_start;
-    double field_start;
-    int field_parity;
-    bool have_field;
+    rf_pulse_history pulses;
+    rf_field_timing field_timing;
     unsigned ready_fields;
     bool ready_color[2];
     gui_rf_decode_status_t status;
@@ -251,6 +262,10 @@ void rf_cvbs_check_vertical(gui_rf_decoder_t *d, uint64_t now,
                             gui_rf_frame_callback_t callback, void *context);
 void rf_pal_check_vertical(gui_rf_decoder_t *d, uint64_t now,
                            gui_rf_frame_callback_t callback, void *context);
+bool rf_cvbs_reconcile_candidate(gui_rf_decoder_t *d, double pulse);
+bool rf_pal_pending_vertical(const gui_rf_decoder_t *d, double pulse);
+void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
+                        gui_rf_frame_callback_t callback, void *context);
 void rf_commit_pulse(gui_rf_decoder_t *d, double start, double end,
                      gui_rf_frame_callback_t callback, void *context);
 float rf_level_quantile(float *values, int count, int target);

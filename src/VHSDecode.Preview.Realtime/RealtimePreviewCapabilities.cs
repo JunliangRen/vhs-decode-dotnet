@@ -1,6 +1,6 @@
 namespace VHSDecode.Preview;
 
-/// <summary>A supported input and output combination in the packaged Windows decoder.</summary>
+/// <summary>A supported input and output combination in the packaged Realtime decoder.</summary>
 public readonly record struct RealtimePreviewCombination(PreviewSourceFormat SourceFormat,
     PreviewVideoStandard Standard, int InputSampleRateHz, BetamaxVideoProfile BetamaxProfile,
     PreviewAudioTrack AudioTrack)
@@ -9,7 +9,7 @@ public readonly record struct RealtimePreviewCombination(PreviewSourceFormat Sou
     public bool HasVideo => AudioTrack != PreviewAudioTrack.VhsHiFi;
 }
 
-/// <summary>Format capabilities of the shipping decoder. Queries do not load the native DLL.</summary>
+/// <summary>Format capabilities of the shipping decoder. Queries do not load the native library.</summary>
 public static class RealtimePreviewCapabilities
 {
     public static IReadOnlyList<RealtimePreviewCombination> SupportedCombinations { get; } =

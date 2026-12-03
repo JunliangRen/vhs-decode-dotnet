@@ -69,18 +69,30 @@ $coreSources = @(
     (Join-Path $source 'gui_rf_preview.c'),
     (Join-Path $source 'gui_rf_preview_profiles.c'),
     (Join-Path $source 'gui_rf_preview_sync.c'),
+    (Join-Path $source 'gui_rf_preview_vertical.c'),
+    (Join-Path $source 'gui_rf_preview_levels.c'),
     (Join-Path $source 'gui_rf_preview_render.c'),
+    (Join-Path $source 'gui_rf_preview_raster.c'),
+    (Join-Path $source 'gui_rf_preview_lines.c'),
     (Join-Path $source 'gui_rf_preview_render_secam.c'),
     (Join-Path $source 'gui_rf_preview_render_svhs.c'),
     (Join-Path $source 'gui_ld_rf_demod.c'),
     (Join-Path $source 'cvbs_frontend.c')
 )
+$hifiSources = @(
+    (Join-Path $source 'gui_vhs_hifi.c'),
+    (Join-Path $source 'gui_vhs_hifi_pcm.c'),
+    (Join-Path $source 'gui_beta_hifi.c'),
+    (Join-Path $source 'gui_beta_hifi_recovery.c'),
+    (Join-Path $source 'gui_beta_hifi_pcm.c')
+)
 $sources = @(
     (Join-Path $source 'preview_worker.c'),
-    (Join-Path $source 'realtime_preview_session.c')
-) + $coreSources + @(
-    (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_vhs_hifi.c'),
-    (Join-Path $source 'gui_beta_hifi.c'), (Join-Path $source 'gui_ld_rf_analog.c'),
+    (Join-Path $source 'realtime_preview_session.c'),
+    (Join-Path $source 'realtime_preview_audio.c'),
+    (Join-Path $source 'realtime_preview_process.c')
+) + $coreSources + $hifiSources + @(
+    (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_ld_rf_analog.c'),
     (Join-Path $source 'gui_ld_efm_frontend.c'), (Join-Path $source 'gui_ld_rf_digital.c'),
     (Join-Path $source 'gui_ld_dts.c')
 )
@@ -138,4 +150,11 @@ if ($RunTests) {
     & $coreTest
     if ($LASTEXITCODE -ne 0) { throw "Realtime RF core test failed for $rid with status $LASTEXITCODE." }
     Write-Host "Realtime RF core test passed on $rid."
+
+    $hifiTest = Join-Path $output ('gui_realtime_hifi_test' + [IO.Path]::GetExtension($testName))
+    & $compilerPath @compileOptions "-I$source" '-o' $hifiTest (Join-Path $source 'tests/gui_realtime_hifi_test.c') @hifiSources '-lm'
+    if ($LASTEXITCODE -ne 0) { throw "Realtime Hi-Fi test build failed for $rid." }
+    & $hifiTest
+    if ($LASTEXITCODE -ne 0) { throw "Realtime Hi-Fi test failed for $rid with status $LASTEXITCODE." }
+    Write-Host "Realtime Hi-Fi test passed on $rid."
 }

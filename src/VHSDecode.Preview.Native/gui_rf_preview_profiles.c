@@ -156,6 +156,7 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
     gui_rf_lane_runner_t lane_runner=d->lane_runner;
     gui_rf_parallel_fn parallel=d->parallel;
     void *draw_context=d->draw_context;
+    gui_rf_field_sink_t field_sink=d->field_sink;
     bool have_lane_runner=d->have_lane_runner;
     float *lane_buf=d->lane_buf;
     size_t lane_cap=d->lane_cap;
@@ -165,6 +166,7 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
     d->storage=storage; d->rgba=rgba; d->signal=signal;
     d->svhs_scratch = scratch;
     d->parallel=parallel; d->draw_context=draw_context;
+    d->field_sink=field_sink;
     d->lane_runner=lane_runner; d->have_lane_runner=have_lane_runner;
     d->lane_buf=lane_buf; d->lane_cap=lane_cap;
     d->full_frame=full_frame;   /* Display mode survives resets/rebinds. */

@@ -20,6 +20,7 @@ internal sealed record TraceCase(
     public int MinimumFields { get; init; }
     public int MinimumAudioFrames { get; init; }
     public int MinimumFinishAudioFrames { get; init; }
+    public int MinimumOrderedAudioVideoBlocks { get; init; }
     public bool RequireVideoLock { get; init; }
     public bool RequireColorLock { get; init; }
     public bool RequireAudioLock { get; init; }

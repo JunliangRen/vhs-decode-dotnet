@@ -17,11 +17,11 @@ static void wait_lane(void *context) {
 }
 
 static bool check_nearest_h(gui_rf_decoder_t *d) {
-    d->h_head = 1;
-    d->h_count = 3;
-    d->h_positions[0] = 2160.25;
-    d->h_positions[RF_PULSE_SIZE - 1] = 1840.25;
-    d->h_positions[RF_PULSE_SIZE - 2] = 1520.25;
+    d->pulses.h_head = 1;
+    d->pulses.h_count = 3;
+    d->pulses.h_positions[0] = 2160.25;
+    d->pulses.h_positions[RF_PULSE_SIZE - 1] = 1840.25;
+    d->pulses.h_positions[RF_PULSE_SIZE - 2] = 1520.25;
     bool measured;
     double at = rf_nearest_h(d, 1845.25, 10.0, &measured);
     if (!expect(measured && at == 1840.25, "wrapped H anchor was missed")) return false;
@@ -53,13 +53,13 @@ static bool check_ring_and_reset(gui_rf_decoder_t *d) {
     d->status.h_locked = d->status.v_locked = d->status.color_locked = true;
     d->status.fields_decoded = 5;
     d->ready_fields = 2;
-    d->have_field = true;
+    d->field_timing.have_field = true;
     d->sync_est = d->blank_est = -1.0;
     rf_reacquire_sync(d);
     if (!expect(d->have_raw && d->have_low && d->status.fields_decoded == 5u,
                 "H-loss reacquisition discarded RF or diagnostic history")
         || !expect(!d->status.h_locked && !d->status.v_locked && !d->status.color_locked
-                   && d->status.color_losses == 1u && !d->h_count && !d->ready_fields && !d->have_field,
+                   && d->status.color_losses == 1u && !d->pulses.h_count && !d->ready_fields && !d->field_timing.have_field,
                    "H-loss reacquisition retained sync or partial field state")
         || !expect(d->sync_est == d->p.sync_hz && d->blank_est == d->p.blank_hz,
                    "H-loss reacquisition did not restore nominal slicer levels"))
@@ -132,10 +132,82 @@ static bool check_svhs_noise_gate(gui_rf_decoder_t *d) {
                   "S-VHS denoising did not reduce the U bump while retaining color");
 }
 
+typedef struct {
+    const gui_rf_decoder_t *decoder;
+    unsigned calls;
+    unsigned fields_at_callback;
+    int rows, parity, active_y;
+    uint64_t start;
+} observed_field;
+
+static void observe_field(void *context, const uint8_t *rgba, int width, int rows,
+    int parity, uint64_t start, int active_x, int active_y, int active_width, int active_height) {
+    (void)rgba;
+    (void)width;
+    (void)active_x;
+    (void)active_width;
+    (void)active_height;
+    observed_field *seen = context;
+    seen->calls++;
+    seen->fields_at_callback = seen->decoder->status.fields_decoded;
+    seen->rows = rows;
+    seen->parity = parity;
+    seen->active_y = active_y;
+    seen->start = start;
+}
+
+static bool check_field_delivery(gui_rf_decoder_t *decoder) {
+    gui_rf_decoder_t *other = gui_rf_decoder_create_profile(GUI_RF_PROFILE_PAL_LASERDISC);
+    if (!expect(other != NULL, "PAL LaserDisc profile failed to initialize")) return false;
+
+    const gui_rf_profile_t profile = GUI_RF_PROFILE_PAL_LASERDISC;
+    gui_rf_decoder_reset_profile(decoder, profile);
+    gui_rf_decoder_set_frame_mode(decoder, true);
+    bool passed = true;
+    const double start = 1000.25, nominal = decoder->p.line_us * 5.0;
+    const int rows = 312;
+    const uint64_t end = (uint64_t)llround(4 * (start + rows * nominal));
+    rf_line_map map;
+
+    if (!expect(!rf_prepare_line_map(decoder, start, 0, end, true, &map)
+        && decoder->status.reject_line_map == 1, "field accepted without measured horizontal anchors"))
+        passed = false;
+
+    observed_field first = {.decoder = decoder}, second = {.decoder = other};
+    gui_rf_decoder_swap_field_sink(decoder, (gui_rf_field_sink_t){observe_field, &first});
+    gui_rf_decoder_swap_field_sink(other, (gui_rf_field_sink_t){observe_field, &second});
+    gui_rf_decoder_reset_profile(decoder, profile);
+
+    for (int y = 0; y <= rows; y++) {
+        if (y == 48) continue;
+        decoder->pulses.h_positions[decoder->pulses.h_head++] = start + y * nominal;
+        decoder->pulses.h_count++;
+    }
+    if (!expect(rf_prepare_line_map(decoder, start, 0, end, true, &map)
+        && map.rows == rows && map.frame_height == 626 && map.line_first == 0
+        && !map.anchors[48] && map.lines[48] == start + 48 * nominal
+        && map.periods[48] == nominal && map.luma_wow[48] == 1.0,
+        "field line plan lost its full raster or interpolated anchor")) {
+        passed = false;
+    } else {
+        rf_publish_field(decoder, &map, 0, true, start, end, NULL, NULL);
+        if (!expect(first.calls == 1 && first.fields_at_callback == 0 && second.calls == 0
+            && first.rows == rows && first.parity == 0 && first.active_y == decoder->p.active_first
+            && first.start == (uint64_t)llround(4 * start)
+            && decoder->status.fields_decoded == 1 && decoder->status.v_locked,
+            "field callback binding or publish-before-commit order changed"))
+            passed = false;
+    }
+
+    gui_rf_decoder_swap_field_sink(decoder, (gui_rf_field_sink_t){0});
+    gui_rf_decoder_destroy(other);
+    return passed;
+}
+
 int main(void) {
     gui_rf_decoder_t *d = gui_rf_decoder_create_profile(GUI_RF_PROFILE_PAL_SVHS);
     if (!expect(d != NULL, "PAL S-VHS profile failed to initialize")) return 1;
-    const bool passed = check_svhs_noise_gate(d) && check_ring_and_reset(d);
+    const bool passed = check_svhs_noise_gate(d) && check_ring_and_reset(d) && check_field_delivery(d);
     gui_rf_decoder_destroy(d);
     return passed ? 0 : 1;
 }
