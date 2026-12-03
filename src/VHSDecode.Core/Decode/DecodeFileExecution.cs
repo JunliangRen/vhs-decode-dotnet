@@ -42,7 +42,10 @@ internal sealed class DecodeFileExecution(
         DecodeLaserDiscFileReadPlan.ConfigureReader(plan, session, reader);
 
         bool cudaVideoOnly = plan.Route == DecodeFileRoute.ManagedLaserDiscCudaVideo;
-        using var cuda = plan.UsesCudaLaserDisc ? OpenLaserDiscCuda() : null;
+        using var cuda = plan.UsesCudaLaserDisc
+            ? DecodeLaserDiscCudaFileRun.Open(session, reader, cudaVideoOnly, plan.Command, output,
+                useDefaultEngine, laserDiscCudaEfmFactory, laserDiscCudaVideoFactory, cancellationToken)
+            : null;
         runtimeReporter.AttachSession(plan.Command, session, plan.Backend);
         var readPlan = DecodeLaserDiscFileReadPlan.Prepare(plan, session, reader, cancellationToken);
         TbcFieldSequenceDecodeEngine engine = reader is null
@@ -55,24 +58,6 @@ internal sealed class DecodeFileExecution(
 
         TbcFieldSequenceDecodeResult result = engine.TryDecodeAndWrite(session);
         return cuda is null ? VerifyVhsCudaResult(result, output) : cuda.VerifyResult(result, output);
-
-        DecodeLaserDiscCudaFileRun OpenLaserDiscCuda()
-        {
-            reader = DecodeLaserDiscCudaFileRun.RequireReader(session, reader);
-            cancellationToken.ThrowIfCancellationRequested();
-            var run = new DecodeLaserDiscCudaFileRun(session, reader, cudaVideoOnly);
-            try
-            {
-                run.Attach(plan.Command, output, useDefaultEngine, laserDiscCudaEfmFactory,
-                    laserDiscCudaVideoFactory, cancellationToken);
-                return run;
-            }
-            catch
-            {
-                run.Dispose();
-                throw;
-            }
-        }
     }
 
     private DecodeSession OpenManagedSession(

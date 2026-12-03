@@ -20,10 +20,13 @@ public sealed class LaserDiscCudaStartupOwnershipTests
     }
 
     [Theory]
-    [InlineData(StartupFault.EfmDiagnostic)]
-    [InlineData(StartupFault.VideoFactory)]
-    [InlineData(StartupFault.VideoDiagnostic)]
-    public void StartupFailureReleasesAcquiredProvidersAndReportsTheOriginalError(StartupFault fault)
+    [InlineData(StartupFault.EfmDiagnostic, false)]
+    [InlineData(StartupFault.VideoFactory, false)]
+    [InlineData(StartupFault.VideoDiagnostic, false)]
+    [InlineData(StartupFault.EfmDiagnostic, true)]
+    [InlineData(StartupFault.VideoFactory, true)]
+    [InlineData(StartupFault.VideoDiagnostic, true)]
+    public void StartupFailureReleasesAcquiredProvidersAndReportsTheOriginalError(StartupFault fault, bool failDisposal)
     {
         if (fault != StartupFault.EfmDiagnostic)
         {
@@ -54,7 +57,7 @@ public sealed class LaserDiscCudaStartupOwnershipTests
                 (_, _, _) =>
                 {
                     operations.Add("create EFM");
-                    return new TrackingEfm(operations);
+                    return new TrackingEfm(operations, failDisposal);
                 },
                 (_, _, _) =>
                 {
@@ -64,7 +67,7 @@ public sealed class LaserDiscCudaStartupOwnershipTests
                         throw failure;
                     }
 
-                    return new TrackingVideo(operations);
+                    return new TrackingVideo(operations, failDisposal);
                 });
 
             Assert.Equal(1, runner.Run(command, output, error, TestContext.Current.CancellationToken));
@@ -101,7 +104,7 @@ public sealed class LaserDiscCudaStartupOwnershipTests
         }
     }
 
-    private sealed class TrackingEfm(List<string> operations) : ILaserDiscCudaEfm
+    private sealed class TrackingEfm(List<string> operations, bool failDisposal) : ILaserDiscCudaEfm
     {
         internal const string StartupDiagnostic = "Test LD CUDA EFM is ready.";
 
@@ -112,16 +115,30 @@ public sealed class LaserDiscCudaStartupOwnershipTests
         public short[][] Process(double[][] preparedInputs, int[] ordinals, int count)
             => throw new XunitException("EFM decoding must not start after a startup fault.");
 
-        public void Dispose() => operations.Add("dispose EFM");
+        public void Dispose()
+        {
+            operations.Add("dispose EFM");
+            if (failDisposal)
+            {
+                throw new InvalidOperationException("Injected EFM disposal failure.");
+            }
+        }
     }
 
-    private sealed class TrackingVideo(List<string> operations) : ILaserDiscCudaVideo
+    private sealed class TrackingVideo(List<string> operations, bool failDisposal) : ILaserDiscCudaVideo
     {
         public long ProcessedBlocks => 0;
 
         public LaserDiscCudaVideoChannels[] Process(double[][] rawByBlock, int[] ordinals)
             => throw new XunitException("Video decoding must not start after a startup fault.");
 
-        public void Dispose() => operations.Add("dispose video");
+        public void Dispose()
+        {
+            operations.Add("dispose video");
+            if (failDisposal)
+            {
+                throw new InvalidOperationException("Injected video disposal failure.");
+            }
+        }
     }
 }

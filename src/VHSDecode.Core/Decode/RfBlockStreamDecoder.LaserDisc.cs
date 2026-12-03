@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Runtime.ExceptionServices;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.CudaFast;
 using VHSDecode.Core.Rf;
@@ -20,8 +19,8 @@ public sealed partial class RfBlockStreamDecoder
     internal sealed class OwnedImmediateLaserDiscFieldReader
     {
         private readonly RfBlockStreamDecoder _owner;
-        private CancellationToken? _cudaIppRfFftPreparationToken;
-        private IRfMappedReadAhead? _cudaMappedReadAheadFallback;
+        private PendingCudaFirstRead? _pendingCudaFirstRead;
+        private readonly record struct PendingCudaFirstRead(CancellationToken Cancellation, IRfMappedReadAhead? MappedFallback);
         private IRfMappedReadAhead? _exactRfSixMappedFallback;
         private static readonly ParallelOptions ExactRfSixOptions = new() { MaxDegreeOfParallelism = 6 };
         internal readonly double[] EnvelopeShape;
@@ -165,67 +164,6 @@ public sealed partial class RfBlockStreamDecoder
             return CudaVideo;
         }
 
-        internal void CompleteCudaVideoWave(int[] ordinals, RfPipelineBlock[] decodedBlocks)
-            => PublishCudaVideoWave(ordinals, decodedBlocks, DecodeCudaVideoWave(ordinals, decodedBlocks));
-
-        internal LaserDiscCudaVideoChannels[] DecodeCudaVideoWave(int[] ordinals, RfPipelineBlock[] decodedBlocks)
-        {
-            var rawByBlock = new double[decodedBlocks.Length][];
-            foreach (int ordinal in ordinals)
-            {
-                RfDemodulatedBlock block = decodedBlocks[ordinal].Demodulated;
-                if (block.DemodRaw.Length != BlockLengthForCudaVideo
-                    || block.Video.Length != 0 || block.VideoLowPass.Length != 0 || RfBlockOutputWindow.HasVideoBurst(block)
-                    || block.VideoFloat32 is not null || block.VideoLowPassFloat32 is not null
-                    || (CudaEfm is null ? block.Efm is not null : block.Efm is not { Length: BlockLengthForCudaVideo }))
-                {
-                    throw new InvalidOperationException("CUDA LD video received an invalid deferred RF block.");
-                }
-                rawByBlock[ordinal] = block.DemodRaw;
-            }
-
-            LaserDiscCudaVideoChannels[] channels = CudaVideo!.Process(rawByBlock, ordinals);
-            if (channels.Length != ordinals.Length)
-            {
-                throw new InvalidOperationException("CUDA returned an incomplete LD video wave.");
-            }
-            foreach (LaserDiscCudaVideoChannels output in channels)
-            {
-                if (output.Video is not { Length: BlockLengthForCudaVideo }
-                    || output.LowPass is not { Length: BlockLengthForCudaVideo }
-                    || output.Burst is not { Length: BlockLengthForCudaVideo }
-                    || ReferenceEquals(output.Video, output.LowPass) || ReferenceEquals(output.Video, output.Burst)
-                    || ReferenceEquals(output.LowPass, output.Burst))
-                {
-                    throw new InvalidOperationException("CUDA returned invalid LD video channels.");
-                }
-            }
-
-            return channels;
-        }
-
-        internal static void PublishCudaVideoWave(int[] ordinals, RfPipelineBlock[] decodedBlocks,
-            LaserDiscCudaVideoChannels[] channels, double[][]? highPass = null)
-        {
-            for (int i = 0; i < ordinals.Length; i++)
-            {
-                int ordinal = ordinals[i];
-                RfPipelineBlock block = decodedBlocks[ordinal];
-                LaserDiscCudaVideoChannels output = channels[i];
-                RfSamplePrecision.QuantizeToFloat32InPlace(block.Demodulated.DemodRaw);
-                decodedBlocks[ordinal] = block with
-                {
-                    Demodulated = block.Demodulated with
-                    {
-                        VideoFloat32 = output.Video,
-                        VideoLowPassFloat32 = output.LowPass,
-                        LdVideoBurstFloat32 = output.Burst,
-                        RfHighPass = highPass is null ? block.Demodulated.RfHighPass : highPass[i]
-                    }
-                };
-            }
-        }
-
         private const int BlockLengthForCudaVideo = LaserDiscEfmScratchHandoff.BlockLength;
 
         // The runner owns the accelerator until its last field read has completed.
@@ -265,8 +203,7 @@ public sealed partial class RfBlockStreamDecoder
                 throw new InvalidOperationException("The CUDA LD RF FFT provider must be selected before the first read.");
             }
 
-            _cudaIppRfFftPreparationToken = cancellationToken;
-            _cudaMappedReadAheadFallback = mappedReadAheadFallback;
+            _pendingCudaFirstRead = new(cancellationToken, mappedReadAheadFallback);
         }
 
         internal RfDecodedSpanLease? Read(Stream stream, long begin, int length)
@@ -277,21 +214,7 @@ public sealed partial class RfBlockStreamDecoder
             _owner.EnterOrdinaryCacheOperation();
             try
             {
-                if (_cudaIppRfFftPreparationToken is { } cancellationToken)
-                {
-                    _cudaIppRfFftPreparationToken = null;
-                    IRfMappedReadAhead? mappedReadAheadFallback = _cudaMappedReadAheadFallback;
-                    _cudaMappedReadAheadFallback = null;
-                    if (stream.CanSeek)
-                    {
-                        _owner._pipeline.EnableCudaIppRfFftIfAvailable(_owner.WorkerThreads, cancellationToken);
-                        if (mappedReadAheadFallback is not null && UsesCudaEfmIppRfFft)
-                        {
-                            // Arm before this stream's first RF load, after the real complement was prepared.
-                            mappedReadAheadFallback.EnableMappedReadAhead(cancellationToken);
-                        }
-                    }
-                }
+                PrepareCudaFirstRead(stream);
 
                 return _owner.ReadLeasedCore(stream, begin, length, SpanReadPlan.OwnedImmediateLaserDisc(this));
             }
@@ -300,98 +223,26 @@ public sealed partial class RfBlockStreamDecoder
                 _owner.ExitOrdinaryCacheOperation();
             }
         }
-    }
 
-    private void CompleteCudaVideoAndHighPassWave(
-        OwnedImmediateLaserDiscFieldReader reader,
-        RfDemodulator.DeferredLaserDiscHighPass[] jobs,
-        int[] ordinals,
-        RfPipelineBlock[] decodedBlocks,
-        ParallelOptions parallelOptions,
-        CancellationToken cancellationToken)
-    {
-        double[][] ComputeHighPass()
+        private void PrepareCudaFirstRead(Stream stream)
         {
-            var results = new double[ordinals.Length][];
-            var failures = new ExceptionDispatchInfo?[ordinals.Length];
-            ParallelWithDrain.For(0, ordinals.Length, parallelOptions, index =>
+            if (_pendingCudaFirstRead is not { } preparation)
             {
-                try
-                {
-                    results[index] = _pipeline.CompleteDeferredCudaRfHighPass(jobs[ordinals[index]]);
-                }
-                catch (Exception exception)
-                {
-                    failures[index] = ExceptionDispatchInfo.Capture(exception);
-                }
-            });
-
-            foreach (ExceptionDispatchInfo? failure in failures)
-            {
-                failure?.Throw();
-            }
-            return results;
-        }
-
-        Task<double[][]>? highPassTask = null;
-        double[][]? highPass = null;
-        try
-        {
-            highPassTask = Task.Run(ComputeHighPass);
-        }
-        catch (TaskSchedulerException)
-        {
-            highPass = ComputeHighPass();
-        }
-
-        LaserDiscCudaVideoChannels[]? channels = null;
-        ExceptionDispatchInfo? videoFailure = null;
-        try
-        {
-            channels = reader.DecodeCudaVideoWave(ordinals, decodedBlocks);
-        }
-        catch (Exception exception)
-        {
-            videoFailure = ExceptionDispatchInfo.Capture(exception);
-        }
-
-        highPass = FinishCudaVideoAndHighPass(highPassTask, highPass, videoFailure, cancellationToken);
-        OwnedImmediateLaserDiscFieldReader.PublishCudaVideoWave(ordinals, decodedBlocks, channels!, highPass);
-    }
-
-    internal static double[][] FinishCudaVideoAndHighPass(
-        Task<double[][]>? highPassTask,
-        double[][]? inlineHighPass,
-        ExceptionDispatchInfo? videoFailure,
-        CancellationToken cancellationToken)
-    {
-        // High-pass precedes CUDA in the serial wave. Drain accepted work before any publication.
-        double[][] completed = inlineHighPass ?? TbcFieldWorkerCompletion.Await(highPassTask!);
-        videoFailure?.Throw();
-        cancellationToken.ThrowIfCancellationRequested();
-        return completed;
-    }
-
-    private static void CompleteCudaEfmWave(
-        short[][] efm, int[] ordinals, RfPipelineBlock[] decodedBlocks)
-    {
-        if (efm.Length != ordinals.Length)
-        {
-            throw new InvalidOperationException("CUDA returned an incomplete LD EFM batch.");
-        }
-
-        for (int i = 0; i < ordinals.Length; i++)
-        {
-            int ordinal = ordinals[i];
-            RfPipelineBlock block = decodedBlocks[ordinal];
-            if (efm[i] is not { Length: LaserDiscEfmScratchHandoff.BlockLength }
-                || block.Demodulated.Efm is not null)
-            {
-                throw new InvalidOperationException("CUDA returned invalid LD EFM block data.");
+                return;
             }
 
-            // The owned LD path retains RF channels and has no stream buffer lease.
-            decodedBlocks[ordinal] = block with { Demodulated = block.Demodulated with { Efm = efm[i] } };
+            _pendingCudaFirstRead = null;
+            if (!stream.CanSeek)
+            {
+                return;
+            }
+
+            _owner._pipeline.EnableCudaIppRfFftIfAvailable(_owner.WorkerThreads, preparation.Cancellation);
+            if (preparation.MappedFallback is { } mappedFallback && UsesCudaEfmIppRfFft)
+            {
+                // Arm before the first RF load, after the CPU RF FFT has been prepared.
+                mappedFallback.EnableMappedReadAhead(preparation.Cancellation);
+            }
         }
     }
 }

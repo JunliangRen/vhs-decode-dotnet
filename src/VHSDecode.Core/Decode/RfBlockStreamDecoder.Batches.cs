@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Runtime.ExceptionServices;
 using VHSDecode.Core.Dsp;
-using VHSDecode.Core.Dsp.CudaFast;
 
 namespace VHSDecode.Core.Decode;
 
@@ -228,7 +227,7 @@ public sealed partial class RfBlockStreamDecoder
 
         parallelOptions = null;
         Task<RfPipelineBlock>? seedTask = null;
-        Task<short[][]>? efmTask = null;
+        LaserDiscCudaRfWave cudaWave = default;
         int seedBlockIndex = -1;
         ExceptionDispatchInfo? seedFailure = null;
         bool compactPostFmVideo = ownedReader?.CompactCpuPostFmVideo == true;
@@ -312,27 +311,13 @@ public sealed partial class RfBlockStreamDecoder
                 seedTask = null;
             }
 
-            ILaserDiscCudaEfm? cudaEfm = ownedReader?.CudaEfm;
-            int firstCudaOrdinal = seedBlockIndex >= 0 ? 1 : 0;
-            int cudaBlockCount = missingBlockCount - firstCudaOrdinal;
-            bool deferEfm = seedFailure is null && cudaEfm is not null && cudaBlockCount > 0;
-            bool deferPostFmVideo = seedFailure is null && ownedReader?.CudaVideo is not null
-                && cudaBlockCount is >= LaserDiscCudaVideo.MinBatchSize and <= LaserDiscCudaVideo.BatchCapacity;
-            CancellationToken? highPassToken = deferPostFmVideo && stream.CanSeek
-                ? ownedReader!.CudaRfHighPassOverlapToken : null;
-            RfDemodulator.DeferredLaserDiscHighPass[]? highPassJobs = highPassToken.HasValue
-                ? new RfDemodulator.DeferredLaserDiscHighPass[decodedBlocks.Length] : null;
-            int[]? cudaOrdinals = null;
-            if (deferEfm || deferPostFmVideo)
-            {
-                // The first miss may already have been decoded by the CPU seed task.
-                int[] ordinals = missingBlocks[firstCudaOrdinal..missingBlockCount];
-                cudaOrdinals = ordinals;
-                if (deferEfm)
-                {
-                    efmTask = Task.Run(() => cudaEfm!.Process(preparedInputs, ordinals, ordinals.Length));
-                }
-            }
+            cudaWave = LaserDiscCudaRfWave.Start(
+                stream, ownedReader?.CudaEfm, ownedReader?.CudaVideo, ownedReader?.CudaRfHighPassOverlapToken,
+                preparedInputs, missingBlocks.AsSpan(0, missingBlockCount),
+                firstMissWasSeeded: seedBlockIndex >= 0, seedFailed: seedFailure is not null);
+            bool deferEfm = cudaWave.DefersEfm;
+            bool deferPostFmVideo = cudaWave.DefersVideo;
+            var highPassJobs = cudaWave.HighPassJobs;
             parallelOptions = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Min(WorkerThreads, blockCount)
@@ -340,7 +325,7 @@ public sealed partial class RfBlockStreamDecoder
             ParallelOptions computeOptions = CanUseExactMappedRfSix(
                     stream, blockCount, missingBlockCount,
                     seedBlockIndex >= 0 && seedBlockIndex == missingBlocks[0] && seedFailure is null,
-                    deferEfm || deferPostFmVideo)
+                    cudaWave.HasDeferredWork)
                 && ownedReader?.ActiveExactMappedRfSixOptions is { } exactRfSixOptions
                     ? exactRfSixOptions : parallelOptions;
             ParallelWithDrain.For(
@@ -370,24 +355,14 @@ public sealed partial class RfBlockStreamDecoder
                             CompactRfHighPass: compactRfHighPass,
                             ProjectRawDemod: projectRawDemod));
                 });
-            if (efmTask is not null)
+            if (deferEfm)
             {
-                short[][] completedEfm = TbcFieldWorkerCompletion.Await(efmTask);
-                efmTask = null;
-                CompleteCudaEfmWave(completedEfm, cudaOrdinals!, decodedBlocks);
+                cudaWave.CompleteEfm(decodedBlocks);
             }
 
             if (deferPostFmVideo)
             {
-                if (highPassJobs is not null && highPassToken is { } cancellationToken)
-                {
-                    CompleteCudaVideoAndHighPassWave(
-                        ownedReader!, highPassJobs, cudaOrdinals!, decodedBlocks, parallelOptions, cancellationToken);
-                }
-                else
-                {
-                    ownedReader!.CompleteCudaVideoWave(cudaOrdinals!, decodedBlocks);
-                }
+                cudaWave.CompleteVideo(_pipeline, decodedBlocks, parallelOptions);
             }
 
             if (compactPostFmVideo)
@@ -412,7 +387,7 @@ public sealed partial class RfBlockStreamDecoder
             }
 
             // Retain the primary RF failure, but join CUDA before returning its inputs.
-            TbcFieldWorkerCompletion.Drain(efmTask);
+            cudaWave.DrainEfm();
 
             for (int i = 0; i < missingBlockCount; i++)
             {

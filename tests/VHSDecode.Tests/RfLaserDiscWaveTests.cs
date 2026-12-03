@@ -41,15 +41,15 @@ public sealed class RfLaserDiscWaveTests
         double[][] completed = [[3.0, 4.0]];
 
         Assert.Same(highPassFailure, Assert.Throws<InvalidOperationException>(() =>
-            RfBlockStreamDecoder.FinishCudaVideoAndHighPass(
+            LaserDiscCudaRfWave.FinishVideoAndHighPass(
                 Task.FromException<double[][]>(highPassFailure), null, capturedVideoFailure, cancel.Token)));
         Assert.Same(videoFailure, Assert.Throws<IOException>(() =>
-            RfBlockStreamDecoder.FinishCudaVideoAndHighPass(null, completed, capturedVideoFailure, cancel.Token)));
+            LaserDiscCudaRfWave.FinishVideoAndHighPass(null, completed, capturedVideoFailure, cancel.Token)));
         Assert.Equal(cancel.Token, Assert.Throws<OperationCanceledException>(() =>
-            RfBlockStreamDecoder.FinishCudaVideoAndHighPass(
+            LaserDiscCudaRfWave.FinishVideoAndHighPass(
                 Task.FromResult(completed), null, null, cancel.Token)).CancellationToken);
 
-        Assert.Same(completed, RfBlockStreamDecoder.FinishCudaVideoAndHighPass(
+        Assert.Same(completed, LaserDiscCudaRfWave.FinishVideoAndHighPass(
             null, completed, null, CancellationToken.None));
     }
 
@@ -66,7 +66,7 @@ public sealed class RfLaserDiscWaveTests
             waiting.Set();
             try
             {
-                _ = RfBlockStreamDecoder.FinishCudaVideoAndHighPass(
+                _ = LaserDiscCudaRfWave.FinishVideoAndHighPass(
                     highPass.Task, null, null, cancellation);
             }
             catch (Exception error)
