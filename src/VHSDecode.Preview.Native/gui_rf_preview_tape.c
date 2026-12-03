@@ -203,10 +203,14 @@ static bool rf_process_staged_tape(gui_rf_decoder_t *d, const float *samples, si
             const rf_planar_front_job *previous=&jobs[(i-1u)&1u];
             const float *in=previous->planes;
             const size_t produced=previous->produced;
-            const uint64_t first_pos=previous->first_video_sample;
-            for (size_t k=0;k<produced;++k)
-                rf_backend_sample(d,first_pos+k,in[k],in[stride+k],
-                                  in[2u*stride+k],in[3u*stride+k],false,svhs,false,callback,context);
+            uint64_t pos=previous->first_video_sample;
+            for (size_t k=0;k<produced;++k,++in,++pos) {
+                /* Keep one advancing cursor across FM calls. Separate invariant
+                 * plane pointers increase register pressure in this hot loop. */
+                size_t plane_stride=workspace->capacity;
+                rf_backend_sample(d,pos,in[0],in[plane_stride],in[2u*plane_stride],
+                                  in[3u*plane_stride],false,svhs,false,callback,context);
+            }
         }
         if (i<chunks && threaded) workspace->runner.wait(workspace->runner.context);
     }
