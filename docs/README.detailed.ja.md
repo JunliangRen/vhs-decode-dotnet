@@ -4464,8 +4464,9 @@ suite は全 1,448 test に成功しました。
 .\tools\build-cuda-fast-native.ps1
 dotnet restore VHSDecodeDotNet.slnx
 dotnet build VHSDecodeDotNet.slnx -c Release --no-restore
-dotnet test --solution VHSDecodeDotNet.slnx -c Release --no-build --no-restore --minimum-expected-tests 1615
-dotnet test --project tests\VHSDecode.Tests\VHSDecode.Tests.csproj -c Release --no-build --no-restore --coverage --coverage-output coverage.cobertura.xml --coverage-output-format cobertura
+dotnet test --solution VHSDecodeDotNet.slnx -c Release --no-build --no-restore
+dotnet test --project tests\VHSDecode.Tests\VHSDecode.Tests.csproj -c Release --no-build --no-restore --coverage --coverage-output coverage.integration.cobertura.xml --coverage-output-format cobertura
+dotnet test --project tests\VHSDecode.Managed.Tests\VHSDecode.Managed.Tests.csproj -c Release --no-build --no-restore --coverage --coverage-output coverage.managed.cobertura.xml --coverage-output-format cobertura
 ```
 
 最初の command は optional `ipp-fast` native artifact を含めるためのものです。

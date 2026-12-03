@@ -165,10 +165,7 @@ public sealed class IppBackendInteropTests
     [InlineData(32_768)]
     public void IppRealFftAgreesNumericallyAndRoundTripsFiniteData(int length)
     {
-        if (!IppTestRuntime.TryProbe(out IppRuntimeInfo? runtimeInfo))
-        {
-            return;
-        }
+        var runtimeInfo = IppTestRuntime.Require();
 
         Assert.NotNull(runtimeInfo);
         Assert.Equal(0x0001_0004U, runtimeInfo.AbiVersion);
@@ -191,10 +188,7 @@ public sealed class IppBackendInteropTests
     [Fact(DisplayName = "IPP real FFT accepts NaN and infinity as a no-crash smoke case")]
     public void IppRealFftAcceptsNonFiniteSmokeInput()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 256;
         double[] input = BuildFiniteInput(Length);
@@ -217,10 +211,7 @@ public sealed class IppBackendInteropTests
     [Fact(DisplayName = "IPP real FFT serializes parallel calls on one context")]
     public void IppRealFftSerializesParallelCallsOnOneContext()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_096;
         double[] input = BuildFiniteInput(Length);
@@ -245,10 +236,7 @@ public sealed class IppBackendInteropTests
     [Fact(DisplayName = "Separate IPP real FFT contexts execute correctly in parallel")]
     public void SeparateIppRealFftContextsExecuteInParallel()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_096;
         const int ContextCount = 6;
@@ -285,10 +273,7 @@ public sealed class IppBackendInteropTests
     [Fact(DisplayName = "Disposed IPP real FFT rejects further calls")]
     public void DisposedIppRealFftRejectsCalls()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         using var fft = new IppRealFft(8);
         var input = new double[fft.Length];

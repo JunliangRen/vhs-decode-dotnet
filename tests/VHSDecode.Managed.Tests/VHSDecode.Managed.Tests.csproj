@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\VHSDecode.TestProject.props" />
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\VHSDecode.Core\VHSDecode.Core.csproj" />
+  </ItemGroup>
+</Project>

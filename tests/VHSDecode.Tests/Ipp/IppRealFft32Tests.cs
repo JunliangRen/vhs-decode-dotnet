@@ -29,10 +29,7 @@ public sealed class IppRealFft32Tests
     [InlineData(32_768)]
     public void AgreesNumericallyAndRoundTrips(int length)
     {
-        if (!IppTestRuntime.TryProbe(out IppRuntimeInfo? runtimeInfo))
-        {
-            return;
-        }
+        var runtimeInfo = IppTestRuntime.Require();
 
         Assert.NotNull(runtimeInfo);
         Assert.Equal(0x0001_0004U, runtimeInfo.AbiVersion);
@@ -55,10 +52,7 @@ public sealed class IppRealFft32Tests
     [Fact(DisplayName = "IPP real FFT32 is deterministic across dirty reuse")]
     public void IsDeterministicAcrossDirtyReuse()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 32_768;
         float[] input = BuildInput(Length);
@@ -82,10 +76,7 @@ public sealed class IppRealFft32Tests
     [Fact(DisplayName = "IPP real FFT32 serializes parallel calls on one context")]
     public void SerializesParallelCallsOnOneContext()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_096;
         float[] input = BuildInput(Length);
@@ -110,10 +101,7 @@ public sealed class IppRealFft32Tests
     [Fact(DisplayName = "Separate IPP real FFT32 contexts execute correctly in parallel")]
     public void SeparateContextsExecuteCorrectlyInParallel()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_096;
         const int ContextCount = 6;
@@ -150,10 +138,7 @@ public sealed class IppRealFft32Tests
     [Fact(DisplayName = "Disposed IPP real FFT32 rejects further calls")]
     public void DisposedObjectRejectsFurtherCalls()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         var fft = new IppRealFft32(8);
         var input = new float[fft.Length];

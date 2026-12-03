@@ -7,6 +7,7 @@
     <Project Path="src/VHSDecode.Preview.Frames/VHSDecode.Preview.Frames.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/VHSDecode.Managed.Tests/VHSDecode.Managed.Tests.csproj" />
     <Project Path="tests/VHSDecode.ProcessTestHost/VHSDecode.ProcessTestHost.csproj" />
     <Project Path="tests/VHSDecode.Tests/VHSDecode.Tests.csproj" />
   </Folder>

@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\VHSDecode.TestProject.props" />
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\VHSDecode.Core\VHSDecode.Core.csproj" />
@@ -9,41 +10,24 @@
     <EmbeddedResource Include="Fixtures\beta-hifi-backend-v1.bin.gz" WithCulture="false" LogicalName="VHSDecode.Tests.Fixtures.beta-hifi-backend-v1.bin.gz" />
   </ItemGroup>
 
-  <Target Name="ValidateLinuxX64NativeTestAssets" BeforeTargets="Build" Condition="$([MSBuild]::IsOSPlatform('Linux')) And '$(RuntimeIdentifier)' != 'linux-arm64'">
+  <PropertyGroup>
+    <_TestRuntimeIdentifier Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_TestRuntimeIdentifier>
+    <_TestRuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</_TestRuntimeIdentifier>
+  </PropertyGroup>
+
+  <Target Name="ValidateLinuxX64NativeTestAssets" BeforeTargets="Build" Condition="$([MSBuild]::IsOSPlatform('Linux')) And '$(_TestRuntimeIdentifier)' == 'linux-x64'">
     <Error Condition="!Exists('..\..\artifacts\native\Release\linux-x64\libsndfile.so')" Text="Missing Linux x64 libsndfile test sidecar. Run tools/build-linux-x64-release.ps1 before testing." />
     <Error Condition="!Exists('..\..\artifacts\native\Release\linux-x64\libsoxr.so')" Text="Missing Linux x64 libsoxr test sidecar. Run tools/build-linux-x64-release.ps1 before testing." />
     <Error Condition="'$(VHSDECODE_REQUIRE_IPP)' == '1' And !Exists('..\..\artifacts\native\Release\linux-x64\libvhsdecode_ipp.so')" Text="Required Linux IPP library is missing. Run tools/build-ipp-native-linux.ps1 before testing." />
   </Target>
 
-  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+  <ItemGroup Condition="'$(_TestRuntimeIdentifier)' == 'linux-x64'">
     <None Include="..\..\artifacts\native\Tests\linux-x64\ipp-probe-fixtures\*.so" CopyToOutputDirectory="PreserveNewest" Link="ipp-probe-fixtures\%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-x64'">
+  <ItemGroup Condition="'$(_TestRuntimeIdentifier)' == 'osx-x64'">
     <None Include="..\..\artifacts\native\Tests\osx-x64\ipp-probe-fixtures\*.dylib" CopyToOutputDirectory="PreserveNewest" Link="ipp-probe-fixtures\%(Filename)%(Extension)" />
   </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
-    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
-    <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />
-    <PackageReference Include="xunit.v3" Version="4.0.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    </PackageReference>
-  </ItemGroup>
-
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <OutputType>Exe</OutputType>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <IsPackable>false</IsPackable>
-    <IsTestProject>true</IsTestProject>
-    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
-  </PropertyGroup>
 
   <Target Name="CopyProcessTestHost" AfterTargets="Build">
     <PropertyGroup>

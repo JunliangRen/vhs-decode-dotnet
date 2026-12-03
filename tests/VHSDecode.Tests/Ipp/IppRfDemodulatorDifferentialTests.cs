@@ -18,10 +18,7 @@ public sealed class IppRfDemodulatorDifferentialTests
     [Fact(DisplayName = "IPP fast 32768-point VHS real RF path remains numerically close to exact")]
     public void IppFastVhsRealRfPathRemainsNumericallyCloseToExact()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = BuildPalVhsProbe();
         Complex[] identity = RfDemodulator.IdentityFilter(Length);
@@ -94,10 +91,7 @@ public sealed class IppRfDemodulatorDifferentialTests
     [Fact(DisplayName = "IPP fast RF pipeline pools and deterministically applies the VHS envelope SOS filter")]
     public void IppFastRfPipelinePoolsVhsEnvelopeSosFilter()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = BuildPalVhsProbe();
         var bytes = new byte[input.Length * sizeof(short)];
@@ -211,10 +205,7 @@ public sealed class IppRfDemodulatorDifferentialTests
     [Fact(DisplayName = "IPP fast 32768-point LaserDisc complex RF path remains numerically close to exact")]
     public void IppFastLaserDiscComplexRfPathRemainsNumericallyCloseToExact()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = BuildPalVhsProbe();
         Complex[] identity = RfDemodulator.IdentityFilter(Length);

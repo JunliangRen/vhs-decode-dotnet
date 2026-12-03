@@ -21,6 +21,11 @@ on:
       - 'tools/verify-linux-release.py'
       - 'tools/linux-ipp-packages.json'
       - 'tools/sqlite_compatibility.py'
+      - 'tools/run-verification-suite.ps1'
+      - 'tools/verification-suites.json'
+      - 'tests/VHSDecode.TestProject.props'
+      - 'tests/TestCapability.cs'
+      - 'tests/VHSDecode.Tests/VHSDecode.Tests.csproj'
       - 'tests/VHSDecode.Tests/PreviewFrameTests.cs'
       - 'tests/VHSDecode.Tests/RealtimePreview*Tests.cs'
       - '.github/workflows/realtime-package.yml'
@@ -141,13 +146,10 @@ jobs:
       - name: Run native Realtime field and audio unit tests
         shell: pwsh
         env:
-          VHSDECODE_REQUIRE_REALTIME: '1'
           REALTIME_RID: ${{ matrix.rid }}
         run: |
-          dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r $env:REALTIME_RID `
-            --filter 'FullyQualifiedName~VHSDecode.Tests.PreviewFrameTests|FullyQualifiedName~VHSDecode.Tests.RealtimePreview' `
-            --minimum-expected-tests 70 --timeout 10m `
-            --report-trx --results-directory "$PWD/realtime-results"
+          ./tools/run-verification-suite.ps1 -Suite RealtimeNative -RuntimeIdentifier $env:REALTIME_RID `
+            -ResultsDirectory realtime-results
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -10,10 +10,7 @@ public sealed class IppComplex64VectorTests
     [Fact(DisplayName = "IPP complex multiply matches scalar math on unaligned slices")]
     public void ComplexMultiplyMatchesScalarOnUnalignedSlices()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_097;
         Complex[] leftBacking = BuildValues(Length + 3, 0.017, 0.031);
@@ -36,10 +33,7 @@ public sealed class IppComplex64VectorTests
     [Fact(DisplayName = "IPP complex magnitude and phase match scalar math on unaligned slices")]
     public void ComplexMagnitudePhaseMatchesScalarOnUnalignedSlices()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_097;
         Complex[] inputBacking = BuildValues(Length + 3, 0.019, 0.027);
@@ -82,10 +76,7 @@ public sealed class IppComplex64VectorTests
     [Fact(DisplayName = "IPP complex vector functions accept IEEE special values without bit claims")]
     public void ComplexVectorFunctionsAcceptSpecialValuesAsSmokeCoverage()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double positiveNan = BitConverter.UInt64BitsToDouble(0x7FF8_0000_0000_0123UL);
         Complex[] left =
@@ -153,10 +144,7 @@ public sealed class IppComplex64VectorTests
     [Fact(DisplayName = "IPP complex vector functions remain deterministic under parallel calls")]
     public void ComplexVectorFunctionsRemainDeterministicInParallel()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 2_048;
         Complex[] left = BuildValues(Length, 0.017, 0.031);

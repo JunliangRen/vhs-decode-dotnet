@@ -356,8 +356,13 @@ TBC、色度、JSON 和日志文件允许在解码期间并发读取，兼容的
 ```powershell
 dotnet restore VHSDecodeDotNet.slnx
 dotnet build VHSDecodeDotNet.slnx -c Release --no-restore
-dotnet test --solution VHSDecodeDotNet.slnx -c Release `
-  --no-build --no-restore --minimum-expected-tests 1615
+dotnet test --solution VHSDecodeDotNet.slnx -c Release --no-build --no-restore
+```
+
+纯托管测试可以单独运行，无需准备原生后端库、FFmpeg、Preview 或子进程测试宿主。
+
+```powershell
+dotnet test --project tests/VHSDecode.Managed.Tests/VHSDecode.Managed.Tests.csproj -c Release
 ```
 
 在 Visual Studio 2026 中打开 `VHSDecodeDotNet.slnx`，即可构建、调试并通过

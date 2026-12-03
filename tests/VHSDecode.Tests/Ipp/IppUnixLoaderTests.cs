@@ -10,10 +10,7 @@ public sealed class IppUnixLoaderTests
     [Fact(DisplayName = "Required IPP test runs load and initialize the real native runtime")]
     public void RequiredRunsInitializeRealRuntime()
     {
-        if (!IppTestRuntime.IsRequired)
-        {
-            return;
-        }
+        Assert.SkipUnless(IppTestRuntime.IsRequired, "Set VHSDECODE_REQUIRE_IPP=1 to verify the release runtime.");
 
         IppRuntimeInfo info = IppRuntime.ProbeRequired();
         Assert.Equal(0x0001_0004U, info.AbiVersion);
@@ -84,8 +81,6 @@ public sealed class IppUnixLoaderTests
         Assert.SkipUnless((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             && RuntimeInformation.ProcessArchitecture == Architecture.X64,
             "The IPP loader fixtures require Linux or macOS x64.");
-        Assert.SkipUnless(!OperatingSystem.IsMacOS() || IppTestRuntime.IsRequired,
-            "Build the Intel macOS IPP fixtures and set VHSDECODE_REQUIRE_IPP=1.");
     }
 
     private static string LibraryExtension => OperatingSystem.IsMacOS() ? ".dylib" : ".so";
@@ -93,7 +88,7 @@ public sealed class IppUnixLoaderTests
     private static string FixturePath(string name)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "ipp-probe-fixtures", $"libipp_probe_{name}{LibraryExtension}");
-        Assert.True(File.Exists(path), $"Missing native loader fixture: {path}");
+        TestCapability.Require(File.Exists(path), IppTestRuntime.IsRequired, $"Missing native loader fixture: {path}");
         return path;
     }
 }

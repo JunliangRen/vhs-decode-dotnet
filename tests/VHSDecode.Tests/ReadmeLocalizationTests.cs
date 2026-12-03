@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -117,144 +118,6 @@ public sealed partial class ReadmeLocalizationTests
         "1000-paired-wall-gain-median=0.5385% " +
         "1000-paired-cpu-gain-median=0.6860% compatibility-surfaces=8 -->";
 
-    private const string FullCiTestCommand =
-        "run: dotnet test --solution VHSDecodeDotNet.slnx --configuration Release " +
-        "--no-build --no-restore --timeout 15m " +
-        "--results-directory artifacts/test-results/windows --results-directory-layout per-module " +
-        "--report-trx --minimum-expected-tests 2209";
-
-    private const string FinalRealRadix4AvxTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*RealInverseFftFinalRadix4AvxStagePreservesScalarSpecialValueBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string FinalRealRadix4AvxRequirement =
-        "VHSDECODE_REQUIRE_AVX_REAL_RADIX4: \"1\"";
-
-    private const string FinalRealRadix4ScalarFallbackTestName =
-        "Run final real PocketFFT radix-4 scalar fallback test";
-
-    private const string RealInputStagingAvxTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*ComplexFftDirectOutputMatchesFrozenPowerOfTwoHashes*' " +
-        "--minimum-expected-tests 1";
-
-    private const string RealInputStagingAvxRequirement =
-        "VHSDECODE_REQUIRE_AVX_REAL_STAGING: \"1\"";
-
-    private const string SuperGaussianMaskAvxTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*SuperGaussianMaskSimdPreservesScalarComplexBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string SuperGaussianMaskAvxRequirement =
-        "VHSDECODE_REQUIRE_AVX_SUPER_GAUSSIAN_MASK: \"1\"";
-
-    private const string SuperGaussianMaskAvxDisabledTestName =
-        "Run managed Super-Gaussian mask AVX-disabled equivalence test";
-
-    private const string CurrentCtiAvx2GatherTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*PinnedCurrentCtiAvx2ReciprocalGatherPreservesScalarBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string CurrentCtiAvx2GatherRequirement =
-        "VHSDECODE_REQUIRE_AVX_CTI_GATHER: \"1\"";
-
-    private const string CurrentCtiAvx2DisabledTestName =
-        "Run current CTI AVX2-disabled tests";
-
-    private const string CurrentCtiAvx2DisabledRequirement =
-        "DOTNET_EnableAVX2: \"0\"";
-
-    private const string CurrentCtiScalarFallbackTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-class " +
-        "VHSDecode.Tests.ChromaTransientImprovementCurrentTests " +
-        "--minimum-expected-tests 19";
-
-    private const string CurrentVhsSyncScalarFallbackTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-class " +
-        "VHSDecode.Tests.VhsSyncDetectorCurrentTests " +
-        "--minimum-expected-tests 43";
-
-    private const string CurrentChromaAccAvxDisabledTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-class " +
-        "VHSDecode.Tests.VhsChromaAutomaticGainCurrentTests " +
-        "--minimum-expected-tests 15";
-
-    private const string CurrentRfChromaShiftScalarFallbackTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-class " +
-        "VHSDecode.Tests.ChromaReductionNumericsCompatibilityTests " +
-        "--minimum-expected-tests 4";
-
-    private const string CurrentRfChromaShiftAvxTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*CurrentRfFusedDoubleChromaShiftPreservesPinnedImplementationBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string CurrentRfChromaShiftAvxRequirement =
-        "VHSDECODE_REQUIRE_AVX_CURRENT_CHROMA_SHIFT: \"1\"";
-
-    private const string PocketFftRadix8AvxDisabledTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*AvxRadix8StagesPreserveScalarSpecialValueBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string PocketFftRadix5AvxDisabledTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*AvxRadix5StagesPreserveScalarSpecialValueBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string PocketFftRadix5ScalarFallbackTestName =
-        "Run PocketFFT radix-5 scalar fallback equivalence test";
-
-    private const string PocketFftRadix3AvxDisabledTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*AvxRadix3StagesPreserveScalarSpecialValueBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string PocketFftRadix3AvxTestName =
-        "Run PocketFFT radix-3 AVX equivalence test";
-
-    private const string PocketFftRadix3AvxRequirement =
-        "VHSDECODE_REQUIRE_AVX_RADIX3: \"1\"";
-
-    private const string PocketFftRadix3ScalarFallbackTestName =
-        "Run PocketFFT radix-3 scalar fallback equivalence test";
-
-    private const string PocketFftRadix11Avx2DisabledTestCommand =
-        "run: dotnet test tests/VHSDecode.Tests/VHSDecode.Tests.csproj " +
-        "--configuration Release --no-build --no-restore --filter-method " +
-        "'*Avx2Radix11PacketStagesPreserveScalarSpecialValueBits*' " +
-        "--minimum-expected-tests 1";
-
-    private const string PocketFftRadix11Avx2TestName =
-        "Run PocketFFT radix-11 AVX2 equivalence test";
-
-    private const string PocketFftRadix11Avx2DisabledTestName =
-        "Run PocketFFT radix-11 AVX2-disabled equivalence test";
-
-    private const string PocketFftRadix11AvxDisabledTestName =
-        "Run PocketFFT radix-11 AVX-disabled equivalence test";
-
-    private const string PocketFftRadix11Avx2Requirement =
-        "VHSDECODE_REQUIRE_AVX_RADIX11: \"1\"";
-
-    private const string PocketFftRadix11ScalarFallbackTestName =
-        "Run PocketFFT radix-11 scalar fallback equivalence test";
-
     private static readonly string[] OverviewReadmeFiles =
     [
         "README.md",
@@ -345,8 +208,11 @@ public sealed partial class ReadmeLocalizationTests
             PowerShellBlockRegex(),
             overviews["README.md"],
             "body");
-        Assert.Equal(5, expectedOverviewCommands.Length);
+        Assert.Equal(6, expectedOverviewCommands.Length);
         Assert.Contains("decode.exe ld --dsp-backend cuda-fast --ntsc input.ldf output", expectedOverviewCommands);
+        Assert.Contains(
+            "dotnet test --project tests/VHSDecode.Managed.Tests/VHSDecode.Managed.Tests.csproj -c Release",
+            expectedOverviewCommands);
         string[] expectedDetailedCommands = Captures(
             PowerShellBlockRegex(),
             details[Path.Combine("docs", "README.detailed.md")],
@@ -1760,123 +1626,12 @@ public sealed partial class ReadmeLocalizationTests
             "Set up .NET 11 Preview 6",
             workflow,
             StringComparison.Ordinal);
-        Assert.Contains(FullCiTestCommand, workflow, StringComparison.Ordinal);
-        Assert.Contains(FinalRealRadix4AvxTestCommand, workflow, StringComparison.Ordinal);
-        Assert.Contains(FinalRealRadix4AvxRequirement, workflow, StringComparison.Ordinal);
-        Assert.Contains(RealInputStagingAvxTestCommand, workflow, StringComparison.Ordinal);
-        Assert.Contains(RealInputStagingAvxRequirement, workflow, StringComparison.Ordinal);
         Assert.Contains(
-            FinalRealRadix4ScalarFallbackTestName,
+            "./tools/run-verification-suite.ps1 -Suite Windows -ResultsDirectory artifacts/test-results/windows",
             workflow,
             StringComparison.Ordinal);
-        Assert.Contains(
-            SuperGaussianMaskAvxTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            SuperGaussianMaskAvxRequirement,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            SuperGaussianMaskAvxDisabledTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentCtiAvx2GatherTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentCtiAvx2GatherRequirement,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentCtiAvx2DisabledTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentCtiAvx2DisabledRequirement,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentCtiScalarFallbackTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentVhsSyncScalarFallbackTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentChromaAccAvxDisabledTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentRfChromaShiftScalarFallbackTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentRfChromaShiftAvxTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            CurrentRfChromaShiftAvxRequirement,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix8AvxDisabledTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix5AvxDisabledTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix5ScalarFallbackTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix3AvxDisabledTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix3AvxTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix3AvxRequirement,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix3ScalarFallbackTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix11Avx2DisabledTestCommand,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix11Avx2TestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix11Avx2DisabledTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix11Avx2Requirement,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix11AvxDisabledTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            PocketFftRadix11ScalarFallbackTestName,
-            workflow,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "--minimum-expected-tests 1376",
-            workflow,
-            StringComparison.Ordinal);
+        Assert.Contains("./tools/run-verification-suite.ps1 -Suite WindowsIsa", workflow, StringComparison.Ordinal);
+        VerifyReleaseSuiteManifest();
         string linuxBuildScript = File.ReadAllText(Path.Combine(
             RepositoryRoot(),
             "tools",
@@ -1885,15 +1640,78 @@ public sealed partial class ReadmeLocalizationTests
             RepositoryRoot(),
             "docs",
             "LINUX_X64.md"));
-        Assert.Contains("$minimumLinuxTestCount = 2168", linuxBuildScript, StringComparison.Ordinal);
+        Assert.Contains("run-verification-suite.ps1", linuxBuildScript, StringComparison.Ordinal);
         Assert.Contains("at least 2,168 xUnit v3 cases", linuxReadme, StringComparison.Ordinal);
-        Assert.DoesNotContain("$minimumLinuxTestCount = 1551", linuxBuildScript, StringComparison.Ordinal);
         Assert.DoesNotContain("at least 1,551 xUnit v3 cases", linuxReadme, StringComparison.Ordinal);
         foreach (string filename in DetailedReadmeFiles)
         {
             Assert.True(
                 File.Exists(Path.Combine(RepositoryRoot(), filename)),
                 $"The detailed README is missing: {filename}");
+        }
+    }
+
+    private static void VerifyReleaseSuiteManifest()
+    {
+        string path = Path.Combine(RepositoryRoot(), "tools", "verification-suites.json");
+        using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(path));
+        JsonElement suites = manifest.RootElement;
+        Assert.Equal(2209, suites.GetProperty("Windows").EnumerateArray()
+            .Sum(test => test.GetProperty("minimumTests").GetInt32()));
+        Assert.Equal(2168, suites.GetProperty("Linux").EnumerateArray()
+            .Sum(test => test.GetProperty("minimumTests").GetInt32()));
+
+        Dictionary<string, JsonElement> windowsIsa = suites.GetProperty("WindowsIsa").EnumerateArray()
+            .ToDictionary(test => test.GetProperty("name").GetString()!, StringComparer.Ordinal);
+
+        AssertCases("--filter-method", "*RealInverseFftFinalRadix4AvxStagePreservesScalarSpecialValueBits*", 1,
+            ("final real PocketFFT radix-4 AVX equivalence test", "VHSDECODE_REQUIRE_AVX_REAL_RADIX4", "1"),
+            ("final real PocketFFT radix-4 scalar fallback test", "DOTNET_EnableAVX", "0"));
+        AssertCases("--filter-method", "*ComplexFftDirectOutputMatchesFrozenPowerOfTwoHashes*", 1,
+            ("complex FFT real-input staging AVX equivalence test", "VHSDECODE_REQUIRE_AVX_REAL_STAGING", "1"));
+        AssertCases("--filter-method", "*SuperGaussianMaskSimdPreservesScalarComplexBits*", 1,
+            ("managed Super-Gaussian mask AVX equivalence test", "VHSDECODE_REQUIRE_AVX_SUPER_GAUSSIAN_MASK", "1"),
+            ("managed Super-Gaussian mask AVX-disabled equivalence test", "DOTNET_EnableAVX", "0"));
+        AssertCases("--filter-method", "*PinnedCurrentCtiAvx2ReciprocalGatherPreservesScalarBits*", 1,
+            ("current CTI AVX2 reciprocal gather tests", "VHSDECODE_REQUIRE_AVX_CTI_GATHER", "1"));
+        AssertCases("--filter-class", "VHSDecode.Tests.ChromaTransientImprovementCurrentTests", 19,
+            ("current CTI AVX2-disabled tests", "DOTNET_EnableAVX2", "0"),
+            ("current CTI scalar fallback tests", "DOTNET_EnableAVX", "0"));
+        AssertCases("--filter-class", "VHSDecode.Tests.VhsSyncDetectorCurrentTests", 43,
+            ("current VHS sync scalar fallback tests", "DOTNET_EnableHWIntrinsic", "0"));
+        AssertCases("--filter-class", "VHSDecode.Tests.VhsChromaAutomaticGainCurrentTests", 15,
+            ("current chroma ACC AVX-disabled tests", "DOTNET_EnableAVX", "0"));
+        AssertCases("--filter-class", "VHSDecode.Tests.ChromaReductionNumericsCompatibilityTests", 4,
+            ("current RF chroma shift scalar fallback tests", "DOTNET_EnableAVX", "0"));
+        AssertCases("--filter-method", "*CurrentRfFusedDoubleChromaShiftPreservesPinnedImplementationBits*", 1,
+            ("current RF chroma shift AVX equivalence test", "VHSDECODE_REQUIRE_AVX_CURRENT_CHROMA_SHIFT", "1"));
+        AssertCases("--filter-method", "*AvxRadix8StagesPreserveScalarSpecialValueBits*", 1,
+            ("PocketFFT radix-8 AVX-disabled hash test", "DOTNET_EnableAVX", "0"));
+        AssertCases("--filter-method", "*AvxRadix5StagesPreserveScalarSpecialValueBits*", 1,
+            ("PocketFFT radix-5 AVX-disabled equivalence test", "DOTNET_EnableAVX", "0"),
+            ("PocketFFT radix-5 scalar fallback equivalence test", "DOTNET_EnableHWIntrinsic", "0"));
+        AssertCases("--filter-method", "*AvxRadix3StagesPreserveScalarSpecialValueBits*", 1,
+            ("PocketFFT radix-3 AVX equivalence test", "VHSDECODE_REQUIRE_AVX_RADIX3", "1"),
+            ("PocketFFT radix-3 AVX-disabled equivalence test", "DOTNET_EnableAVX", "0"),
+            ("PocketFFT radix-3 scalar fallback equivalence test", "DOTNET_EnableHWIntrinsic", "0"));
+        AssertCases("--filter-method", "*Avx2Radix11PacketStagesPreserveScalarSpecialValueBits*", 1,
+            ("PocketFFT radix-11 AVX2 equivalence test", "VHSDECODE_REQUIRE_AVX_RADIX11", "1"),
+            ("PocketFFT radix-11 AVX2-disabled equivalence test", "DOTNET_EnableAVX2", "0"),
+            ("PocketFFT radix-11 AVX-disabled equivalence test", "DOTNET_EnableAVX", "0"),
+            ("PocketFFT radix-11 scalar fallback equivalence test", "DOTNET_EnableHWIntrinsic", "0"));
+
+        void AssertCases(string option, string selector, int minimum,
+            params (string Name, string Variable, string Value)[] cases)
+        {
+            foreach (var (name, variable, value) in cases)
+            {
+                JsonElement test = windowsIsa[name];
+                Assert.Equal("Integration", test.GetProperty("project").GetString());
+                Assert.Equal(minimum, test.GetProperty("minimumTests").GetInt32());
+                Assert.Equal(new[] { option, selector },
+                    test.GetProperty("selection").EnumerateArray().Select(argument => argument.GetString()));
+                Assert.Equal(value, test.GetProperty("environment").GetProperty(variable).GetString());
+            }
         }
     }
 

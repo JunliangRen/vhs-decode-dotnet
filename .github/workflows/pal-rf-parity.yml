@@ -7,6 +7,9 @@ on:
     paths:
       - 'src/**'
       - 'tests/VHSDecode.Tests/VhsRealFftPlanTests.cs'
+      - 'tests/VHSDecode.Tests/VHSDecode.Tests.csproj'
+      - 'tests/VHSDecode.TestProject.props'
+      - 'tests/TestCapability.cs'
       - 'tools/*linux*.py'
       - 'tools/*pal-rf.py'
       - 'tools/sqlite_compatibility.py'
@@ -19,6 +22,9 @@ on:
     paths:
       - 'src/**'
       - 'tests/VHSDecode.Tests/VhsRealFftPlanTests.cs'
+      - 'tests/VHSDecode.Tests/VHSDecode.Tests.csproj'
+      - 'tests/VHSDecode.TestProject.props'
+      - 'tests/TestCapability.cs'
       - 'tools/*linux*.py'
       - 'tools/*pal-rf.py'
       - 'tools/sqlite_compatibility.py'
@@ -127,6 +133,9 @@ jobs:
       - name: Run the FFT contract and RF block tests on ARM64
         if: endsWith(matrix.rid, '-arm64')
         shell: bash
+        env:
+          VHSDECODE_REQUIRE_VDSP: ${{ matrix.rid == 'osx-arm64' && '1' || '0' }}
+          VHSDECODE_REQUIRE_ARMPL: ${{ matrix.rid != 'osx-arm64' && '1' || '0' }}
         run: |
           dotnet test --project tests/VHSDecode.Tests/VHSDecode.Tests.csproj -c Release -r ${{ matrix.rid }} \
             --filter-class VHSDecode.Tests.VhsRealFftPlanTests --minimum-expected-tests 2 \
