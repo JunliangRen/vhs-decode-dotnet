@@ -355,8 +355,15 @@ public sealed partial class RfBlockStreamDecoder
                             CompactRfHighPass: compactRfHighPass,
                             ProjectRawDemod: projectRawDemod));
                 });
-            cudaWave.CompleteEfm(decodedBlocks);
-            cudaWave.CompleteVideo(_pipeline, decodedBlocks, parallelOptions);
+            if (deferEfm)
+            {
+                cudaWave.CompleteEfm(decodedBlocks);
+            }
+
+            if (deferPostFmVideo)
+            {
+                cudaWave.CompleteVideo(_pipeline, decodedBlocks, parallelOptions);
+            }
 
             if (compactPostFmVideo)
             {

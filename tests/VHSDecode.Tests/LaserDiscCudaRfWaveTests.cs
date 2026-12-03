@@ -35,6 +35,35 @@ public sealed class LaserDiscCudaRfWaveTests
         Assert.Equal(deferVideo && canSeek ? inputs.Length : 0, wave.HighPassJobs?.Length ?? 0);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WavesWithoutDeferredWorkAllocateNothing(bool attachVideo)
+    {
+        using var stream = new SeekProbeStream(canSeek: true);
+        using var video = new NoVideoDispatch();
+        ILaserDiscCudaVideo? provider = attachVideo ? video : null;
+        var inputs = new double[6][];
+        int[] ordinals = [2, 4];
+        var warmup = LaserDiscCudaRfWave.Start(
+            stream, null, provider, null, inputs, ordinals, firstMissWasSeeded: false, seedFailed: false);
+        Assert.False(warmup.HasDeferredWork);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 128; i++)
+        {
+            var wave = LaserDiscCudaRfWave.Start(
+                stream, null, provider, null, inputs, ordinals, firstMissWasSeeded: false, seedFailed: false);
+            if (wave.HasDeferredWork)
+            {
+                throw new XunitException("The CPU wave should have no deferred work.");
+            }
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        Assert.Equal(0, stream.CanSeekChecks);
+    }
+
     [Fact]
     public void FailedSeedDoesNotDispatchEfmOrUseVideo()
     {

@@ -60,10 +60,13 @@ internal struct LaserDiscCudaRfWave
         RfDemodulator.DeferredLaserDiscHighPass[]? highPassJobs = overlap.HasValue
             ? new RfDemodulator.DeferredLaserDiscHighPass[preparedInputs.Length] : null;
         int[] ordinals = deferred.ToArray();
-        Task<short[][]>? efmTask = deferEfm
-            ? Task.Run(() => efm!.Process(preparedInputs, ordinals, ordinals.Length)) : null;
+        Task<short[][]>? efmTask = deferEfm ? StartEfm(efm!, preparedInputs, ordinals) : null;
         return new LaserDiscCudaRfWave(ordinals, deferVideo ? video : null, efmTask, highPassJobs, overlap);
     }
+
+    // The worker closure belongs to a dispatched EFM task.
+    private static Task<short[][]> StartEfm(ILaserDiscCudaEfm efm, double[][] preparedInputs, int[] ordinals)
+        => Task.Run(() => efm.Process(preparedInputs, ordinals, ordinals.Length));
 
     internal void CompleteEfm(RfPipelineBlock[] decodedBlocks)
     {
