@@ -126,6 +126,52 @@ public sealed class TbcFieldWorkerCompletionTests
     }
 
     [Fact]
+    public void CancelledCvbsPrefetchDrainsAnInFlightProducerBeforeDisposalReturns()
+    {
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        using var sourceCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        using DecodeSession session = DecodeSessionFactory.Create(
+            new CommandLineParser().Parse(CliSpecs.Cvbs, ["--pal", "input.s16", "output"]));
+        using var input = new MemoryStream();
+        using var producerStarted = new ManualResetEventSlim();
+        using var releaseProducer = new ManualResetEventSlim();
+        using var producerReturned = new ManualResetEventSlim();
+        using var prefetch = new TbcCvbsFieldPrefetch();
+        TbcDecodedField? ReadField(
+            DecodeSession _, Stream __, long begin, int readLength, int fieldNumber,
+            int? writtenCount, bool retainChroma, bool overlapLaserDisc)
+        {
+            producerStarted.Set();
+            releaseProducer.Wait(cancellation);
+            producerReturned.Set();
+            return null;
+        }
+
+        prefetch.Start(ReadField, sourceCancellation.Token, session, input, 12, 34, 2, 1);
+        var dispose = new Thread(prefetch.Dispose) { IsBackground = true };
+        try
+        {
+            Assert.True(producerStarted.Wait(TimeSpan.FromSeconds(5), cancellation));
+            sourceCancellation.Cancel();
+            dispose.Start();
+            Assert.True(SpinWait.SpinUntil(
+                () => (dispose.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5)));
+            Assert.False(producerReturned.IsSet);
+        }
+        finally
+        {
+            releaseProducer.Set();
+            if ((dispose.ThreadState & ThreadState.Unstarted) == 0)
+            {
+                Assert.True(dispose.Join(TimeSpan.FromSeconds(5)));
+            }
+        }
+
+        Assert.True(producerReturned.IsSet);
+        Assert.Null(prefetch.Take());
+    }
+
+    [Fact]
     public void CvbsPrefetchRejectsDuplicateBeforeStartingAnotherProducer()
     {
         CancellationToken cancellation = TestContext.Current.CancellationToken;

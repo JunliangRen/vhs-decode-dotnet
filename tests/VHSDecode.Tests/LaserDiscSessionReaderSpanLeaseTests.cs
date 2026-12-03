@@ -72,7 +72,7 @@ public sealed class LaserDiscSessionReaderSpanLeaseTests
             using var noSyncInput = new MemoryStream(new byte[inputBytes.Length], writable: false);
             Assert.Throws<TbcFieldDecodeRecoveryException>(() => ReadSessionField(session, noSyncInput, readLength));
             Assert.Equal(1, session.StreamDecoder.CachedReusableSpanBufferSetCount);
-            session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+            session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
 
             using var validInput = new MemoryStream(inputBytes, writable: false);
             TbcDecodedField first = Assert.IsType<TbcDecodedField>(ReadSessionField(session, validInput, readLength));
@@ -85,7 +85,7 @@ public sealed class LaserDiscSessionReaderSpanLeaseTests
             using var emptyInput = new MemoryStream();
             Assert.Null(ReadSessionField(session, emptyInput, readLength));
             Assert.Equal(1, session.StreamDecoder.CachedReusableSpanBufferSetCount);
-            session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+            session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
             TbcDecodedField repeated = Assert.IsType<TbcDecodedField>(ReadSessionField(session, validInput, readLength));
 
             Assert.Equal(expectedSamples, repeated.Samples);

@@ -54,7 +54,7 @@ public sealed class TbcFieldRenderOwnershipTests
         var chroma = new VhsFieldChroma(
             renderer, null, UpstreamBehaviorProfile.V040, TbcSampleResamplingKernel.KaiserSinc16);
         var wavefront = new VhsFieldWavefront(
-            renderer, chroma, new TbcFieldSyncHistory("vhs", "NTSC", 6, 2),
+            renderer, chroma, new TbcFieldSyncHistory(new TbcFieldGeometry("vhs", "NTSC", 6, 2)),
             TbcDropoutDetectionOptions.DefaultDdd, reconstructed.ActiveVideoOutput, "vhs", "NTSC",
             useApproxFloat32FieldPayloads: failLuma, static (_, _, _, _, _) => null);
 

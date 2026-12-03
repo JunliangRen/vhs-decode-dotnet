@@ -12,18 +12,18 @@ public sealed class CvbsFieldStateCompatibilityTests
     [Fact(DisplayName = "CVBS previous-field line zero uses the exact end-line projection")]
     public void PreviousFieldLineZeroUsesExactEndLineProjection()
     {
-        double projected = TbcFieldSyncHistory.TryProjectCvbsPreviousLine0(
+        double projected = TbcPreviousFieldSync.TryProjectCvbsPreviousLine0(
                 decodeType: "cvbs",
                 previousEndLineAbsoluteSample: 1_624_576.1816440187,
                 spanStartSample: 1_566_720)
             ?? throw new InvalidOperationException("Expected a CVBS previous-field projection.");
 
         Assert.Equal(57_856.18164401874, projected);
-        Assert.Null(TbcFieldSyncHistory.TryProjectCvbsPreviousLine0(
+        Assert.Null(TbcPreviousFieldSync.TryProjectCvbsPreviousLine0(
             decodeType: "ld",
             previousEndLineAbsoluteSample: 1_624_576.1816440187,
             spanStartSample: 1_566_720));
-        Assert.Null(TbcFieldSyncHistory.TryProjectCvbsPreviousLine0(
+        Assert.Null(TbcPreviousFieldSync.TryProjectCvbsPreviousLine0(
             decodeType: "cvbs",
             previousEndLineAbsoluteSample: double.NaN,
             spanStartSample: 1_566_720));
@@ -53,27 +53,39 @@ public sealed class CvbsFieldStateCompatibilityTests
         Assert.Equal(0.0, laserDiscBurst);
     }
 
-    [Fact(DisplayName = "CVBS insufficient fields retain cadence but do not commit sync history")]
-    public void InsufficientFieldsDoNotCommitSyncHistory()
+    [Theory(DisplayName = "A short field advances cadence while only VHS commits its located sync anchor")]
+    [InlineData("cvbs", false)]
+    [InlineData("vhs", true)]
+    public void InsufficientFieldsPreserveTheFormatSpecificAnchorCommit(string decodeType, bool commitsAnchor)
     {
-        TbcFieldDecodePipeline pipeline = CreatePipeline(out SyncAnalyzer analyzer);
+        using TbcFieldDecodePipeline pipeline = CreatePipeline(out SyncAnalyzer analyzer, decodeType);
         double[] video = BuildPalCvbsField(analyzer, line0: 3_500, sampleCount: 5_000);
 
+        var span = new RfDecodedSpan(
+            StartSample: 900_000, Input: video, Video: video, DemodRaw: video, VideoLowPass: video)
+        {
+            // Tape checks how much RF was read, while direct video uses the last pulse.
+            AvailableSampleCountOverride = commitsAnchor ? 128 : null
+        };
         TbcFieldDecodeRecoveryException exception = Assert.Throws<TbcFieldDecodeRecoveryException>(
-            () => pipeline.Decode(new RfDecodedSpan(
-                StartSample: 900_000,
-                Input: video,
-                Video: video,
-                DemodRaw: video,
-                VideoLowPass: video)));
+            () => pipeline.Decode(span));
 
         Assert.Equal(TbcFieldDecodeRecoveryKind.InsufficientData, exception.Kind);
-        TbcFieldDecodeState state = pipeline.CaptureState();
-        Assert.Null(state.SyncHistory.PreviousFirstHSyncLocation);
-        Assert.Null(state.SyncHistory.PreviousFirstHSyncReadLocation);
-        Assert.Null(state.SyncHistory.PreviousSyncConfidence);
-        Assert.Null(state.SyncHistory.PreviousCvbsEndLineAbsoluteSample);
-        Assert.NotNull(state.SyncHistory.PreviousDetectedFirstField);
+        TbcFieldSyncSnapshot history = pipeline.CaptureState().SyncHistory;
+        if (commitsAnchor)
+        {
+            Assert.True(history.PreviousFirstHSyncLocation is > 0.0);
+            Assert.Equal(900_000, history.PreviousFirstHSyncReadLocation);
+        }
+        else
+        {
+            Assert.Null(history.PreviousFirstHSyncLocation);
+            Assert.Null(history.PreviousFirstHSyncReadLocation);
+        }
+
+        Assert.Null(history.PreviousSyncConfidence);
+        Assert.Null(history.PreviousCvbsEndLineAbsoluteSample);
+        Assert.NotNull(history.PreviousDetectedFirstField);
     }
 
     [Fact(DisplayName = "CVBS successful fields commit their exact end-line history")]
@@ -94,8 +106,10 @@ public sealed class CvbsFieldStateCompatibilityTests
         Assert.Equal(expected, pipeline.CaptureState().SyncHistory.PreviousCvbsEndLineAbsoluteSample);
     }
 
-    [Fact(DisplayName = "CVBS recovery discards prevfield context and logs v0.4.0 diagnostics")]
-    public void RecoveryDiscardsPreviousFieldContextAndLogsReleaseFourMessage()
+    [Theory(DisplayName = "The CVBS session controls previous-field reset and recovery diagnostics")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryDiscardsPreviousFieldContextAndLogsReleaseFourMessage(bool substituteUntypedFieldDecoder)
     {
         string tempDirectory = Path.Combine(
             Path.GetTempPath(),
@@ -109,7 +123,13 @@ public sealed class CvbsFieldStateCompatibilityTests
                 "input.s16",
                 outputBase
             ]);
-            using DecodeSession session = DecodeSessionFactory.Create(command);
+            using DecodeSession factorySession = DecodeSessionFactory.Create(command);
+            using TbcFieldDecodePipeline? substitute = substituteUntypedFieldDecoder
+                ? CreatePipeline(out _, decodeType: null)
+                : null;
+            DecodeSession session = substitute is null
+                ? factorySession
+                : factorySession with { TbcFieldDecoder = substitute };
             TbcFieldDecodeState initialState = session.TbcFieldDecoder.CaptureState();
             session.TbcFieldDecoder.RestoreStateForRetry(initialState with
             {
@@ -463,7 +483,7 @@ public sealed class CvbsFieldStateCompatibilityTests
 
     private static TbcFieldDecodePipeline CreatePipeline(
         out SyncAnalyzer analyzer,
-        string decodeType = "cvbs")
+        string? decodeType = "cvbs")
     {
         analyzer = new SyncAnalyzer(
             sampleRateHz: 1_000_000.0,

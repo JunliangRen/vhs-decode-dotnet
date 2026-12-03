@@ -100,7 +100,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             syncAnalyzer, system, hSyncRefineOptions ?? HSyncRefineOptions.Disabled,
             decodeType, upstreamBehaviorProfile, useApproxFloat32Sync);
         _syncDetectionOptions = syncDetectionOptions ?? SyncDetectionOptions.Disabled;
-        SyncRecovery = new TbcFieldSyncRecovery(syncAnalyzer, decodeType, system, renderer.FrameSpec.OutputLineCount,
+        var fieldGeometry = new TbcFieldGeometry(decodeType, system, syncAnalyzer.NumPulses, renderer.FrameSpec.OutputLineCount);
+        SyncRecovery = new TbcFieldSyncRecovery(syncAnalyzer, fieldGeometry,
             renderer.UseCvbsReceiver, decodeLaserDiscVbi, fieldOrderConfidence, _syncDetectionOptions);
         _decodeLaserDiscVbi = decodeLaserDiscVbi;
         _decodeVbiData = decodeLaserDiscVbi || decodeVbiData;
@@ -110,11 +111,11 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             syncAnalyzer.SampleRateHz,
             syncAnalyzer.NominalLineLength,
             parentSystem == "NTSC",
-            SyncRecovery.History.FieldLines,
+            fieldGeometry.FieldLines,
             analogAudioOptions,
             rfTbcOptions);
         var dropoutDetector = new TbcFieldDropoutDetector(
-            SyncRecovery.History, renderer.FrameSpec, _dropoutOptions, parentSystem == "PAL",
+            fieldGeometry, renderer.FrameSpec, _dropoutOptions, parentSystem == "PAL",
             syncAnalyzer.SampleRateHz, syncAnalyzer.SampleRateMHz, rfHighPassOffset);
         _preserveRawMetricSources = preserveRawMetricSources;
         _chromaFieldOptions = chromaFieldOptions;
@@ -225,9 +226,9 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             _decodeLaserDiscVbi, _decodeVbiData, preserveRawMetricSources, _vhsSyncDetector is not null, _workerThreads);
         _lineRefinement = new TbcFieldLineRefinement(
             syncAnalyzer, renderer, payloadPreparation, _chroma, decodeType, system, decodeLaserDiscVbi,
-            SyncRecovery.History, _fieldHistory, NtscBurstRefiner, laserDiscNtscBurstRefineOptions);
+            fieldGeometry, _fieldHistory, NtscBurstRefiner, laserDiscNtscBurstRefineOptions);
         _laserDiscData = new TbcLaserDiscFieldData(
-            renderer, decodeType, system, _decodeLaserDiscVbi, _decodeVbiData, SyncRecovery.History, _fieldHistory,
+            renderer, decodeType, system, _decodeLaserDiscVbi, _decodeVbiData, fieldGeometry, _fieldHistory,
             laserDiscPayload, laserDiscVbi, palPhaseDetector, BurstAnalyzer);
         _fieldPayload = new TbcFieldPayloadDecode(
             _payloadSettings, syncAnalyzer, renderer, videoOutput, payloadPreparation, payloadRenderer,
@@ -315,11 +316,19 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     internal void RestoreStateForRetry(TbcFieldDecodeState state)
         => _fieldHistory.RestoreForRetry(state);
 
-    internal void DiscardCvbsPreviousFieldContextAfterRecovery()
-        => _fieldHistory.DiscardCvbsContext(_renderer.UseCvbsReceiver);
+    internal void ResetAfterSequenceReadFailure(string sessionDecodeType)
+    {
+        if (sessionDecodeType == "cvbs")
+        {
+            _fieldHistory.ResetCvbsSync(_renderer.UseCvbsReceiver);
+        }
+        else if (sessionDecodeType == "ld")
+        {
+            _fieldHistory.ResetLaserDiscSync();
+        }
+    }
 
-    internal void DiscardLaserDiscPreviousFieldContextAfterRecovery()
-        => _fieldHistory.DiscardLaserDiscContext();
+    internal void ResetForLaserDiscSeekProbe() => _fieldHistory.ResetLaserDiscSync();
 
     internal void CommitLaserDiscAnalogAudioWrite(TbcDecodedField field, long writtenFieldNumber)
     {
@@ -558,7 +567,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         {
             // v0.4.0 passes prevfield=None after an invalid field, restarting
             // the VHS field-number, diagnostic, and color-killer context.
-            _fieldHistory.DiscardVhsField();
+            _fieldHistory.RejectVhsReconstruction();
             throw;
         }
     }
@@ -646,7 +655,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         }
         catch (TbcFieldDecodeRecoveryException)
         {
-            _fieldHistory.DiscardVhsField();
+            _fieldHistory.RejectVhsReconstruction();
             throw;
         }
     }

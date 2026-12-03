@@ -625,24 +625,18 @@ internal sealed class TbcFieldSequenceRun(
         pendingVhsRenderDiagnostics?.FlushRenderDiagnostics();
         pendingVhsRenderDiagnostics = null;
         progress.FlushPendingTapeOutput();
-        if (session.Spec.Name == "cvbs")
+        if (session.Spec.Name == "cvbs" && pendingCvbsField is { } pending)
         {
-            if (pendingCvbsField is not null)
-            {
-                CompleteField(TbcCvbsFieldPrefetch.FinalizeRender(
-                    session,
-                    pendingCvbsField.Value.Field,
-                    session.TbcFieldDecoder.CurrentCvbsOutputConverter),
-                    pendingCvbsField.Value.DecodedIndex);
-                pendingCvbsField = null;
-                progress.Checkpoint(acceptance.PlannedFieldCount);
-            }
-
-            session.TbcFieldDecoder.DiscardCvbsPreviousFieldContextAfterRecovery();
+            CompleteField(TbcCvbsFieldPrefetch.FinalizeRender(
+                session, pending.Field, session.TbcFieldDecoder.CurrentCvbsOutputConverter),
+                pending.DecodedIndex);
+            pendingCvbsField = null;
+            progress.Checkpoint(acceptance.PlannedFieldCount);
         }
-        else if (session.Spec.Name == "ld")
+
+        session.TbcFieldDecoder.ResetAfterSequenceReadFailure(session.Spec.Name);
+        if (session.Spec.Name == "ld")
         {
-            session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
             laserDiscSpeculativeWrittenFieldCount = acceptance.PlannedFieldCount;
             ApplyDeferredLaserDiscMtf();
         }

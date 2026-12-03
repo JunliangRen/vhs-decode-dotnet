@@ -4,7 +4,7 @@ using VHSDecode.Core.Tbc;
 namespace VHSDecode.Core.Decode;
 
 internal sealed class TbcFieldDropoutDetector(
-    TbcFieldSyncHistory fieldHistory,
+    TbcFieldGeometry geometry,
     TbcFrameSpec frameSpec,
     TbcDropoutDetectionOptions options,
     bool isPal,
@@ -51,7 +51,7 @@ internal sealed class TbcFieldDropoutDetector(
         // Skipping the VBI moves only the start of the scan.
         int endLine = Math.Min(
             lineLocations.Locations.Length - 1,
-            fieldHistory.FieldLineCount(isFirstField) + lineOffset + 2);
+            geometry.FieldLineCount(isFirstField) + lineOffset + 2);
         int startLine = lineOffset + options.FirstDetectionLine;
         if (startLine < 0 || endLine <= startLine || startLine >= lineLocations.Locations.Length)
         {
@@ -105,7 +105,7 @@ internal sealed class TbcFieldDropoutDetector(
         int startLine = lineOffset + 1;
         int endLine = Math.Min(
             lineLocations.Locations.Length - 1,
-            lineOffset + fieldHistory.FieldLineCount(isFirstField) + 1);
+            lineOffset + geometry.FieldLineCount(isFirstField) + 1);
         if (startLine < 0 || endLine <= startLine || startLine >= lineLocations.Locations.Length)
         {
             return TbcDropoutMap.Empty;
@@ -134,7 +134,7 @@ internal sealed class TbcFieldDropoutDetector(
             lineLocations.Locations,
             frameSpec.OutputLineLength,
             lineOffset,
-            fieldHistory.FieldLineCount(isFirstField));
+            geometry.FieldLineCount(isFirstField));
     }
 
     internal static (int Start, int End) GetLaserDiscDropoutSampleRange(

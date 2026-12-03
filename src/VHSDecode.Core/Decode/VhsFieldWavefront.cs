@@ -104,7 +104,7 @@ internal sealed class VhsFieldWavefront(
             }
 
             chroma.Commit(preparedChroma);
-            history.PreviousSyncConfidence = syncConfidence;
+            history.CommitSyncConfidence(syncConfidence);
             try
             {
                 chromaDecodeTask = Task.Run(() =>

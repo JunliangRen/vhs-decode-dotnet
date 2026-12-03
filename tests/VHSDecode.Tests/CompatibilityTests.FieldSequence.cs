@@ -2478,7 +2478,19 @@ public void TbcFieldSequenceEngineRetriesLdAgc()
         "input.s16",
         "out"
     ]), blockLength: 4096);
-    int reads = 0;
+    TbcFieldDecodeState initial = session.TbcFieldDecoder.CaptureState();
+    initial = initial with
+    {
+        PreviousAnalogAudioStartSample = 120,
+        PreviousAnalogAudioFieldNumber = 5,
+        SyncHistory = initial.SyncHistory with { PreviousFirstHSyncReadLocation = 110, PreviousSyncConfidence = 85 },
+        LaserDiscNtscPhaseAdjustMedian = 0.125,
+        PreviousLaserDiscPalFieldPhaseId = 6,
+        PreviousLaserDiscPalPhaseAdjustments = new Dictionary<int, double> { [7] = 0.25 }
+    };
+    session.TbcFieldDecoder.RestoreStateForRetry(initial);
+    var calibratedOutput = new VideoOutputConverter(100, 2, 256, -40, 10);
+    var readBegins = new List<long>();
     TbcDecodedField? ReadField(
         DecodeSession activeSession,
         Stream _,
@@ -2486,14 +2498,39 @@ public void TbcFieldSequenceEngineRetriesLdAgc()
         int __,
         int ___)
     {
-        reads++;
+        readBegins.Add(begin);
+        if (readBegins.Count == 1)
+        {
+            activeSession.TbcFieldDecoder.RestoreStateForRetry(initial with
+            {
+                LaserDiscAgcConverter = calibratedOutput,
+                SyncHistory = initial.SyncHistory with { PreviousFirstHSyncReadLocation = 210 },
+                PreviousAnalogAudioStartSample = 220,
+                PreviousAnalogAudioFieldNumber = 10,
+                LaserDiscNtscPhaseAdjustMedian = 0.5,
+                PreviousLaserDiscPalFieldPhaseId = 2,
+                PreviousLaserDiscPalPhaseAdjustments = null
+            });
+        }
+        else
+        {
+            TbcFieldDecodeState retry = activeSession.TbcFieldDecoder.CaptureState();
+            Assert.Same(calibratedOutput, retry.LaserDiscAgcConverter);
+            Assert.Equal(initial.SyncHistory, retry.SyncHistory);
+            Assert.Equal(initial.PreviousAnalogAudioStartSample, retry.PreviousAnalogAudioStartSample);
+            Assert.Equal(initial.PreviousAnalogAudioFieldNumber, retry.PreviousAnalogAudioFieldNumber);
+            Assert.Equal(initial.LaserDiscNtscPhaseAdjustMedian, retry.LaserDiscNtscPhaseAdjustMedian);
+            Assert.Equal(initial.PreviousLaserDiscPalFieldPhaseId, retry.PreviousLaserDiscPalFieldPhaseId);
+            Assert.Same(initial.PreviousLaserDiscPalPhaseAdjustments, retry.PreviousLaserDiscPalPhaseAdjustments);
+        }
+
         return BuildSyntheticTbcField(
                 begin,
                 new ushort[activeSession.TbcFrameSpec.FieldSampleCount],
                 detectedFirstField: true)
             with
             {
-                LaserDiscAgcAdjusted = reads == 1,
+                LaserDiscAgcAdjusted = readBegins.Count == 1,
                 NextFieldOffsetSamples = 100.0,
                 NominalFieldLengthSamples = 100.0
             };
@@ -2502,7 +2539,7 @@ public void TbcFieldSequenceEngineRetriesLdAgc()
     IReadOnlyList<TbcDecodedField> fields = new TbcFieldSequenceDecodeEngine(
         readField: ReadField).DecodeFields(session, Stream.Null, maxFields: 1);
     AssertEqual(1, fields.Count);
-    AssertEqual(2, reads);
+    Assert.Equal([0L, 0L], readBegins);
     AssertFalse(fields[0].LaserDiscAgcAdjusted);
 }
 

@@ -19,7 +19,7 @@ internal sealed class TbcLaserDiscFieldData(
     string system,
     bool decodeLaserDiscVbi,
     bool decodeVbiData,
-    TbcFieldSyncHistory history,
+    TbcFieldGeometry geometry,
     TbcFieldHistory fieldHistory,
     LaserDiscFieldPayloadBuilder payload,
     LaserDiscFieldVbi vbi,
@@ -80,7 +80,7 @@ internal sealed class TbcLaserDiscFieldData(
             medianBurstIre,
             converter.HzIre,
             renderer.FrameSpec.OutputSampleRateHz / 4_000_000.0,
-            history.FieldLineCount(isFirstField),
+            geometry.FieldLineCount(isFirstField),
             fieldHistory.PreviousLaserDiscPalFieldPhaseId,
             fieldHistory.PreviousLaserDiscPalPhaseAdjustments);
         fieldHistory.CommitLaserDiscPalPhase(phaseId, adjustments);

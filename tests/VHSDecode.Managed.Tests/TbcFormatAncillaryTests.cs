@@ -82,11 +82,11 @@ public sealed class TbcFormatAncillaryTests
     [Fact]
     public void TapeDropoutScanStartsAtTheParityAdjustedLineAndSplitsCrossLineRanges()
     {
-        var history = new TbcFieldSyncHistory("vhs", "PAL", numPulses: 5, outputLineCount: 6);
+        var geometry = new TbcFieldGeometry("vhs", "PAL", numPulses: 5, outputLineCount: 6);
         var spec = new TbcFrameSpec("PAL", 100, 6, 1_000_000.0, null, null, null, null);
         var options = TbcDropoutDetectionOptions.DefaultDdd with { AbsoluteThreshold = 0.5 };
         var detector = new TbcFieldDropoutDetector(
-            history, spec, options, isPal: true, sampleRateHz: 1_000_000.0, sampleRateMHz: 1.0, rfHighPassOffset: 0);
+            geometry, spec, options, isPal: true, sampleRateHz: 1_000_000.0, sampleRateMHz: 1.0, rfHighPassOffset: 0);
         var locations = new LineLocationResult([0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0], []);
         var timing = new SyncTiming(100.0, 0.0, 0.0, default, default, default);
         var envelope = new double[700];

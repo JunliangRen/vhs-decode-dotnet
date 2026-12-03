@@ -20,7 +20,7 @@ internal sealed class TbcFieldLineRefinement(
     string? decodeType,
     string system,
     bool decodeLaserDiscVbi,
-    TbcFieldSyncHistory history,
+    TbcFieldGeometry geometry,
     TbcFieldHistory fieldHistory,
     LaserDiscNtscBurstRefiner ntscBurstRefiner,
     LaserDiscNtscBurstRefineOptions? ntscBurstOptions)
@@ -99,7 +99,7 @@ internal sealed class TbcFieldLineRefinement(
 
         return ntscBurstRefiner.Refine(
             span, lineLocations, isFirstField, converter.HzIre,
-            history.FieldLineCount(isFirstField), ntscBurstOptions.FscMHz,
+            geometry.FieldLineCount(isFirstField), ntscBurstOptions.FscMHz,
             parallelizeLaserDiscLines, ref fieldHistory.LaserDiscNtscPhaseAdjustMedian);
     }
 
