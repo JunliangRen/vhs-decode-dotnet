@@ -1963,7 +1963,9 @@ public void TbcHistoryLine0PredictionMatchesCRounding()
         Sync(SyncPulseKind.HSync, 31_202),
         Sync(SyncPulseKind.HSync, 31_280, inOrder: false)
     ];
-    Line0Resolution palEstimate = palPipeline.SyncRecovery.History.TryEstimateLine0FromPrevious(
+    TbcFieldSyncRecovery palSync = palPipeline.SyncRecovery;
+    Line0Resolution palEstimate = TbcPreviousFieldSync.TryEstimateLine0(
+        palSync.Geometry, palSync.History.Capture(),
         palPulses,
         2_000L,
         100.0,
@@ -1972,7 +1974,8 @@ public void TbcHistoryLine0PredictionMatchesCRounding()
     AssertClose(30_302.0, palEstimate.Location, 1e-12);
     AssertClose(31_102.0, palEstimate.FirstHSyncLocation, 1e-12);
 
-    Line0Resolution sameReadLocationEstimate = palPipeline.SyncRecovery.History.TryEstimateLine0FromPrevious(
+    Line0Resolution sameReadLocationEstimate = TbcPreviousFieldSync.TryEstimateLine0(
+        palSync.Geometry, palSync.History.Capture(),
         Array.Empty<ClassifiedSyncPulse>(),
         1_000L,
         100.0,

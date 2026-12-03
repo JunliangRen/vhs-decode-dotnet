@@ -446,7 +446,8 @@ internal sealed partial class TbcFieldSynchronizer
     {
         SyncTiming timing = syncAnalyzer.EstimateTiming(pulses);
         IReadOnlyList<ClassifiedSyncPulse> refined = syncAnalyzer.RefinePulses(pulses, timing);
-        return recovery.FindValidVBlankGroup(refined, syncAnalyzer.NominalLineLength)?.Equalizing1Start;
+        return TbcLine0Consensus.FindValidVBlankGroup(
+            recovery.Geometry, refined, syncAnalyzer.NominalLineLength)?.Equalizing1Start;
     }
 
     internal static bool ShouldLogVhsSerrationFallback(int detectorFieldCount)

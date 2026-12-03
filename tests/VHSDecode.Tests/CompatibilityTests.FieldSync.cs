@@ -801,7 +801,7 @@ public void CvbsClampAgcLevelsFollowSpeculativeDecodeDelay()
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);
 
     pipeline.FieldSynchronizer.DelayedCvbsSyncLevels = (20.0, 180.0);
-    pipeline.SyncRecovery.History.PreviousSyncConfidence = 12;
+    pipeline.SyncRecovery.History.CommitSyncConfidence(12);
     pipeline.RestoreStateForRetry(afterFirst);
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);
     AssertEqual(afterFirst.SyncHistory.PreviousSyncConfidence, pipeline.CaptureState().SyncHistory.PreviousSyncConfidence);
@@ -1348,7 +1348,7 @@ public void VBlankSyncResolverMatchesUpstreamDistanceConsensus()
             firstHSyncLocation: 900.0),
         1e-12);
 
-    double criticalOffset = TbcFieldSynchronizer.ComputeVhsNextFieldOffsetSamples(
+    double criticalOffset = TbcFieldReadPosition.ComputeVhsNextFieldOffsetSamples(
         system: "PAL",
         numEqualizingPulses: 5,
         isFirstField: true,
@@ -1503,9 +1503,9 @@ public void VBlankSyncResolverMatchesUpstreamDistanceConsensus()
         Equalizing2End: 150,
         FollowingHSync: 200);
     AssertFalse(VBlankSyncResolver.HasValidStateMachineTiming(compressed, 100.0, 6));
-    AssertTrue(TbcFieldSyncRecovery.ShouldRetainVBlankGroup("vhs", compressed, 100.0, 6));
-    AssertFalse(TbcFieldSyncRecovery.ShouldRetainVBlankGroup("cvbs", compressed, 100.0, 6));
-    AssertFalse(TbcFieldSyncRecovery.ShouldRetainVBlankGroup("ld", compressed, 100.0, 6));
+    AssertTrue(TbcLine0Consensus.ShouldRetainVBlankGroup("vhs", compressed, 100.0, 6));
+    AssertFalse(TbcLine0Consensus.ShouldRetainVBlankGroup("cvbs", compressed, 100.0, 6));
+    AssertFalse(TbcLine0Consensus.ShouldRetainVBlankGroup("ld", compressed, 100.0, 6));
 }
 
 [Fact(DisplayName = "PAL CVBS initial second field uses Release 4.0 local vblank anchor")]
@@ -1588,7 +1588,7 @@ public void PalLaserDiscInitialSecondFieldUsesReleaseFourFirstFieldHAnchor()
     AssertClose(71_982.0, projected.Line0Location, 0.0);
     AssertClose(92_462.0, projected.FirstHSyncLocation, 0.0);
 
-    double? previousProjection = TbcFieldSyncHistory.TryProjectPalLaserDiscPreviousLine0(
+    double? previousProjection = TbcPreviousFieldSync.TryProjectPalLaserDiscPreviousLine0(
         decodeType: "ld",
         system: "PAL",
         previousEndLineAbsoluteSample: 1_553_888 + 870_718.2733659535,
@@ -1857,38 +1857,38 @@ public void SyncConfidenceCalculatorMatchesUpstreamRule()
 [Fact(DisplayName = "LD and CVBS line-zero sync confidence follows upstream anchor priority")]
 public void LegacyLineZeroSyncConfidenceFollowsUpstreamAnchorPriority()
 {
-    AssertEqual(100, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(100, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: true,
         hasNextEstimate: true,
         hasPreviousEstimate: true,
         previousConfidence: 45));
-    AssertEqual(90, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(90, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: true,
         hasNextEstimate: true,
         hasPreviousEstimate: false,
         previousConfidence: 100));
-    AssertEqual(90, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(90, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: true,
         hasNextEstimate: false,
         hasPreviousEstimate: true,
         previousConfidence: 45));
-    AssertEqual(35, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(35, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: false,
         hasPreviousEstimate: true,
         previousConfidence: 45));
-    AssertEqual(10, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(10, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: false,
         hasPreviousEstimate: true,
         previousConfidence: 5));
-    AssertEqual(50, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(50, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: true,
         hasPreviousEstimate: false,
         previousConfidence: 100,
         nextConfidence: 50));
-    AssertEqual(100, TbcFieldSyncHistory.ResolveLegacyLine0SyncConfidence(
+    AssertEqual(100, TbcPreviousFieldSync.ResolveLegacyLine0SyncConfidence(
         hasStrongLocalEstimate: false,
         hasNextEstimate: false,
         hasPreviousEstimate: false,
@@ -1953,9 +1953,9 @@ public void CvbsLineLocationRepairPreservesOverriddenDerivativeMask()
 [Fact(DisplayName = "PAL CVBS retains Release 4.0 cubic interpolation lookahead")]
 public void PalCvbsRetainsRelease40CubicInterpolationLookahead()
 {
-    AssertEqual(326, TbcFieldSynchronizer.NonLaserDiscProcessedLineCount("cvbs", "PAL", 313));
-    AssertEqual(323, TbcFieldSynchronizer.NonLaserDiscProcessedLineCount("vhs", "PAL", 313));
-    AssertEqual(273, TbcFieldSynchronizer.NonLaserDiscProcessedLineCount("cvbs", "NTSC", 263));
+    AssertEqual(326, TbcFieldGeometry.NonLaserDiscProcessedLineCount("cvbs", "PAL", 313));
+    AssertEqual(323, TbcFieldGeometry.NonLaserDiscProcessedLineCount("vhs", "PAL", 313));
+    AssertEqual(273, TbcFieldGeometry.NonLaserDiscProcessedLineCount("cvbs", "NTSC", 263));
 }
 
 [Fact(DisplayName = "LD line location builder repairs player skips from field end")]

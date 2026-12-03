@@ -72,7 +72,8 @@ internal sealed partial class TbcFieldSynchronizer(
     VhsFieldLevelState? fieldLevelState,
     LaserDiscPalPilotRefiner? palPilotRefiner)
 {
-    private const int LineLocationLookahead = 10;
+    private readonly TbcFieldReadPosition _fieldReadPosition = new(
+        recovery.Geometry, syncAnalyzer.NominalLineLength, settings.InputBlockCutSamples, settings.UseCvbsReceiver);
     private readonly List<ClassifiedSyncPulse> _classifiedPulseWorkspace = [];
     private readonly List<ClassifiedSyncPulse> _refinedPulseWorkspace = [];
     private readonly ExactLengthDoubleWorkspaceCache _dcOffsetLowPassWorkspaces = new(2);
@@ -166,13 +167,8 @@ internal sealed partial class TbcFieldSynchronizer(
             span, refinedPulses, fallbackRawPulses, timing, meanLineLength,
             trackedCvbsLineZero, collected.CvbsCadence, previousLaserDiscSkipCheckScore, diagnosticLogger);
 
-        int currentFieldLineCount = recovery.History.FieldLineCount(parity.IsFirstField);
-        int processedLines = settings.DecodeLaserDiscVbi
-            ? LaserDiscProcessedLineCount(parity.IsFirstField)
-            : NonLaserDiscProcessedLineCount(
-                settings.DecodeType,
-                settings.System,
-                settings.OutputLineCount);
+        int currentFieldLineCount = recovery.Geometry.FieldLineCount(parity.IsFirstField);
+        int processedLines = recovery.Geometry.ProcessedLineCount(parity.IsFirstField, settings.DecodeLaserDiscVbi);
         ThrowIfInsufficientFieldData(
             span, rawPulses, line0.Location, meanLineLength, processedLines,
             hasPreviousVhsFieldNumber, diagnosticLogger);
@@ -185,7 +181,7 @@ internal sealed partial class TbcFieldSynchronizer(
         }
         else if (settings.DecodeLaserDiscVbi)
         {
-            double? nextVBlankLocation = FindNextVBlankEqualizing1(refinedPulses, line0.Location, meanLineLength);
+            double? nextVBlankLocation = _fieldReadPosition.FindNextVBlankEqualizing1(refinedPulses, line0.Location, meanLineLength);
             lineLocations = LaserDiscLineLocationBuilder.Build(
                 refinedPulses,
                 line0.Location,
@@ -268,7 +264,8 @@ internal sealed partial class TbcFieldSynchronizer(
             CompleteVhsLineLocationComputation(lineLocations.Filled, diagnosticLogger);
         }
 
-        double nextFieldOffsetSamples = ComputeNextFieldOffsetSamples(
+        // The next read uses the original line clock, before HSync or pilot refinement.
+        double nextFieldOffsetSamples = _fieldReadPosition.NextOffsetSamples(
             refinedPulses,
             lineLocations.Locations,
             line0.FirstHSyncLocation,
@@ -423,7 +420,7 @@ internal sealed partial class TbcFieldSynchronizer(
         {
             double syncSpan = prepared.ReceiverSync is { } receiverLevels ? receiverLevels.Blank - receiverLevels.Tip : 0;
             trackedCvbsLineZero = CvbsReceiver.TrackLineZero(pulseReference, expected - span.StartSample,
-                syncAnalyzer.NominalLineLength, syncAnalyzer.SampleRateHz, recovery.History.FieldLineCount(!previousParity), syncSpan);
+                syncAnalyzer.NominalLineLength, syncAnalyzer.SampleRateHz, recovery.Geometry.FieldLineCount(!previousParity), syncSpan);
             if (trackedCvbsLineZero.HasValue)
             {
                 trackedParity = !previousParity;
@@ -496,142 +493,6 @@ internal sealed partial class TbcFieldSynchronizer(
             threshold, trackedCvbsLineZero, cvbsCadence);
     }
 
-    private double ComputeNextFieldOffsetSamples(
-        IReadOnlyList<ClassifiedSyncPulse> classified,
-        IReadOnlyList<double> lineLocations,
-        double firstHSyncLocation,
-        double line0Location,
-        double meanLineLength,
-        int currentFieldLines,
-        bool isFirstField)
-    {
-        if (settings.UseCvbsReceiver)
-        {
-            // Leave a consistent lead-in for the following vertical interval.
-            // A spurious broad pulse later in this span must not move the read.
-            return Math.Max(1, line0Location + (currentFieldLines - 13) * meanLineLength + settings.InputBlockCutSamples);
-        }
-        if (string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal)
-            && double.IsFinite(firstHSyncLocation))
-        {
-            double fromResolvedVBlank = ComputeVhsNextFieldOffsetSamples(
-                settings.System,
-                syncAnalyzer.NumPulses,
-                isFirstField,
-                currentFieldLines,
-                meanLineLength,
-                firstHSyncLocation,
-                syncAnalyzer.NominalLineLength,
-                settings.InputBlockCutSamples);
-            if (double.IsFinite(fromResolvedVBlank) && fromResolvedVBlank > 0.0)
-            {
-                return fromResolvedVBlank;
-            }
-        }
-
-        double? nextVBlankLine0 = FindNextVBlankLine0(classified, line0Location, meanLineLength);
-        if (nextVBlankLine0.HasValue)
-        {
-            double fromVBlank = nextVBlankLine0.Value
-                - (8.0 * syncAnalyzer.NominalLineLength)
-                + settings.InputBlockCutSamples;
-            if (double.IsFinite(fromVBlank) && fromVBlank > 0.0)
-            {
-                return fromVBlank;
-            }
-        }
-
-        int fallbackLine = Math.Max(0, settings.OutputLineCount - 7);
-        if (lineLocations.Count > fallbackLine)
-        {
-            double fromLineLocations = lineLocations[fallbackLine];
-            if (double.IsFinite(fromLineLocations) && fromLineLocations > 0.0)
-            {
-                return fromLineLocations + settings.InputBlockCutSamples;
-            }
-        }
-
-        return Math.Max(
-            1.0,
-            line0Location + (fallbackLine * meanLineLength) + settings.InputBlockCutSamples);
-    }
-
-    internal static double ComputeVhsNextFieldOffsetSamples(
-        string system,
-        int numEqualizingPulses,
-        bool isFirstField,
-        int currentFieldLines,
-        double meanLineLength,
-        double firstHSyncLocation,
-        double nominalLineLength,
-        int inputBlockCutSamples)
-    {
-        if (!double.IsFinite(nominalLineLength) || nominalLineLength <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(nominalLineLength));
-        }
-
-        ArgumentOutOfRangeException.ThrowIfNegative(inputBlockCutSamples);
-        double nextFieldLocation = VBlankSyncResolver.NextFieldLocation(
-            system,
-            numEqualizingPulses,
-            isFirstField,
-            currentFieldLines,
-            meanLineLength,
-            firstHSyncLocation);
-        return nextFieldLocation
-            - (8.0 * nominalLineLength)
-            + inputBlockCutSamples;
-    }
-
-    private double? FindNextVBlankLine0(
-        IReadOnlyList<ClassifiedSyncPulse> classified,
-        double line0Location,
-        double meanLineLength)
-    {
-        VBlankPulseGroup? group = recovery.FindValidVBlankGroup(
-            classified,
-            meanLineLength,
-            line0Location + (40.0 * meanLineLength));
-        if (group is null)
-        {
-            return null;
-        }
-
-        double firstLocation;
-        int pulseType;
-        if (group.VSyncStart.HasValue)
-        {
-            firstLocation = group.VSyncStart.Value;
-            pulseType = (int)SyncPulseKind.VSync;
-        }
-        else
-        {
-            firstLocation = group.Equalizing1Start;
-            pulseType = (int)SyncPulseKind.Equalizing;
-        }
-
-        double inputLineLength = syncAnalyzer.NominalLineLength;
-        double distanceFromLine1 = ((pulseType - 1) * syncAnalyzer.NumPulses) * 0.5;
-        double distanceFromPreviousHSync = (firstLocation - group.PreviousHSync) / inputLineLength;
-        long halfLineDistance = checked((long)Math.Round(
-            distanceFromPreviousHSync * 2.0,
-            MidpointRounding.ToEven));
-
-        bool isPal = FormatCatalog.ParentSystem(settings.System) == "PAL";
-        bool firstField = (halfLineDistance & 1L) == (isPal ? 1L : 0L);
-        if ((((long)(distanceFromLine1 * 2.0)) & 1L) != 0L)
-        {
-            firstField = !firstField;
-        }
-
-        double equalizingGap = isPal
-            ? firstField ? 0.5 : 1.0
-            : firstField ? 1.0 : 0.5;
-        return Math.Truncate(
-            firstLocation - ((equalizingGap + distanceFromLine1) * inputLineLength));
-    }
-
     private IReadOnlyList<Pulse> FindRawPulses(ReadOnlySpan<double> syncReference, double threshold)
     {
         if (string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal))
@@ -657,17 +518,6 @@ internal sealed partial class TbcFieldSynchronizer(
             threshold,
             minimumPulseUs: Math.Max(0.1, syncAnalyzer.EqualizingPulseUs - 1.0),
             maximumPulseUs: syncAnalyzer.VSyncPulseUs + 2.0);
-    }
-
-    private double? FindNextVBlankEqualizing1(
-        IReadOnlyList<ClassifiedSyncPulse> classified,
-        double line0Location,
-        double meanLineLength)
-    {
-        return recovery.FindValidVBlankGroup(
-            classified,
-            meanLineLength,
-            line0Location + (40.0 * meanLineLength))?.Equalizing1Start;
     }
 
     internal static int RequiredVhsPayloadSampleCount(
@@ -763,30 +613,5 @@ internal sealed partial class TbcFieldSynchronizer(
             TbcFieldDecodeRecoveryKind.InsufficientData,
             "Missing data at the end of the decoded field.",
             suggested);
-    }
-
-    private int LaserDiscLineOffset(bool? isFirstField)
-        => LaserDiscLineTiming.FieldLineOffset(FormatCatalog.ParentSystem(settings.System) == "PAL", isFirstField);
-
-    private int LaserDiscProcessedLineCount(bool? isFirstField)
-    {
-        int palLookahead = FormatCatalog.ParentSystem(settings.System) == "PAL" ? 3 : 0;
-        return checked(
-            settings.OutputLineCount
-            + LaserDiscLineOffset(isFirstField)
-            + LineLocationLookahead
-            + palLookahead);
-    }
-
-    internal static int NonLaserDiscProcessedLineCount(
-        string? decodeType,
-        string system,
-        int outputLineCount)
-    {
-        int palCvbsLookahead = string.Equals(decodeType, "cvbs", StringComparison.Ordinal)
-            && FormatCatalog.ParentSystem(system) == "PAL"
-                ? 3
-                : 0;
-        return checked(outputLineCount + LineLocationLookahead + palCvbsLookahead);
     }
 }

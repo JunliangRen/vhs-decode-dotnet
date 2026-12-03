@@ -117,7 +117,7 @@ internal static class TbcSequenceNavigation
         int validFieldCount = 0;
         TbcDecodedField? previous = null;
         int framesPerSecond = string.Equals(session.System, "PAL", StringComparison.OrdinalIgnoreCase) ? 25 : 30;
-        session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+        session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
         for (int attempt = 0; attempt < 10; attempt++)
         {
             TbcDecodedField? field;
@@ -134,7 +134,7 @@ internal static class TbcSequenceNavigation
             catch (TbcFieldDecodeRecoveryException ex)
             {
                 TbcFieldReadRecovery.ReportDiagnostic(session, ex);
-                session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+                session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
                 current = Math.Max(0L, checked(current + ex.SuggestedOffsetSamples));
                 continue;
             }
@@ -145,7 +145,7 @@ internal static class TbcSequenceNavigation
                 {
                     probeStart = 0;
                     current = 0;
-                    session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+                    session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
                     continue;
                 }
 
@@ -169,7 +169,7 @@ internal static class TbcSequenceNavigation
                         session,
                         "ERROR",
                         "Cannot seek in early CLV disks w/o timecode");
-                    session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+                    session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
                     return false;
                 }
 
@@ -181,7 +181,7 @@ internal static class TbcSequenceNavigation
                         session,
                         "INFO",
                         $"seeking: file loc {LaserDiscSeekFileFrame(session, field)} frame # {frameNumber}");
-                    session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+                    session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
                     return true;
                 }
             }
@@ -189,7 +189,7 @@ internal static class TbcSequenceNavigation
             previous = field;
             validFieldCount++;
             current = next;
-            session.TbcFieldDecoder.DiscardLaserDiscPreviousFieldContextAfterRecovery();
+            session.TbcFieldDecoder.ResetForLaserDiscSeekProbe();
         }
 
         return false;

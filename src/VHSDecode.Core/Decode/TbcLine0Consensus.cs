@@ -5,6 +5,51 @@ namespace VHSDecode.Core.Decode;
 
 internal static class TbcLine0Consensus
 {
+    internal static VBlankPulseGroup? FindValidVBlankGroup(
+        TbcFieldGeometry geometry,
+        IReadOnlyList<ClassifiedSyncPulse> classified,
+        double meanLineLength,
+        double? minimumEqualizing1Start = null)
+    {
+        double? minimum = minimumEqualizing1Start;
+        while (true)
+        {
+            int blankLengthThreshold = string.Equals(geometry.DecodeType, "vhs", StringComparison.Ordinal)
+                ? 9
+                : 12;
+            VBlankPulseGroup? group = VBlankSyncResolver.FindFirstGroup(
+                classified,
+                minimum,
+                blankLengthThreshold);
+            if (group is null)
+            {
+                return null;
+            }
+
+            if (ShouldRetainVBlankGroup(
+                geometry.DecodeType,
+                group,
+                meanLineLength,
+                geometry.NumPulses))
+            {
+                return group;
+            }
+
+            minimum = group.Equalizing1Start;
+        }
+    }
+
+    internal static bool ShouldRetainVBlankGroup(
+        string? decodeType,
+        VBlankPulseGroup group,
+        double meanLineLength,
+        int numEqualizingPulses)
+        => string.Equals(decodeType, "vhs", StringComparison.Ordinal)
+            || VBlankSyncResolver.HasValidStateMachineTiming(
+                group,
+                meanLineLength,
+                numEqualizingPulses);
+
     internal static Line0Resolution? TryResolveInitialPalSecondFieldLine0(
         string? decodeType,
         string system,

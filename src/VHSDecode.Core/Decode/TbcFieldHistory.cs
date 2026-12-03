@@ -80,13 +80,13 @@ internal sealed class TbcFieldHistory(
         PreviousVhsFieldReadLocation = state.PreviousVhsFieldReadLocation;
     }
 
-    internal void DiscardCvbsContext(bool useReceiver)
+    internal void ResetCvbsSync(bool useReceiver)
     {
         syncHistory.DiscardCvbsContext(useReceiver);
         DiscardLaserDiscPhase();
     }
 
-    internal void DiscardLaserDiscContext()
+    internal void ResetLaserDiscSync()
     {
         syncHistory.DiscardLaserDiscContext();
         DiscardLaserDiscPhase();
@@ -117,32 +117,16 @@ internal sealed class TbcFieldHistory(
         PreviousVhsFieldReadLocation = startSample;
     }
 
-    internal void DiscardVhsField()
+    internal void RejectVhsReconstruction()
     {
+        // The sync anchor adopted during location survives a VHS short read.
         PreviousVhsFieldNumber = null;
         PreviousVhsFieldReadLocation = null;
         chroma.ResetBurstDetection();
     }
 
     internal void CommitDecodedField(
-        in TbcReconstructedField reconstructed,
-        LineLocationResult lineLocations,
-        int syncConfidence,
-        bool isTape,
-        bool useCvbsReceiver)
-    {
-        long startSample = reconstructed.Span.StartSample;
-        if (!isTape)
-        {
-            syncHistory.Update(startSample, reconstructed.Line0, reconstructed.MeanLineLength, reconstructed.Parity);
-        }
-
-        syncHistory.PreviousSyncConfidence = syncConfidence;
-        syncHistory.RecordEndLine(startSample, lineLocations, reconstructed.LineCount);
-        if (useCvbsReceiver)
-        {
-            syncHistory.PreviousCvbsEndLineAbsoluteSample = startSample + reconstructed.Line0.Location
-                + reconstructed.LineCount * reconstructed.MeanLineLength;
-        }
-    }
+        in TbcReconstructedField reconstructed, LineLocationResult lineLocations,
+        int syncConfidence, bool isTape, bool useCvbsReceiver)
+        => syncHistory.CommitReconstruction(reconstructed, lineLocations, syncConfidence, isTape, useCvbsReceiver);
 }
