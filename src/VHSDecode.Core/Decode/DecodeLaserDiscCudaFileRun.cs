@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.CudaFast;
@@ -15,11 +14,45 @@ internal sealed class DecodeLaserDiscCudaFileRun(
 {
     private ILaserDiscCudaEfm? _efm;
     private ILaserDiscCudaVideo? _video;
-    private bool _requiresVideo;
+    private readonly bool _requiresVideo = videoOnly && !session.RunBounds.RequestedFieldCount.IsZero;
 
     internal bool CompleteMappedReadAhead { get; private set; }
 
-    internal void Attach(
+    internal static DecodeLaserDiscCudaFileRun Open(
+        DecodeSession session,
+        RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? reader,
+        bool videoOnly,
+        ParsedCommand command,
+        TextWriter output,
+        bool useDefaultEngine,
+        Func<Complex[], TextWriter, CancellationToken, ILaserDiscCudaEfm> laserDiscCudaEfmFactory,
+        Func<DecodeFilterSet, TextWriter, CancellationToken, ILaserDiscCudaVideo> laserDiscCudaVideoFactory,
+        CancellationToken cancellationToken)
+    {
+        var ownedReader = RequireReader(session, reader);
+        cancellationToken.ThrowIfCancellationRequested();
+        var run = new DecodeLaserDiscCudaFileRun(session, ownedReader, videoOnly);
+        try
+        {
+            run.Attach(command, output, useDefaultEngine, laserDiscCudaEfmFactory,
+                laserDiscCudaVideoFactory, cancellationToken);
+            return run;
+        }
+        catch
+        {
+            try
+            {
+                run.Dispose();
+            }
+            catch
+            {
+                // The startup fault remains primary after both providers are released.
+            }
+            throw;
+        }
+    }
+
+    private void Attach(
         ParsedCommand command, TextWriter output, bool useDefaultEngine,
         Func<Complex[], TextWriter, CancellationToken, ILaserDiscCudaEfm> laserDiscCudaEfmFactory,
         Func<DecodeFilterSet, TextWriter, CancellationToken, ILaserDiscCudaVideo> laserDiscCudaVideoFactory,
@@ -33,26 +66,11 @@ internal sealed class DecodeLaserDiscCudaFileRun(
             output.WriteLine(_efm.Diagnostic);
         }
 
-        _requiresVideo = videoOnly && !session.RunBounds.RequestedFieldCount.IsZero;
-        bool standardCudaLdOutput = (_requiresVideo || _efm is LaserDiscCudaEfm)
-            && session.RunBounds.RequestedFieldCount > 100
-            && session.InputFile != "-" && session.TestLdfOutputPath is null
-            && session.StreamDecoder.WorkerThreads == 4 && session.ChromaOptions is null
-            && session.ExecutionOptions is
-            {
-                SuppressFileOutputs: false, Debug: false, WriteDebugData: false,
-                VerboseVits: false, UseProfiler: false
-            }
-            && session.LaserDiscAudioOptions is
-            {
-                DecodeAnalogAudio: true, WritePreEfm: false, WriteRfTbc: false, Ac3: false
-            };
-        bool overlapCudaRfHighPass = _requiresVideo && standardCudaLdOutput
-            && session.LaserDiscAudioOptions is { DecodeDigitalAudio: false };
+        var plan = LaserDiscCudaFilePlan.Create(session, _requiresVideo, _efm is LaserDiscCudaEfm);
         _video = _efm is not null || _requiresVideo
             ? reader.AttachCudaVideoIfSupported(
                 () => laserDiscCudaVideoFactory(session.Filters, output, cancellationToken),
-                overlapCudaRfHighPass ? cancellationToken : null)
+                plan.OverlapHighPass ? cancellationToken : null)
             : null;
         if (_requiresVideo && _video is null)
         {
@@ -64,11 +82,7 @@ internal sealed class DecodeLaserDiscCudaFileRun(
             output.WriteLine("CUDA-fast LD video: post-FM filtering in eligible RF batches.");
         }
 
-        if (standardCudaLdOutput && useDefaultEngine
-            && OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64
-            && !command.Get<bool>("lowband")
-            && session.ExecutionOptions.UpstreamBehaviorProfile == UpstreamBehaviorProfile.V040
-            && session.TbcFieldDecoder.CanOverlapOwnedLaserDiscRenderDropout
+        if (plan.AllowsFirstReadPreparation(session, command, useDefaultEngine)
             && (reader.CudaRfHighPassOverlapToken.HasValue
                 || (session.LaserDiscAudioOptions is { DecodeDigitalAudio: true }
                     && reader.CanPrepareCudaEfmIppRfFft)))
@@ -136,7 +150,7 @@ internal sealed class DecodeLaserDiscCudaFileRun(
         }
     }
 
-    internal static RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader RequireReader(
+    private static RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader RequireReader(
         DecodeSession session,
         RfBlockStreamDecoder.OwnedImmediateLaserDiscFieldReader? ownedReader)
     {
