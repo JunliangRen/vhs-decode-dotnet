@@ -10,7 +10,7 @@ internal static class DecodeSessionComposer
 {
     internal static DecodeSession Compose(DecodeSessionPlan plan, IVhsCudaRealFft? vhsCudaFft)
     {
-        IRfSampleLoader loader = OpenInput(plan, out bool verifiedWrappedInput);
+        IRfSampleLoader loader = OpenInput(plan.Source, out bool verifiedWrappedInput);
         return Compose(plan, loader, verifiedWrappedInput, vhsCudaFft);
     }
 
@@ -20,17 +20,18 @@ internal static class DecodeSessionComposer
         bool verifiedExactLaserDiscRfSixInput = false,
         IVhsCudaRealFft? vhsCudaFft = null)
     {
-        string specName = plan.Spec.Name;
-        string system = plan.System;
-        FormatParameterSet parameters = plan.Parameters;
-        DecodeSessionRfPlan rf = plan.Rf;
-        DecodeSessionTbcPlan tbc = plan.Tbc;
+        DecodeSessionSourceSettings source = plan.Source;
+        string specName = source.Spec.Name;
+        string system = source.System;
+        FormatParameterSet parameters = source.Parameters;
+        DecodeSessionRfPlan rf = source.Rf;
+        DecodeSessionTbcPlan tbc = source.Tbc;
         DecodeFilterSet filters = plan.Filters;
-        VideoOutputConverter videoOutput = plan.VideoOutput;
+        VideoOutputConverter videoOutput = source.VideoOutput;
         DecodeFilterOptions filterOptions = rf.FilterOptions;
-        ChromaDecodeOptions? chromaOptions = plan.ChromaOptions;
-        LaserDiscAudioOptions? laserDiscAudioOptions = plan.LaserDiscAudioOptions;
-        DecodeExecutionOptions executionOptions = plan.ExecutionOptions;
+        ChromaDecodeOptions? chromaOptions = source.ChromaOptions;
+        LaserDiscAudioOptions? laserDiscAudioOptions = source.LaserDiscAudioOptions;
+        DecodeExecutionOptions executionOptions = source.ExecutionOptions;
         double sampleRateHz = rf.DecodeRateMHz * 1_000_000.0;
         int blockLength = rf.BlockLength;
         int blockCut = rf.BlockCut;
@@ -47,7 +48,7 @@ internal static class DecodeSessionComposer
 
             if (activeSession is null)
             {
-                DecodeSessionLogWriter.Append(plan.OutputBase + ".log", level, message);
+                DecodeSessionLogWriter.Append(source.OutputBase + ".log", level, message);
                 return;
             }
 
@@ -177,75 +178,23 @@ internal static class DecodeSessionComposer
                 UseCvbsReceiver = tbc.UseCvbsReceiver,
                 CaptureCvbsBlanking = tbc.RestoreVhdCvbsLuma
             };
-            tbcFieldDecoder = new TbcFieldDecodePipeline(
-                SyncAnalyzer.FromParameters(
-                    parameters,
-                    sampleRateHz,
-                    hsyncToleranceUs: specName == "vhs" ? 0.7 : 0.5,
-                    equalizingToleranceUs: specName == "vhs" ? 0.9 : 0.5),
-                tbcRenderer,
-                videoOutput,
-                system,
-                tbc.Dropout,
-                filters.RfHighPassOffset,
-                tbc.FieldOrder.Confidence,
-                LaserDiscAnalogAudioOutputOptions.Create(specName, parameters, filters, tbcFrameSpec, laserDiscAudioOptions),
-                LaserDiscRfTbcOptions.Create(specName, filters, laserDiscAudioOptions),
-                LaserDiscFieldLevels.BuildAgcOptions(specName, parameters, laserDiscAudioOptions),
-                tbc.HSyncRefine,
-                tbc.SyncDetection,
-                specName == "ld",
-                specName == "ld" && executionOptions.VerboseVits,
-                VhsChromaFieldOptionsBuilder.Build(
-                    system,
-                    parameters,
-                    tbcFrameSpec,
-                    chromaOptions,
-                    filterOptions,
-                    sampleRateHz,
-                    tbcRenderer.TrackPhaseIre0Offset?.TrackPhase,
-                    workerThreads: executionOptions.WorkerThreads,
-                    upstreamBehaviorProfile:
-                        executionOptions.UpstreamBehaviorProfile,
-                    dspBackend: executionOptions.DspBackend,
-                    approxProvider: executionOptions.ApproxProvider,
-                    useApproximateBurstFit:
-                        executionOptions.ApproxPrecision == ApproxPrecision.Aggressive),
-                TbcFieldDecodePipeline.BuildLaserDiscPilotRefineOptions(specName, system, parameters),
-                TbcFieldDecodePipeline.BuildLaserDiscNtscBurstRefineOptions(specName, system, parameters),
-                specName,
-                decodeVbiData: specName == "cvbs",
-                laserDiscRfMetricOptions: LaserDiscFieldLevels.BuildRfMetricOptions(
-                    specName,
-                    parameters,
-                    filters),
-                vsyncSerrationDetector: TbcFieldDecodePipeline.BuildVsyncSerrationDetector(
-                    specName,
-                    system,
-                    parameters,
-                    sampleRateHz,
-                    tbc.SyncDetection),
-                framesPerSecond: tbc.FramesPerSecond,
-                diagnosticLogger: WriteDiagnostic,
-                debug: executionOptions.Debug,
-                inputBlockCutSamples: blockCut,
-                workerThreads: executionOptions.WorkerThreads,
-                upstreamBehaviorProfile: executionOptions.UpstreamBehaviorProfile,
-                activeVideoStartUs: tbc.ActiveVideoStartUs,
-                dspBackend: executionOptions.DspBackend,
-                useApproxFloat32Sync:
-                    executionOptions.ApproxPrecision == ApproxPrecision.Aggressive,
-                useApproxFloat32FieldPayloads:
-                    executionOptions.ApproxPrecision == ApproxPrecision.Aggressive);
+            tbcFieldDecoder = TbcFieldPipelineFactory.Create(
+                specName, system, parameters, sampleRateHz, blockCut, filters, filterOptions,
+                tbcFrameSpec, tbcRenderer, videoOutput,
+                new TbcFieldPipelineOptions(
+                    tbc.Dropout, tbc.FieldOrder.Confidence, tbc.HSyncRefine, tbc.SyncDetection,
+                    chromaOptions, laserDiscAudioOptions),
+                executionOptions, WriteDiagnostic,
+                new TbcFieldPipelineTiming(tbc.FramesPerSecond, tbc.ActiveVideoStartUs));
             DecodeRunBounds runBounds = plan.ResolveBounds(tbcFieldDecoder.EstimateNominalFieldSampleCount());
             activeSession = new DecodeSession(
-                plan.Spec,
-                plan.InputFile,
-                plan.OutputBase,
+                source.Spec,
+                source.InputFile,
+                source.OutputBase,
                 system,
                 parameters,
-                plan.BlackIre,
-                plan.LevelAdjust,
+                source.BlackIre,
+                source.LevelAdjust,
                 tbc.Dropout,
                 sampleRateHz,
                 blockLength,
@@ -267,18 +216,18 @@ internal static class DecodeSessionComposer
                 runBounds,
                 chromaOptions,
                 laserDiscAudioOptions,
-                plan.TestLdfOutputPath)
+                source.TestLdfOutputPath)
             {
                 SourceSamplesPerDecodeSample = rf.SourceSamplesPerDecodeSample,
-                UsesVhsCudaCurrentFft = plan.UseVhsCudaFft,
+                UsesVhsCudaCurrentFft = source.UseVhsCudaFft,
                 RestoreVhdCvbsLuma = tbc.RestoreVhdCvbsLuma,
-                VhsParamsFileDiagnostics = plan.VhsParamsFileDiagnostics
+                VhsParamsFileDiagnostics = source.VhsParamsFileDiagnostics
             };
-            if (plan.EnforceVhsFieldClass
+            if (source.EnforceVhsFieldClass
                 && VhsInitializationDiagnostics.IsUnsupportedFieldClassCombination(system, parameters.TapeFormat))
             {
                 IReadOnlyList<DecodeInitializationDiagnostic> diagnostics =
-                    VhsInitializationDiagnostics.Build(plan.Request.Options, activeSession);
+                    VhsInitializationDiagnostics.Build(source.Command, activeSession);
                 throw new VhsFieldClassSelectionException(system, diagnostics);
             }
 
@@ -300,10 +249,10 @@ internal static class DecodeSessionComposer
         }
     }
 
-    private static IRfSampleLoader OpenInput(DecodeSessionPlan plan, out bool verifiedWrappedInput)
+    private static IRfSampleLoader OpenInput(DecodeSessionSourceSettings source, out bool verifiedWrappedInput)
     {
-        DecodeSessionInputPlan input = plan.Rf.Input;
-        string path = plan.InputFile;
+        DecodeSessionInputPlan input = source.Rf.Input;
+        string path = source.InputFile;
         verifiedWrappedInput = false;
         return input.Kind switch
         {

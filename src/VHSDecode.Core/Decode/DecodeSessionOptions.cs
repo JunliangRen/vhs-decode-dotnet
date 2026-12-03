@@ -44,18 +44,19 @@ internal static class DecodeSessionOptions
             command, approxProviderSelection, approxResampler, approxPrecision);
         DecodeSessionTbcPlan tbc = BuildTbcOptions(
             command, system, parameters, sampleRateMHz, execution.UpstreamBehaviorProfile);
-        return new DecodeSessionPlan(
-            request, system, parameters,
+        var source = new DecodeSessionSourceSettings(
+            command, system, parameters,
             rf with
             {
                 FilterOptions = filterOptions,
                 CvbsAutoSync = ResolveCvbsAutoSync(command),
                 UseGnuRadioAfe = command.Spec.Name == "vhs" && BoolValueOrDefault(command, "gnrc_afe")
             },
-            tbc, filters, videoOutput, execution, chromaOptions, BuildLaserDiscAudioOptions(command, system),
+            tbc, videoOutput, execution, chromaOptions, BuildLaserDiscAudioOptions(command, system),
             ComputeBlackIre(command, system), BuildLevelAdjust(command),
             NullableString(command, "write_test_ldf"),
             vhsParamsFileDiagnostics ?? [], enforceVhsFieldClass, useVhsCudaFft);
+        return new DecodeSessionPlan(source, filters, request.Window);
     }
 
     private static double BuildLevelAdjust(ParsedCommand command)

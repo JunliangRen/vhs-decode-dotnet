@@ -20,7 +20,8 @@ internal static class VhsChromaFieldOptionsBuilder
             UpstreamBehaviorProfile.V040,
         DspBackend dspBackend = DspBackend.Exact,
         ApproxProvider? approxProvider = null,
-        bool useApproximateBurstFit = false)
+        bool useApproximateBurstFit = false,
+        Func<int, double, double, DspBackend, ApproxProvider?, ChromaSuperGaussianFinalFilter>? createSuperGaussian = null)
     {
         if (chromaOptions?.WriteChroma != true
             || !parameters.SysParams.TryGetProperty("colorBurstUS", out JsonElement colorBurstRange)
@@ -68,89 +69,114 @@ internal static class VhsChromaFieldOptionsBuilder
             burstStart,
             frameSpec.OutputLineLength);
         filterOptions ??= new DecodeFilterOptions();
-        return new VhsChromaFieldOptions(
-            system,
-            frameSpec.OutputLineLength,
-            frameSpec.OutputLineCount,
-            frameSpec.OutputSampleRateHz,
-            JsonDouble(parameters.SysParams, "fsc_mhz"),
-            JsonDouble(parameters.RfParams, "color_under_carrier"),
-            burstStart,
-            burstEnd,
-            JsonDouble(parameters.SysParams, "burst_abs_ref"),
-            ReadIntArrayOrNull(parameters.RfParams, "chroma_rotation"),
-            chromaOptions.DisableComb,
-            chromaOptions.DisablePhaseCorrection,
-            chromaOptions.EnableColorKiller,
-            chromaOptions.DetectChromaTrackPhase)
+        ChromaSuperGaussianFinalFilter? superGaussian = null;
+        try
         {
-            FinalFilter = VhsChromaFilterBuilder.BuildChromaFinalFilter(parameters, chromaSampleRateHz, chromaOptions.IsColorUnder),
-            FinalSosFilter = VhsChromaFilterBuilder.BuildChromaFinalSosFilter(parameters, chromaSampleRateHz, chromaOptions.IsColorUnder),
-            SuperGaussianFinalFilter =
-                useCurrentChromaProcessing
-                    ? new ChromaSuperGaussianFinalFilter(
-                        checked(
-                            frameSpec.OutputLineLength
-                            * frameSpec.OutputLineCount),
-                        frameSpec.OutputSampleRateHz / 4.0,
-                        JsonDouble(
-                            parameters.RfParams,
-                            "color_under_carrier"),
-                        dspBackend,
-                        approxProvider)
+            return new VhsChromaFieldOptions(
+                system,
+                frameSpec.OutputLineLength,
+                frameSpec.OutputLineCount,
+                frameSpec.OutputSampleRateHz,
+                JsonDouble(parameters.SysParams, "fsc_mhz"),
+                JsonDouble(parameters.RfParams, "color_under_carrier"),
+                burstStart,
+                burstEnd,
+                JsonDouble(parameters.SysParams, "burst_abs_ref"),
+                ReadIntArrayOrNull(parameters.RfParams, "chroma_rotation"),
+                chromaOptions.DisableComb,
+                chromaOptions.DisablePhaseCorrection,
+                chromaOptions.EnableColorKiller,
+                chromaOptions.DetectChromaTrackPhase)
+            {
+                FinalFilter = VhsChromaFilterBuilder.BuildChromaFinalFilter(parameters, chromaSampleRateHz, chromaOptions.IsColorUnder),
+                FinalSosFilter = VhsChromaFilterBuilder.BuildChromaFinalSosFilter(parameters, chromaSampleRateHz, chromaOptions.IsColorUnder),
+                SuperGaussianFinalFilter =
+                    useCurrentChromaProcessing
+                        ? superGaussian = (createSuperGaussian ?? CreateSuperGaussian)(
+                            checked(
+                                frameSpec.OutputLineLength
+                                * frameSpec.OutputLineCount),
+                            frameSpec.OutputSampleRateHz / 4.0,
+                            JsonDouble(
+                                parameters.RfParams,
+                                "color_under_carrier"),
+                            dspBackend,
+                            approxProvider)
+                        : null,
+                ChromaDeemphasisFilter = chromaOptions.ChromaDeemphasisFilter
+                    ? VhsChromaFilterBuilder.BuildChromaDeemphasisFilter(parameters, chromaSampleRateHz)
                     : null,
-            ChromaDeemphasisFilter = chromaOptions.ChromaDeemphasisFilter
-                ? VhsChromaFilterBuilder.BuildChromaDeemphasisFilter(parameters, chromaSampleRateHz)
-                : null,
-            ChromaPreFilter = chromaOptions.UseChromaAfc
-                ? VhsChromaFilterBuilder.BuildChromaAfcBandPassFilter(parameters, decodeSampleRateHz)
-                : null,
-            ChromaPreSosFilter = chromaOptions.UseChromaAfc
-                ? VhsChromaFilterBuilder.BuildChromaAfcBandPassSosFilter(parameters, decodeSampleRateHz)
-                : null,
-            ChromaAudioNotchFilter = chromaOptions.UseChromaAfc && chromaOptions.ChromaAudioNotch
-                ? VhsChromaFilterBuilder.BuildChromaAudioNotchFilter(parameters, chromaSampleRateHz)
-                : null,
-            ChromaVideoNotchFilter = chromaOptions.UseChromaAfc
-                ? VhsChromaFilterBuilder.BuildChromaVideoNotchFilter(filterOptions, chromaSampleRateHz)
-                : null,
-            ChromaPreFilterMoveSamples = chromaOptions.UseChromaAfc
-                ? (int)(10.0 * (frameSpec.OutputSampleRateHz / 40_000_000.0))
-                : 0,
-            ChromaAfcTrackCarrier = chromaOptions.UseChromaAfc,
-            ChromaAfcLineFrequencyHz = chromaOptions.UseChromaAfc
-                ? JsonDouble(parameters.SysParams, "FPS") * JsonInt(parameters.SysParams, "frame_lines")
-                : 0.0,
-            ChromaAfcFineTuneStepHz = chromaOptions.UseChromaAfc
-                ? ChromaAfcFineTuneStepHz(parameters)
-                : 0.0,
-            ChromaAfcMeasurementFilters = chromaOptions.UseChromaAfc
-                ? VhsChromaFilterBuilder.BuildChromaAfcMeasurementFilters(parameters, chromaSampleRateHz)
-                : null,
-            ChromaAfcPreFilterLowHz = chromaOptions.UseChromaAfc
-                ? JsonDoubleOrDefault(parameters.RfParams, "chroma_bpf_lower", 60_000.0)
-                : 0.0,
-            ChromaAfcPreFilterUpperRatio = chromaOptions.UseChromaAfc
-                ? JsonDouble(parameters.RfParams, "chroma_bpf_upper") / JsonDouble(parameters.RfParams, "color_under_carrier")
-                : 0.0,
-            ChromaAfcPreFilterOrder = chromaOptions.UseChromaAfc
-                ? JsonIntOrDefault(parameters.RfParams, "chroma_bpf_order", 4)
-                : 0,
-            ChromaAfcDecodeSampleRateHz = chromaOptions.UseChromaAfc ? decodeSampleRateHz : 0.0,
-            DisableBurstHsync = chromaOptions.DisableBurstHsync,
-            InitialChromaRotationIndex = initialChromaRotationIndex,
-            WorkerThreads = Math.Max(0, workerThreads),
-            UseCurrentChromaProcessing = useCurrentChromaProcessing,
-            ChromaBurstFitMaximumIterations = useApproximateBurstFit
-                ? 0
-                : CurrentChromaBurstFitter.DefaultMaximumIterations,
-            SyncTipLength = checked((int)Math.Floor(
-                JsonDouble(parameters.SysParams, "hsyncPulseUS")
-                * outputSamplesPerUsec)),
-            CtiMix = chromaOptions.CtiMix,
-            CtiWidth = chromaOptions.CtiWidth
-        };
+                ChromaPreFilter = chromaOptions.UseChromaAfc
+                    ? VhsChromaFilterBuilder.BuildChromaAfcBandPassFilter(parameters, decodeSampleRateHz)
+                    : null,
+                ChromaPreSosFilter = chromaOptions.UseChromaAfc
+                    ? VhsChromaFilterBuilder.BuildChromaAfcBandPassSosFilter(parameters, decodeSampleRateHz)
+                    : null,
+                ChromaAudioNotchFilter = chromaOptions.UseChromaAfc && chromaOptions.ChromaAudioNotch
+                    ? VhsChromaFilterBuilder.BuildChromaAudioNotchFilter(parameters, chromaSampleRateHz)
+                    : null,
+                ChromaVideoNotchFilter = chromaOptions.UseChromaAfc
+                    ? VhsChromaFilterBuilder.BuildChromaVideoNotchFilter(filterOptions, chromaSampleRateHz)
+                    : null,
+                ChromaPreFilterMoveSamples = chromaOptions.UseChromaAfc
+                    ? (int)(10.0 * (frameSpec.OutputSampleRateHz / 40_000_000.0))
+                    : 0,
+                ChromaAfcTrackCarrier = chromaOptions.UseChromaAfc,
+                ChromaAfcLineFrequencyHz = chromaOptions.UseChromaAfc
+                    ? JsonDouble(parameters.SysParams, "FPS") * JsonInt(parameters.SysParams, "frame_lines")
+                    : 0.0,
+                ChromaAfcFineTuneStepHz = chromaOptions.UseChromaAfc
+                    ? ChromaAfcFineTuneStepHz(parameters)
+                    : 0.0,
+                ChromaAfcMeasurementFilters = chromaOptions.UseChromaAfc
+                    ? VhsChromaFilterBuilder.BuildChromaAfcMeasurementFilters(parameters, chromaSampleRateHz)
+                    : null,
+                ChromaAfcPreFilterLowHz = chromaOptions.UseChromaAfc
+                    ? JsonDoubleOrDefault(parameters.RfParams, "chroma_bpf_lower", 60_000.0)
+                    : 0.0,
+                ChromaAfcPreFilterUpperRatio = chromaOptions.UseChromaAfc
+                    ? JsonDouble(parameters.RfParams, "chroma_bpf_upper") / JsonDouble(parameters.RfParams, "color_under_carrier")
+                    : 0.0,
+                ChromaAfcPreFilterOrder = chromaOptions.UseChromaAfc
+                    ? JsonIntOrDefault(parameters.RfParams, "chroma_bpf_order", 4)
+                    : 0,
+                ChromaAfcDecodeSampleRateHz = chromaOptions.UseChromaAfc ? decodeSampleRateHz : 0.0,
+                DisableBurstHsync = chromaOptions.DisableBurstHsync,
+                InitialChromaRotationIndex = initialChromaRotationIndex,
+                WorkerThreads = Math.Max(0, workerThreads),
+                UseCurrentChromaProcessing = useCurrentChromaProcessing,
+                ChromaBurstFitMaximumIterations = useApproximateBurstFit
+                    ? 0
+                    : CurrentChromaBurstFitter.DefaultMaximumIterations,
+                SyncTipLength = checked((int)Math.Floor(
+                    JsonDouble(parameters.SysParams, "hsyncPulseUS")
+                    * outputSamplesPerUsec)),
+                CtiMix = chromaOptions.CtiMix,
+                CtiWidth = chromaOptions.CtiWidth
+            };
+        }
+        catch
+        {
+            DisposeFinalFilterAfterFailure(superGaussian);
+            throw;
+        }
     }
+
+    internal static void DisposeFinalFilterAfterFailure(ChromaSuperGaussianFinalFilter? filter)
+    {
+        try
+        {
+            filter?.Dispose();
+        }
+        catch
+        {
+            // Preserve the original setup failure.
+        }
+    }
+
+    private static ChromaSuperGaussianFinalFilter CreateSuperGaussian(
+        int length, double fscHz, double carrierHz, DspBackend backend, ApproxProvider? provider)
+        => new(length, fscHz, carrierHz, backend, provider);
 
     private static double ChromaAfcFineTuneStepHz(FormatParameterSet parameters)
     {

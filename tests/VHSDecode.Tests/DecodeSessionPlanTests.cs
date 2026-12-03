@@ -22,14 +22,14 @@ public sealed class DecodeSessionPlanTests
         DecodeSessionPlan plan = Resolve(preview.ForWindow(12.5 / sourceRate, sourceRate, requestedFrames: 3));
 
         Assert.Equal(halfRateInput ? DecodeSessionInputKind.HalfRateVhs : DecodeSessionInputKind.NativeVhs,
-            plan.Rf.Input.Kind);
-        Assert.Equal(sourceRate / 1_000_000.0, plan.Rf.Input.InputRateMHz);
-        Assert.Equal(20.0, plan.Rf.DecodeRateMHz);
-        Assert.Equal(scale, plan.Rf.SourceSamplesPerDecodeSample);
+            plan.Source.Rf.Input.Kind);
+        Assert.Equal(sourceRate / 1_000_000.0, plan.Source.Rf.Input.InputRateMHz);
+        Assert.Equal(20.0, plan.Source.Rf.DecodeRateMHz);
+        Assert.Equal(scale, plan.Source.Rf.SourceSamplesPerDecodeSample);
         Assert.Equal(startSample, plan.ResolveBounds(nominalFieldSamples: 400_001).StartSample);
-        Assert.Equal(DspBackend.Exact, plan.ExecutionOptions.DspBackend);
-        Assert.Equal(ParsedOptionSource.ExplicitValue, plan.BackendSource);
-        Assert.True(plan.ExecutionOptions.SuppressFileOutputs);
+        Assert.Equal(DspBackend.Exact, plan.Source.ExecutionOptions.DspBackend);
+        Assert.Equal(ParsedOptionSource.ExplicitValue, plan.Source.BackendSource);
+        Assert.True(plan.Source.ExecutionOptions.SuppressFileOutputs);
     }
 
     [Theory]
@@ -44,10 +44,10 @@ public sealed class DecodeSessionPlanTests
 
         DecodeSessionPlan plan = Resolve(request);
 
-        Assert.Equal(DspBackend.Exact, plan.ExecutionOptions.DspBackend);
+        Assert.Equal(DspBackend.Exact, plan.Source.ExecutionOptions.DspBackend);
         Assert.Equal(explicitExact ? ParsedOptionSource.ExplicitValue : ParsedOptionSource.Default,
-            plan.BackendSource);
-        Assert.False(plan.ExecutionOptions.SuppressFileOutputs);
+            plan.Source.BackendSource);
+        Assert.False(plan.Source.ExecutionOptions.SuppressFileOutputs);
     }
 
     [Theory]
@@ -62,12 +62,12 @@ public sealed class DecodeSessionPlanTests
         DecodeSessionPlan plan = Resolve(request);
 
         Assert.Equal(current ? UpstreamBehaviorProfile.Current : UpstreamBehaviorProfile.V040,
-            plan.ExecutionOptions.UpstreamBehaviorProfile);
-        Assert.Equal(current, plan.Rf.FilterOptions.UseCurrentVhsFilters);
-        Assert.Equal(current, plan.Tbc.ActiveVideoStartUs.HasValue);
-        Assert.True(plan.Rf.FilterOptions.ExportRawTbc);
-        Assert.True(plan.Tbc.ExportRaw);
-        Assert.Equal(VHSDecode.Core.Tbc.TbcLineInterpolationMethod.Linear, plan.Tbc.Interpolation);
+            plan.Source.ExecutionOptions.UpstreamBehaviorProfile);
+        Assert.Equal(current, plan.Source.Rf.FilterOptions.UseCurrentVhsFilters);
+        Assert.Equal(current, plan.Source.Tbc.ActiveVideoStartUs.HasValue);
+        Assert.True(plan.Source.Rf.FilterOptions.ExportRawTbc);
+        Assert.True(plan.Source.Tbc.ExportRaw);
+        Assert.Equal(VHSDecode.Core.Tbc.TbcLineInterpolationMethod.Linear, plan.Source.Tbc.Interpolation);
     }
 
     [Theory]
@@ -105,7 +105,7 @@ public sealed class DecodeSessionPlanTests
         {
             Assert.Same(input, session.Loader);
             Assert.Same(plan.Filters, session.Filters);
-            Assert.Same(plan.VideoOutput, session.VideoOutput);
+            Assert.Same(plan.Source.VideoOutput, session.VideoOutput);
             Assert.Equal(0, input.DisposeCalls);
             Assert.Equal(0, input.ReadCalls);
         }
@@ -117,7 +117,8 @@ public sealed class DecodeSessionPlanTests
     public void StreamCompositionFailureDisposesInputWithoutReplacingTheSetupError()
     {
         DecodeSessionPlan plan = CreateLaserDiscPlan();
-        plan = plan with { Rf = plan.Rf with { BlockCutEnd = plan.Rf.BlockLength - plan.Rf.BlockCut } };
+        DecodeSessionRfPlan rf = plan.Source.Rf;
+        plan = plan with { Source = plan.Source with { Rf = rf with { BlockCutEnd = rf.BlockLength - rf.BlockCut } } };
         var input = new TrackingInput(failDisposal: true);
 
         Assert.Throws<ArgumentOutOfRangeException>(
@@ -133,7 +134,7 @@ public sealed class DecodeSessionPlanTests
     private static DecodeSessionPlan Resolve(FileDecodeRequest request)
         => DecodeSessionPlanResolver.Resolve(
             request, DecodeSessionFactory.DefaultBlockLength, enforceVhsFieldClass: true,
-            pinnedApproxProviderSelection: null, verifyExactLaserDiscRfSixInput: false, usesVhsCudaFft: false);
+            verifyExactLaserDiscRfSixInput: false, usesVhsCudaFft: false);
 
     private sealed class TrackingInput(bool failDisposal = false) : IRfSampleLoader, IDisposable
     {

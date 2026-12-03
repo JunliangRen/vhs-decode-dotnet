@@ -86,10 +86,10 @@ public sealed class PreviewSourcePlanningTests
             DecodeThreads = 3
         };
         PreviewTbcFilePlan plan = PreviewTbcFilePlan.Create(options, TestContext.Current.CancellationToken);
-        Assert.Equal((startSample, 15), plan.Window.Window);
+        Assert.Equal(new FileDecodeWindow(startSample, 15), plan.Window.Window);
         Assert.Equal(30, plan.MaximumFields);
 
-        using DecodeSession session = DecodeSessionFactory.CreateForPreview(plan.Window, pinnedApproxProviderSelection: null);
+        using DecodeSession session = DecodeSessionFactory.Create(plan.Window);
         Assert.Equal(3, session.ExecutionOptions.WorkerThreads);
         Assert.Equal(1_100_000L, session.RunBounds.StartSample);
         Assert.Equal(new PreviewTbcFileTiming(25.0, 20_000_000.0, 3_500_000L), plan.ResolveTiming(session));

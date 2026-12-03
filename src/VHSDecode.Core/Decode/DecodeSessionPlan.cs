@@ -57,13 +57,13 @@ internal sealed record DecodeSessionTbcPlan(
     bool RestoreVhdCvbsLuma,
     double? ActiveVideoStartUs);
 
-internal sealed record DecodeSessionPlan(
-    FileDecodeRequest Request,
+// Resolved once for a source. Runtime filters, input handles and field state belong to each session.
+internal sealed record DecodeSessionSourceSettings(
+    ParsedCommand Command,
     string System,
     FormatParameterSet Parameters,
     DecodeSessionRfPlan Rf,
     DecodeSessionTbcPlan Tbc,
-    DecodeFilterSet Filters,
     VideoOutputConverter VideoOutput,
     DecodeExecutionOptions ExecutionOptions,
     ChromaDecodeOptions? ChromaOptions,
@@ -75,15 +75,25 @@ internal sealed record DecodeSessionPlan(
     bool EnforceVhsFieldClass,
     bool UseVhsCudaFft)
 {
-    internal DecodeCommandSpec Spec { get; } = Request.Options.Spec;
+    internal DecodeCommandSpec Spec => Command.Spec;
+    internal string InputFile => Command.InputFile;
+    internal string OutputBase => Command.OutputBase;
+    internal ParsedOptionSource BackendSource => Command.GetSource("dsp_backend");
 
-    internal string InputFile { get; } = Request.Options.InputFile;
+    internal DecodeSessionPlan BindWindow(FileDecodeWindow window)
+    {
+        DecodeFilterSet filters = DecodeFilterSetBuilder.BuildBasic(
+            Parameters, Rf.DecodeRateMHz * 1_000_000.0, Rf.BlockLength, Rf.FilterOptions);
+        return new DecodeSessionPlan(this, filters, window);
+    }
+}
 
-    internal string OutputBase { get; } = Request.Options.OutputBase;
-
-    internal ParsedOptionSource BackendSource { get; } = Request.Options.GetSource("dsp_backend");
-
+internal sealed record DecodeSessionPlan(
+    DecodeSessionSourceSettings Source,
+    DecodeFilterSet Filters,
+    FileDecodeWindow? Window)
+{
     // Resolve the source window once the actual field geometry supplies its nominal sample count.
     internal DecodeRunBounds ResolveBounds(int nominalFieldSamples)
-        => DecodeRunBounds.FromRequest(Request, nominalFieldSamples, Rf.SourceSamplesPerDecodeSample);
+        => DecodeRunBounds.Resolve(Source.Command, Window, nominalFieldSamples, Source.Rf.SourceSamplesPerDecodeSample);
 }
