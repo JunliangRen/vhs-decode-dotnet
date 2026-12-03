@@ -9,11 +9,7 @@ internal static class TbcFieldBatchWriter
         TbcOutputPaths paths = TbcOutputPaths.For(session);
         TbcDecodedField[] fields = [field];
         WriteVideoFields(session, paths, fields);
-        TbcOutputMetadataWriter.WriteJson(session, fields, paths.JsonPath);
-        if (session.Spec.Name == "ld" || session.ExecutionOptions.WriteDebugData)
-        {
-            TbcSqliteMetadataWriter.Write(session, fields, paths.DbPath!);
-        }
+        WriteMetadata(session, paths, fields, fieldOrder: null, fieldIdentities: null);
 
         return new TbcFirstFieldDecodeResult(true, $"Wrote first TBC field to {paths.TbcPath}", paths, field);
     }
@@ -49,30 +45,7 @@ internal static class TbcFieldBatchWriter
 
         WriteVideoFields(session, paths, writtenFields);
         IReadOnlyList<TbcDecodedField> metadataFields = efmOutputWriter.Write(session, writtenFields);
-        if (metadataFields.Count == 0)
-        {
-            using var metadata = new TbcOutputMetadataWriter.StreamingWriter(session, paths.JsonPath);
-            metadata.LeaveIncompleteJson();
-        }
-        else
-        {
-            TbcOutputMetadataWriter.WriteJson(
-                session,
-                metadataFields,
-                paths.JsonPath,
-                writtenOrder,
-                writtenFields);
-        }
-
-        if (session.Spec.Name == "ld" || session.ExecutionOptions.WriteDebugData)
-        {
-            TbcSqliteMetadataWriter.Write(
-                session,
-                metadataFields,
-                paths.DbPath!,
-                writtenOrder,
-                writtenFields);
-        }
+        WriteMetadata(session, paths, metadataFields, writtenOrder, writtenFields);
 
         return new TbcFieldSequenceDecodeResult(
             true,
@@ -80,6 +53,40 @@ internal static class TbcFieldBatchWriter
             paths,
             fields,
             writtenFields.Count);
+    }
+
+    private static void WriteMetadata(
+        DecodeSession session,
+        TbcOutputPaths paths,
+        IReadOnlyList<TbcDecodedField> fields,
+        IReadOnlyList<TbcFieldOrderDecision>? fieldOrder,
+        IReadOnlyList<TbcDecodedField>? fieldIdentities)
+    {
+        bool writeSqlite = session.Spec.Name == "ld" || session.ExecutionOptions.WriteDebugData;
+        if (fields.Count == 0)
+        {
+            using (var metadata = new TbcOutputMetadataWriter.StreamingWriter(session, paths.JsonPath))
+            {
+                metadata.LeaveIncompleteJson();
+            }
+
+            if (writeSqlite)
+            {
+                TbcSqliteMetadataWriter.Write(session, fields, paths.DbPath!, fieldOrder, fieldIdentities);
+            }
+
+            return;
+        }
+
+        var header = TbcOutputMetadataWriter.BuildBatchHeader(session, fields);
+        TbcProjectedField[] projected = TbcMetadataProjection.ProjectFields(
+            session, fields, fieldOrder, fieldIdentities,
+            message => DecodeSessionLogWriter.Append(session, "WARNING", message));
+        TbcOutputMetadataWriter.WriteProjectedJson(session, header, projected, paths.JsonPath);
+        if (writeSqlite)
+        {
+            TbcSqliteMetadataWriter.WriteProjected(session, projected, paths.DbPath!);
+        }
     }
 
     private static void WriteVideoFields(

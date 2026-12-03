@@ -2,29 +2,210 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VHSDecode.Core.Dsp;
 
 namespace VHSDecode.Core.Decode;
 
 internal static class TbcMetadataJson
 {
-    internal static string SerializeDocument(JsonObject document, bool verbose)
+    internal static JsonObject BuildHeader(DecodeSession session, TbcCaptureMetadata metadata)
     {
-        if (!verbose)
+        TbcPcmAudioMetadata pcm = metadata.PcmAudio;
+        JsonNode? sampleRate = pcm.IntegerSampleRate is { } integer
+            ? JsonNode.Parse(integer.ToString(CultureInfo.InvariantCulture))
+            : JsonValue.Create(pcm.FractionalSampleRate);
+        var pcmAudioParameters = new JsonObject
         {
-            return SerializeNode(document, writeIndented: false) + Environment.NewLine;
+            ["bits"] = TbcPcmAudioMetadata.Bits,
+            ["isLittleEndian"] = true,
+            ["isSigned"] = true,
+            ["sampleRate"] = sampleRate
+        };
+
+        var videoParameters = new JsonObject
+        {
+            ["numberOfSequentialFields"] = metadata.FieldCount,
+            ["osInfo"] = DecodeVersionInfo.OsInfo(),
+            ["version"] = DecodeVersionInfo.Version
+        };
+        if (!string.IsNullOrEmpty(metadata.GitBranch))
+        {
+            videoParameters["gitBranch"] = metadata.GitBranch;
         }
 
+        if (!string.IsNullOrEmpty(metadata.GitCommit))
+        {
+            videoParameters["gitCommit"] = metadata.GitCommit;
+        }
+
+        videoParameters["system"] = metadata.System;
+        videoParameters["fieldWidth"] = metadata.Width;
+        videoParameters["sampleRate"] = metadata.SampleRate;
+        videoParameters["black16bIre"] = metadata.BlackIre;
+        videoParameters["white16bIre"] = metadata.WhiteIre;
+        videoParameters["blanking16bIre"] = metadata.BlankingIre;
+        videoParameters["fieldHeight"] = metadata.Height;
+        AddIfPresent(videoParameters, "colourBurstStart", metadata.ColourBurstStart);
+        AddIfPresent(videoParameters, "colourBurstEnd", metadata.ColourBurstEnd);
+        AddIfPresent(videoParameters, "activeVideoStart", metadata.ActiveVideoStart);
+        AddIfPresent(videoParameters, "activeVideoEnd", metadata.ActiveVideoEnd);
+        if (session.Spec.Name == "vhs")
+        {
+            videoParameters["tapeFormat"] = session.Parameters.TapeFormat;
+        }
+
+        if (session.UsesVhsCudaCurrentFft)
+        {
+            videoParameters["dspBackend"] = DspBackendParser.CudaFastValue;
+        }
+
+        if (metadata.Approximation is { } approximation)
+        {
+            videoParameters["dspBackend"] = DspBackendParser.ApproxFastValue;
+            videoParameters["approximationContract"] = approximation.Contract;
+            videoParameters["approxProvider"] = approximation.Provider;
+            videoParameters["approxResampler"] = approximation.Resampler;
+            if (approximation.Precision is { } precision)
+            {
+                videoParameters["approxPrecision"] = precision;
+            }
+
+            videoParameters["approxProviderSelection"] = approximation.ProviderIsExplicit ? "explicit" : "automatic";
+            videoParameters["approxProviderFallback"] = approximation.ProviderFellBackFromIpp;
+            if (approximation.ProviderFallbackReason is { } reason)
+            {
+                videoParameters["approxProviderFallbackReason"] = reason;
+            }
+
+            if (approximation.ProviderArchitecture is { } architecture)
+            {
+                videoParameters["approxProviderArchitecture"] = architecture;
+            }
+        }
+
+        return new JsonObject
+        {
+            ["pcmAudioParameters"] = pcmAudioParameters,
+            ["videoParameters"] = videoParameters
+        };
+    }
+
+    internal static string SerializeDocument(
+        JsonObject header,
+        IReadOnlyList<TbcProjectedField> fields,
+        bool verbose)
+    {
         using var output = new StringWriter(CultureInfo.InvariantCulture);
-        WritePrefix(output, document, verbose);
-        JsonArray fields = document["fields"]?.AsArray()
-            ?? throw new InvalidOperationException("Metadata did not contain a fields array.");
+        WritePrefix(output, header, verbose);
         for (int i = 0; i < fields.Count; i++)
         {
-            WriteField(output, fields[i], verbose, first: i == 0);
+            WriteField(output, fields[i].Metadata, verbose, first: i == 0);
         }
 
         WriteSuffix(output, verbose);
         return output.ToString();
+    }
+
+    private static JsonObject BuildField(TbcFieldMetadata metadata)
+    {
+        var field = new JsonObject { ["isFirstField"] = metadata.IsFirstField };
+        if (metadata.Format == TbcMetadataFormat.Vhs)
+        {
+            field["detectedFirstField"] = metadata.DetectedFirstField;
+            field["isDuplicateField"] = metadata.IsDuplicateField;
+            field["burstStartLine"] = metadata.BurstStartLine;
+        }
+
+        field["syncConf"] = metadata.SyncConfidence;
+        field["seqNo"] = metadata.SequenceNumber;
+        field["diskLoc"] = metadata.DiskLocation;
+        field["fileLoc"] = metadata.FileLocation;
+        if (metadata.Format == TbcMetadataFormat.Vhs)
+        {
+            field["fieldPhaseID"] = metadata.FieldPhaseId;
+            AddDropouts(field, metadata.Dropouts);
+            AddVitsMetrics(field, metadata.VitsMetrics!);
+            AddIfPresent(field, "decodeFaults", metadata.DecodeFaults);
+        }
+        else
+        {
+            field["medianBurstIRE"] = metadata.MedianBurstIre;
+            AddDropouts(field, metadata.Dropouts);
+            field["fieldPhaseID"] = metadata.FieldPhaseId;
+            AddIfPresent(field, "decodeFaults", metadata.DecodeFaults);
+            if (metadata.VitsMetrics is { } metrics)
+            {
+                AddVitsMetrics(field, metrics);
+            }
+
+            if (metadata.VbiData is { } vbi)
+            {
+                field["vbi"] = new JsonObject { ["vbiData"] = new JsonArray([.. vbi]) };
+            }
+
+            if (metadata.VerboseVbi is { } interpretation)
+            {
+                AddVerboseVbi(field, interpretation);
+            }
+
+            if (metadata.Format == TbcMetadataFormat.LaserDisc)
+            {
+                field["audioSamples"] = metadata.AudioSampleCount;
+                field["efmTValues"] = metadata.EfmTValueCount;
+            }
+        }
+
+        return field;
+    }
+
+    private static void AddIfPresent(JsonObject target, string name, int? value)
+    {
+        if (value.HasValue)
+        {
+            target[name] = value.Value;
+        }
+    }
+
+    private static void AddDropouts(JsonObject field, TbcDropoutMap? dropouts)
+    {
+        if (dropouts is not null)
+        {
+            field["dropOuts"] = new JsonObject
+            {
+                ["fieldLine"] = new JsonArray([.. dropouts.FieldLine]),
+                ["startx"] = new JsonArray([.. dropouts.StartX]),
+                ["endx"] = new JsonArray([.. dropouts.EndX])
+            };
+        }
+    }
+
+    private static void AddVitsMetrics(JsonObject field, IReadOnlyDictionary<string, double> metrics)
+    {
+        var serialized = new JsonObject();
+        foreach ((string name, double value) in metrics)
+        {
+            serialized[name] = value;
+        }
+
+        field["vitsMetrics"] = serialized;
+    }
+
+    private static void AddVerboseVbi(JsonObject field, LaserDiscVbiInterpretation interpretation)
+    {
+        AddIfPresent(field, "cavFrameNr", interpretation.FrameNumber);
+        if (interpretation.IsClv && interpretation.ClvMinutes.HasValue)
+        {
+            field["clvMinutes"] = interpretation.ClvMinutes.Value;
+        }
+
+        if (interpretation.IsClv
+            && !interpretation.IsEarlyClv
+            && interpretation.ClvSeconds.HasValue
+            && interpretation.ClvFrameNumber.HasValue)
+        {
+            field["clvSeconds"] = interpretation.ClvSeconds.Value;
+            field["clvFrameNr"] = interpretation.ClvFrameNumber.Value;
+        }
     }
 
     internal static void WritePrefix(TextWriter output, JsonObject header, bool verbose)
@@ -59,8 +240,10 @@ internal static class TbcMetadataJson
         }
     }
 
-    internal static void WriteField(TextWriter output, JsonNode? field, bool verbose, bool first)
+    internal static void WriteField(TextWriter output, TbcFieldMetadata field, bool verbose, bool first)
     {
+        // A field that cannot be serialized must leave the earlier journal prefix valid.
+        string serialized = SerializeNode(BuildField(field), writeIndented: verbose);
         if (!first)
         {
             output.Write(',');
@@ -70,7 +253,7 @@ internal static class TbcMetadataJson
             }
         }
 
-        output.Write(SerializeNode(field, writeIndented: verbose));
+        output.Write(serialized);
     }
 
     internal static void WriteSuffix(TextWriter output, bool verbose)

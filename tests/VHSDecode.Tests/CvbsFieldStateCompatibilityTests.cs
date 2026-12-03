@@ -429,7 +429,7 @@ public sealed class CvbsFieldStateCompatibilityTests
                 "--ntsc", "--50ohms", "input.s16", outputBase
             ]);
             using DecodeSession session = DecodeSessionFactory.Create(command);
-            var builder = new TbcMetadataProjection.FieldObjectBuilder(
+            var builder = new TbcMetadataProjection.FieldProjector(
                 session,
                 message => DecodeSessionLogWriter.Append(session, "WARNING", message));
 
@@ -438,20 +438,20 @@ public sealed class CvbsFieldStateCompatibilityTests
             var lockedAgain = Add(3, phase: 1);
             var genuineMismatch = Add(4, phase: 4);
 
-            Assert.Equal(0, start["decodeFaults"]!.GetValue<int>());
-            Assert.Equal(1, unlocked["fieldPhaseID"]!.GetValue<int>());
-            Assert.Equal(0, unlocked["decodeFaults"]!.GetValue<int>());
-            Assert.Equal(0, lockedAgain["decodeFaults"]!.GetValue<int>());
-            Assert.Equal(2, genuineMismatch["decodeFaults"]!.GetValue<int>());
+            Assert.Equal(0, start.DecodeFaults);
+            Assert.Equal(1, unlocked.FieldPhaseId);
+            Assert.Equal(0, unlocked.DecodeFaults);
+            Assert.Equal(0, lockedAgain.DecodeFaults);
+            Assert.Equal(2, genuineMismatch.DecodeFaults);
             Assert.Single(File.ReadLines(outputBase + ".log"), line => line.Contains("Field phaseID sequence mismatch"));
 
-            System.Text.Json.Nodes.JsonObject Add(int sequence, int? phase)
+            TbcFieldMetadata Add(int sequence, int? phase)
             {
                 bool first = sequence % 2 == 1;
                 TbcDecodedField field = BuildOutputCvbsField(
                     session, (sequence - 1) * 667_333L, first, phase ?? 1, sequence - 1)
                     with { FieldPhaseId = phase };
-                return builder.Add(field, new TbcFieldOrderDecision(sequence, first, first,
+                return builder.Project(field, new TbcFieldOrderDecision(sequence, first, first,
                     IsDuplicateField: false, WriteField: true, SyncConfidence: 100, DecodeFaults: 0));
             }
         }
