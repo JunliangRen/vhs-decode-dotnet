@@ -17,7 +17,6 @@ internal static class DecodeSessionPlanResolver
         FileDecodeRequest request,
         int blockLength,
         bool enforceVhsFieldClass,
-        ApproxProviderSelection? pinnedApproxProviderSelection,
         bool verifyExactLaserDiscRfSixInput, bool usesVhsCudaFft)
     {
         ParsedCommand command = request.Options;
@@ -51,36 +50,10 @@ internal static class DecodeSessionPlanResolver
         ApproxPrecisionResolver.EnsureOptionCompatible(
             dspBackend,
             approxPrecisionIsExplicit);
-        if (pinnedApproxProviderSelection is { } pinnedSelection)
-        {
-            if (dspBackend != DspBackend.ApproxFast)
-            {
-                throw new ArgumentException(
-                    "A pinned Approx provider selection requires the approx-fast DSP backend.",
-                    nameof(pinnedApproxProviderSelection));
-            }
-
-            if (!Enum.IsDefined(pinnedSelection.Provider))
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(pinnedApproxProviderSelection),
-                    pinnedSelection.Provider,
-                    "The pinned Approx provider is invalid.");
-            }
-
-            if (approxProviderIsExplicit
-                && ApproxProviderParser.Parse(command.Get<string>("approx_provider"))
-                    != pinnedSelection.Provider)
-            {
-                throw new ArgumentException(
-                    "The pinned Approx provider does not match the explicit command-line provider.",
-                    nameof(pinnedApproxProviderSelection));
-            }
-        }
 
         ApproxProviderSelection? approxProviderSelection =
             dspBackend == DspBackend.ApproxFast
-                ? pinnedApproxProviderSelection ?? ApproxProviderResolver.Resolve(
+                ? ApproxProviderResolver.Resolve(
                     command.Get<string>("approx_provider"),
                     approxProviderIsExplicit,
                     RuntimeInformation.ProcessArchitecture)

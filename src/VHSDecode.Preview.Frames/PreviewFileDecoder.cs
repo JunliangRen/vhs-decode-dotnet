@@ -164,7 +164,7 @@ public static class PreviewFileDecoder
         Func<DecodeSession, PreviewTbcFileTiming, Func<TbcDecodedField, TbcFieldOrderDecision, bool>> createConsumer,
         CancellationToken cancellationToken)
     {
-        using DecodeSession session = DecodeSessionFactory.CreateForPreview(plan.Window, pinnedApproxProviderSelection: null);
+        using DecodeSession session = DecodeSessionFactory.Create(plan.Window);
         using var input = new FileStream(session.InputFile, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
         var consume = createConsumer(session, plan.ResolveTiming(session));

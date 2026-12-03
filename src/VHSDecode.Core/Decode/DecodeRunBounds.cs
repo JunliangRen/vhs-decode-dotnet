@@ -78,10 +78,13 @@ public readonly record struct DecodeRunBounds(
         ParsedCommand command,
         int nominalFieldSampleCount,
         int sourceSamplesPerDecodeSample = 1)
-        => FromRequest(new FileDecodeRequest(command), nominalFieldSampleCount, sourceSamplesPerDecodeSample);
+        => Resolve(command, window: null, nominalFieldSampleCount, sourceSamplesPerDecodeSample);
 
-    internal static DecodeRunBounds FromRequest(
-        FileDecodeRequest request, int nominalFieldSampleCount, int sourceSamplesPerDecodeSample)
+    internal static DecodeRunBounds Resolve(
+        ParsedCommand command,
+        FileDecodeWindow? window,
+        int nominalFieldSampleCount,
+        int sourceSamplesPerDecodeSample)
     {
         if (nominalFieldSampleCount <= 0)
         {
@@ -92,13 +95,12 @@ public readonly record struct DecodeRunBounds(
             throw new ArgumentOutOfRangeException(nameof(sourceSamplesPerDecodeSample));
         }
 
-        if (request.Window is { } window)
+        if (window is { } range)
         {
-            return new DecodeRunBounds(new DecodeStartPosition(window.StartSourceSample / sourceSamplesPerDecodeSample),
-                default, HasExplicitStartFrame: false, RequestedFieldCount: new BigInteger(window.FrameCount) * 2);
+            return new DecodeRunBounds(new DecodeStartPosition(range.StartSourceSample / sourceSamplesPerDecodeSample),
+                default, HasExplicitStartFrame: false, RequestedFieldCount: new BigInteger(range.FrameCount) * 2);
         }
 
-        ParsedCommand command = request.Options;
         object? startValue = command.Values.TryGetValue("start", out object? parsedStart)
             ? parsedStart
             : 0;

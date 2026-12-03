@@ -1,10 +1,8 @@
-using System.Numerics;
 using System.Runtime.ExceptionServices;
-using System.Text.Json;
-using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Formats;
 using VHSDecode.Core.Tbc;
+using static VHSDecode.Core.Decode.DecodeOptionValues;
 
 namespace VHSDecode.Core.Decode;
 
@@ -332,76 +330,113 @@ public sealed class TbcFieldDecodePipeline : IDisposable
     }
 
     public static TbcFieldDecodePipeline FromSession(DecodeSession session)
-    {
-        return new TbcFieldDecodePipeline(
-            SyncAnalyzer.FromParameters(
-                session.Parameters,
-                session.DecodeSampleRateHz,
-                hsyncToleranceUs: session.Spec.Name == "vhs" ? 0.7 : 0.5,
-                equalizingToleranceUs: session.Spec.Name == "vhs" ? 0.9 : 0.5),
+        => CreateConfigured(
+            session.Spec.Name,
+            session.System,
+            session.Parameters,
+            session.DecodeSampleRateHz,
+            session.BlockCut,
+            session.Filters,
+            session.FilterOptions,
+            session.TbcFrameSpec,
             session.TbcRenderer,
             session.VideoOutput,
-            session.System,
-            session.DropoutOptions,
-            session.Filters.RfHighPassOffset,
-            session.FieldOrderOptions.Confidence,
-            LaserDiscAnalogAudioOutputOptions.Create(
-                session.Spec.Name, session.Parameters, session.Filters, session.TbcFrameSpec, session.LaserDiscAudioOptions),
-            LaserDiscRfTbcOptions.Create(session.Spec.Name, session.Filters, session.LaserDiscAudioOptions),
-            LaserDiscFieldLevels.BuildAgcOptions(session.Spec.Name, session.Parameters, session.LaserDiscAudioOptions),
-            session.HSyncRefineOptions,
-            session.SyncDetectionOptions,
-            session.Spec.Name == "ld",
-            session.Spec.Name == "ld" && session.ExecutionOptions.VerboseVits,
-            VhsChromaFieldOptionsBuilder.Build(
-                session.System,
-                session.Parameters,
-                session.TbcFrameSpec,
+            new TbcFieldPipelineOptions(
+                session.DropoutOptions,
+                session.FieldOrderOptions.Confidence,
+                session.HSyncRefineOptions,
+                session.SyncDetectionOptions,
                 session.ChromaOptions,
-                session.FilterOptions,
-                session.DecodeSampleRateHz,
-                session.TbcRenderer.TrackPhaseIre0Offset?.TrackPhase,
-                workerThreads: session.ExecutionOptions.WorkerThreads,
-                upstreamBehaviorProfile:
-                    session.ExecutionOptions.UpstreamBehaviorProfile,
-                dspBackend: session.ExecutionOptions.DspBackend,
-                approxProvider: session.ExecutionOptions.ApproxProvider,
-                useApproximateBurstFit:
-                    session.ExecutionOptions.ApproxPrecision == ApproxPrecision.Aggressive),
-            BuildLaserDiscPilotRefineOptions(session.Spec.Name, session.System, session.Parameters),
-            BuildLaserDiscNtscBurstRefineOptions(session.Spec.Name, session.System, session.Parameters),
-            session.Spec.Name,
-            decodeVbiData: session.Spec.Name == "cvbs",
-            laserDiscRfMetricOptions: LaserDiscFieldLevels.BuildRfMetricOptions(
-                session.Spec.Name,
-                session.Parameters,
-                session.Filters),
-            vsyncSerrationDetector: BuildVsyncSerrationDetector(
-                session.Spec.Name,
-                session.System,
-                session.Parameters,
-                session.DecodeSampleRateHz,
-                session.SyncDetectionOptions),
-            framesPerSecond: JsonDouble(session.Parameters.SysParams, "FPS"),
-            diagnosticLogger: (level, message) => DecodeSessionLogWriter.Append(session, level, message),
-            debug: session.ExecutionOptions.Debug,
-            inputBlockCutSamples: session.BlockCut,
-            workerThreads: session.ExecutionOptions.WorkerThreads,
-            upstreamBehaviorProfile: session.ExecutionOptions.UpstreamBehaviorProfile,
-            activeVideoStartUs: session.Spec.Name == "vhs"
-                && session.ExecutionOptions.UpstreamBehaviorProfile == UpstreamBehaviorProfile.Current
-                    ? session.Parameters.SysParams
-                        .GetProperty("activeVideoUS")
-                        .EnumerateArray()
-                        .First()
-                        .GetDouble()
-                    : null,
-            dspBackend: session.ExecutionOptions.DspBackend,
-            useApproxFloat32Sync:
-                session.ExecutionOptions.ApproxPrecision == ApproxPrecision.Aggressive,
-            useApproxFloat32FieldPayloads:
-                session.ExecutionOptions.ApproxPrecision == ApproxPrecision.Aggressive);
+                session.LaserDiscAudioOptions),
+            session.ExecutionOptions,
+            (level, message) => DecodeSessionLogWriter.Append(session, level, message));
+
+    internal static TbcFieldDecodePipeline CreateConfigured(
+        string specName,
+        string system,
+        FormatParameterSet parameters,
+        double sampleRateHz,
+        int inputBlockCutSamples,
+        DecodeFilterSet filters,
+        DecodeFilterOptions filterOptions,
+        TbcFrameSpec frameSpec,
+        TbcFieldRenderer renderer,
+        VideoOutputConverter videoOutput,
+        TbcFieldPipelineOptions options,
+        DecodeExecutionOptions executionOptions,
+        Action<string, string> diagnosticLogger,
+        TbcFieldPipelineTiming? timing = null)
+    {
+        bool isVhs = specName == "vhs";
+        bool isLaserDisc = specName == "ld";
+        bool aggressiveApprox = executionOptions.ApproxPrecision == ApproxPrecision.Aggressive;
+        VhsChromaFieldOptions? chromaFieldOptions = null;
+        try
+        {
+            return new TbcFieldDecodePipeline(
+                SyncAnalyzer.FromParameters(
+                    parameters, sampleRateHz,
+                    hsyncToleranceUs: isVhs ? 0.7 : 0.5,
+                    equalizingToleranceUs: isVhs ? 0.9 : 0.5),
+                renderer,
+                videoOutput,
+                system,
+                options.Dropout,
+                filters.RfHighPassOffset,
+                options.FieldOrderConfidence,
+                LaserDiscAnalogAudioOutputOptions.Create(specName, parameters, filters, frameSpec, options.LaserDiscAudio),
+                LaserDiscRfTbcOptions.Create(specName, filters, options.LaserDiscAudio),
+                LaserDiscFieldLevels.BuildAgcOptions(specName, parameters, options.LaserDiscAudio),
+                options.HSyncRefine,
+                options.SyncDetection,
+                isLaserDisc,
+                isLaserDisc && executionOptions.VerboseVits,
+                chromaFieldOptions = VhsChromaFieldOptionsBuilder.Build(
+                    system,
+                    parameters,
+                    frameSpec,
+                    options.Chroma,
+                    filterOptions,
+                    sampleRateHz,
+                    renderer.TrackPhaseIre0Offset?.TrackPhase,
+                    workerThreads: executionOptions.WorkerThreads,
+                    upstreamBehaviorProfile: executionOptions.UpstreamBehaviorProfile,
+                    dspBackend: executionOptions.DspBackend,
+                    approxProvider: executionOptions.ApproxProvider,
+                    useApproximateBurstFit: aggressiveApprox),
+                BuildLaserDiscPilotRefineOptions(specName, system, parameters),
+                BuildLaserDiscNtscBurstRefineOptions(specName, system, parameters),
+                specName,
+                decodeVbiData: specName == "cvbs",
+                laserDiscRfMetricOptions: LaserDiscFieldLevels.BuildRfMetricOptions(specName, parameters, filters),
+                vsyncSerrationDetector: BuildVsyncSerrationDetector(
+                    specName, system, parameters, sampleRateHz, options.SyncDetection),
+                framesPerSecond: timing?.FramesPerSecond ?? JsonRequiredDouble(parameters.SysParams, "FPS"),
+                diagnosticLogger: diagnosticLogger,
+                debug: executionOptions.Debug,
+                inputBlockCutSamples: inputBlockCutSamples,
+                workerThreads: executionOptions.WorkerThreads,
+                upstreamBehaviorProfile: executionOptions.UpstreamBehaviorProfile,
+                activeVideoStartUs: timing is { } resolvedTiming
+                    ? resolvedTiming.ActiveVideoStartUs
+                    : ReadActiveVideoStartUs(specName, executionOptions.UpstreamBehaviorProfile, parameters),
+                dspBackend: executionOptions.DspBackend,
+                useApproxFloat32Sync: aggressiveApprox,
+                useApproxFloat32FieldPayloads: aggressiveApprox);
+        }
+        catch
+        {
+            // A successfully constructed pipeline takes ownership of the chroma filter.
+            VhsChromaFieldOptionsBuilder.DisposeFinalFilterAfterFailure(chromaFieldOptions?.SuperGaussianFinalFilter);
+            throw;
+        }
     }
+
+    internal static double? ReadActiveVideoStartUs(
+        string specName, UpstreamBehaviorProfile profile, FormatParameterSet parameters)
+        => specName == "vhs" && profile == UpstreamBehaviorProfile.Current
+            ? parameters.SysParams.GetProperty("activeVideoUS").EnumerateArray().First().GetDouble()
+            : null;
 
     public int EstimateReadSampleCount(int extraLines = 3)
     {
@@ -428,27 +463,20 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         return checked((int)Math.Ceiling(_renderer.FrameSpec.OutputLineCount * _syncAnalyzer.NominalLineLength));
     }
 
-
-    internal static LaserDiscPilotRefineOptions? BuildLaserDiscPilotRefineOptions(
-        string specName,
-        string system,
-        FormatParameterSet parameters)
-    {
-        return specName == "ld" && FormatCatalog.ParentSystem(system) == "PAL"
-            ? new LaserDiscPilotRefineOptions(JsonDouble(parameters.SysParams, "pilot_mhz"))
+    private static LaserDiscPilotRefineOptions? BuildLaserDiscPilotRefineOptions(
+        string specName, string system, FormatParameterSet parameters)
+        => specName == "ld" && FormatCatalog.ParentSystem(system) == "PAL"
+            ? new LaserDiscPilotRefineOptions(JsonRequiredDouble(parameters.SysParams, "pilot_mhz"))
             : null;
-    }
 
-    internal static LaserDiscNtscBurstRefineOptions? BuildLaserDiscNtscBurstRefineOptions(
-        string specName,
-        string system,
-        FormatParameterSet parameters)
+    private static LaserDiscNtscBurstRefineOptions? BuildLaserDiscNtscBurstRefineOptions(
+        string specName, string system, FormatParameterSet parameters)
     {
         bool enabled = specName == "ld"
             ? FormatCatalog.ParentSystem(system) == "NTSC"
             : specName == "cvbs" && FormatCatalog.NormalizeSystem(system) == "NTSC";
         return enabled
-            ? new LaserDiscNtscBurstRefineOptions(JsonDouble(parameters.SysParams, "fsc_mhz"))
+            ? new LaserDiscNtscBurstRefineOptions(JsonRequiredDouble(parameters.SysParams, "fsc_mhz"))
             : null;
     }
 
@@ -470,11 +498,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             : null;
     }
 
-    internal static VsyncSerrationDetector? BuildVsyncSerrationDetector(
-        string specName,
-        string system,
-        FormatParameterSet parameters,
-        double sampleRateHz,
+    private static VsyncSerrationDetector? BuildVsyncSerrationDetector(
+        string specName, string system, FormatParameterSet parameters, double sampleRateHz,
         SyncDetectionOptions syncDetectionOptions)
     {
         if (specName != "vhs" || system is "405" or "819")
@@ -484,9 +509,9 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
         return new VsyncSerrationDetector(
             sampleRateHz,
-            JsonDouble(parameters.SysParams, "FPS"),
-            JsonDouble(parameters.SysParams, "frame_lines"),
-            JsonDouble(parameters.SysParams, "eqPulseUS"),
+            JsonRequiredDouble(parameters.SysParams, "FPS"),
+            JsonRequiredDouble(parameters.SysParams, "frame_lines"),
+            JsonRequiredDouble(parameters.SysParams, "eqPulseUS"),
             syncDetectionOptions.LevelDetectDivisor);
     }
 
@@ -807,10 +832,5 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         }
 
         return maximum;
-    }
-
-    private static double JsonDouble(JsonElement element, string propertyName)
-    {
-        return element.GetProperty(propertyName).GetDouble();
     }
 }

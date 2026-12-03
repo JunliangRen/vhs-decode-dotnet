@@ -7,7 +7,7 @@ namespace VHSDecode.Core.Decode;
 // is expressed separately in original RF samples, even when the decoder runs at half rate.
 internal sealed record FileDecodeRequest(ParsedCommand Options)
 {
-    internal (long StartSourceSample, int FrameCount)? Window { get; private init; }
+    internal FileDecodeWindow? Window { get; private init; }
 
     internal DspBackend Backend => DspBackendParser.Parse(Options.Get<string>("dsp_backend"));
 
@@ -65,6 +65,13 @@ internal sealed record FileDecodeRequest(ParsedCommand Options)
     }
 
     internal FileDecodeRequest ForWindow(double startSeconds, double sourceSampleRateHz, int requestedFrames)
+        => this with { Window = FileDecodeWindow.FromSeconds(startSeconds, sourceSampleRateHz, requestedFrames) };
+}
+
+// A window is a range in the original RF source, independent of decoder clock or backend.
+internal readonly record struct FileDecodeWindow(long StartSourceSample, int FrameCount)
+{
+    internal static FileDecodeWindow FromSeconds(double startSeconds, double sourceSampleRateHz, int requestedFrames)
     {
         if (!double.IsFinite(startSeconds) || startSeconds < 0.0)
             throw new ArgumentOutOfRangeException(nameof(startSeconds));
@@ -74,6 +81,6 @@ internal sealed record FileDecodeRequest(ParsedCommand Options)
             throw new ArgumentOutOfRangeException(nameof(requestedFrames));
 
         long start = checked((long)Math.Round(startSeconds * sourceSampleRateHz, MidpointRounding.AwayFromZero));
-        return this with { Window = (start, requestedFrames) };
+        return new FileDecodeWindow(start, requestedFrames);
     }
 }

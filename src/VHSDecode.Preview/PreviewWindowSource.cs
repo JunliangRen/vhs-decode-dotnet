@@ -1,11 +1,10 @@
 using VHSDecode.Core.Decode;
-using VHSDecode.Core.Dsp;
 using VHSDecode.Core.Dsp.CudaFast;
 
 namespace VHSDecode.Preview;
 
 internal sealed class PreviewWindowSource(
-    FileDecodeRequest template,
+    DecodeSessionSourceSettings sourceSettings,
     PreviewServerOptions options,
     double baseStartSeconds,
     double sourceSampleRateHz,
@@ -13,8 +12,7 @@ internal sealed class PreviewWindowSource(
     PreviewTimeline timeline,
     PreviewMediaInfo mediaInfo,
     PreviewEncoderBackend encoderBackend,
-    CudaFastPreviewDecodeSession? cudaSession,
-    ApproxProviderSelection? approxProviderSelection) : IDisposable
+    CudaFastPreviewDecodeSession? cudaSession) : IDisposable
 {
     internal bool CudaFastEnabled => cudaSession is not null;
 
@@ -29,11 +27,7 @@ internal sealed class PreviewWindowSource(
 
         PreviewHlsWindowPlan plan = PreviewHlsWindowPlan.Create(
             timeline, windowIndex, baseStartSeconds, decodeSampleRateHz);
-        FileDecodeRequest window = template.ForWindow(
-            plan.DecodeStartSeconds, sourceSampleRateHz, plan.RequestedDecodeFrames);
-        using DecodeSession session = DecodeSessionFactory.CreateForPreview(
-            window,
-            approxProviderSelection);
+        using DecodeSession session = OpenTbcWindow(plan);
         using FileStream input = new(
             session.InputFile,
             FileMode.Open,
@@ -71,6 +65,13 @@ internal sealed class PreviewWindowSource(
                 assembler.Complete();
             },
             cancellationToken);
+    }
+
+    internal DecodeSession OpenTbcWindow(PreviewHlsWindowPlan plan)
+    {
+        FileDecodeWindow window = FileDecodeWindow.FromSeconds(
+            plan.DecodeStartSeconds, sourceSampleRateHz, plan.RequestedDecodeFrames);
+        return DecodeSessionFactory.CreateForPreviewWindow(sourceSettings, window);
     }
 
     private PreviewSegmentWindow GenerateCudaWindow(

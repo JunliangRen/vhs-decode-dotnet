@@ -16,7 +16,7 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
     private readonly PreviewWindowBuilds _windowBuilds;
 
     private DecodePreviewSegmentProvider(
-        FileDecodeRequest template,
+        DecodeSessionSourceSettings sourceSettings,
         PreviewServerOptions options,
         double baseStartSeconds,
         double decodeSampleRateHz,
@@ -30,8 +30,8 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         double sourceSampleRateHz)
     {
         _source = new PreviewWindowSource(
-            template, options, baseStartSeconds, sourceSampleRateHz, decodeSampleRateHz,
-            timeline, mediaInfo, encoderBackend, cudaSession, approxProviderSelection);
+            sourceSettings, options, baseStartSeconds, sourceSampleRateHz, decodeSampleRateHz,
+            timeline, mediaInfo, encoderBackend, cudaSession);
         Timeline = timeline;
         MediaInfo = mediaInfo;
         DecoderThreads = decoderThreads;
@@ -94,10 +94,9 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         }
         cancellationToken.ThrowIfCancellationRequested();
         PreviewDecodeSourcePlan source = PreviewDecodeCommandFactory.PlanSource(new FileDecodeRequest(command));
-        FileDecodeRequest template = source.Template;
-
-        using DecodeSession session = DecodeSessionFactory.Create(template);
-        double framesPerSecond = session.Parameters.SysParams.GetProperty("FPS").GetDouble();
+        using DecodeSession session = DecodeSessionFactory.OpenPreviewSource(
+            source.Template, out DecodeSessionSourceSettings sourceSettings);
+        double framesPerSecond = sourceSettings.Tbc.FramesPerSecond;
         double inputSampleRateHz = source.SourceSampleRateHz;
         double sourceDuration = await PreviewSourceProbe.GetDurationSecondsAsync(
             command.InputFile,
@@ -206,7 +205,7 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
                 ? "NVENC block-linear CUDA array + FFmpeg copy-mux"
                 : PreviewEncoderSelector.DisplayName(encoderBackend)) { Region = options.Region };
         return new DecodePreviewSegmentProvider(
-            template,
+            sourceSettings,
             options,
             baseStartSeconds,
             session.DecodeSampleRateHz,
