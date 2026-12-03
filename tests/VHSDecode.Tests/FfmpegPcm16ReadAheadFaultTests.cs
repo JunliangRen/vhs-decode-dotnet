@@ -296,9 +296,53 @@ public sealed class FfmpegPcm16ReadAheadFaultTests
             _ => new NativeSource(),
             new StaleRawFlacFallbackSampleLoader(() => throw new InvalidOperationException("Unexpected fallback creation.")));
 
-        loader.MappedReadAheadFallback!.EnableMappedReadAhead(CancellationToken.None);
+        loader.MappedReadAhead!.EnableMappedReadAhead(CancellationToken.None);
 
         Assert.Equal(new double[] { 71, 71 }, loader.Read(Stream.Null, 0, 2));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InputCapabilityActivatesLazilyAndCompletesItsExactStream(bool useNativeFallback)
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var source = new BlockingSource(Pcm(40, -32768, 32767, -9));
+        int opens = 0;
+        var fallback = new StaleRawFlacFallbackSampleLoader(() => OpenMapped((_, _) =>
+        {
+            opens++;
+            return source;
+        }, rewindSize: 8, seekThreshold: 16));
+        IRfReadAheadSource input = useNativeFallback
+            ? new LibsndfilePcm16SampleLoader("capture.ldf",
+                _ => throw new LibsndfilePcm16FallbackException("native input unavailable"), fallback)
+            : fallback;
+        using var owner = (IDisposable)input;
+        IRfMappedReadAhead mapped = Assert.IsAssignableFrom<IRfMappedReadAhead>(input.MappedReadAhead);
+
+        mapped.EnableMappedReadAhead(cancellationToken);
+        Assert.Null(mapped.ActiveCompletion);
+        Assert.False(mapped.HasExactFifoWithoutWait());
+        Assert.False(input.TryConsumeExact(0, 2, out double[]? absent));
+        Assert.Null(absent);
+        Assert.Equal(0, opens);
+
+        Assert.Equal(new double[] { 40, -32768 }, input.Read(Stream.Null, 0, 2));
+        await source.Blocked.Task.WaitAsync(Watchdog, cancellationToken);
+        Assert.True(mapped.HasExactFifoWithoutWait());
+        Assert.False(input.TryConsumeExact(1, 4, out double[]? declined));
+        Assert.Null(declined);
+        Assert.True(input.TryConsumeExact(1, 3, out double[]? buffered));
+        Assert.Equal(new double[] { -32768, 32767, -9 }, buffered);
+
+        IRfReadAheadCompletion completion = Assert.IsAssignableFrom<IRfReadAheadCompletion>(mapped.ActiveCompletion);
+        completion.Complete();
+        completion.Complete();
+        Assert.Null(mapped.ActiveCompletion);
+        Assert.True(source.ReadExited.Task.IsCompletedSuccessfully);
+        Assert.Equal(1, source.DisposeCount);
+        Assert.Equal(1, opens);
     }
 
     [Fact]
@@ -341,7 +385,7 @@ public sealed class FfmpegPcm16ReadAheadFaultTests
         Assert.Equal(new double[] { 11, 12 }, loader.Read(Stream.Null, 0, 2));
         await source.Blocked.Task.WaitAsync(Watchdog);
 
-        var error = Assert.Throws<IOException>(loader.CompleteMappedReadAhead);
+        var error = Assert.Throws<IOException>(((IRfReadAheadCompletion)loader).Complete);
         Assert.Same(closeFailure, error.InnerException);
 
         var primary = new InvalidOperationException("primary decode failure");

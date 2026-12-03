@@ -39,6 +39,21 @@ public sealed record DecodeSession(
     LaserDiscAudioOptions? LaserDiscAudioOptions,
     string? TestLdfOutputPath) : IDisposable
 {
+    private IRfSampleLoader _loader = Loader;
+
+    public IRfSampleLoader Loader
+    {
+        get => _loader;
+        init
+        {
+            _loader = value;
+            MappedReadAhead = (value as IRfReadAheadSource)?.MappedReadAhead;
+        }
+    }
+
+    internal IRfMappedReadAhead? MappedReadAhead { get; private init; } =
+        (Loader as IRfReadAheadSource)?.MappedReadAhead;
+
     internal DecodeRuntimeReporter? RuntimeReporter { get; set; }
     internal bool UsesVhsCudaCurrentFft { get; init; }
     internal bool RestoreVhdCvbsLuma { get; init; }

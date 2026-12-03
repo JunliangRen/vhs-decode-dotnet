@@ -10,11 +10,11 @@ internal enum FfmpegPcm16SeekMode
     MappedIndexedRawFlac
 }
 
-public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposable
+public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IRfReadAheadCompletion, IDisposable
 {
     public const int ContainerAudioSampleRateHz = 40_000;
-    public const int DefaultRewindSize = 2 * 1024 * 1024;
-    public const int DefaultSeekThreshold = 40 * 1024 * 1024;
+    public const int DefaultRewindSize = Pcm16RfReadDefaults.RewindBytes;
+    public const int DefaultSeekThreshold = Pcm16RfReadDefaults.SeekThresholdBytes;
     private const int ReusableBlockLength = 32 * 1024;
 
     private readonly string _filename;
@@ -549,7 +549,7 @@ public sealed class FfmpegPcm16SampleLoader : IReusableRfSampleLoader, IDisposab
         return true;
     }
 
-    internal void CompleteMappedReadAhead()
+    void IRfReadAheadCompletion.Complete()
     {
         if (_readAhead is not { } readAhead)
         {

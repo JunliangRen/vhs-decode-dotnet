@@ -31,12 +31,8 @@ internal static class ExactBufferedCpuTail
             return false;
         }
 
-        bool loaded = loader switch
-        {
-            LibsndfilePcm16SampleLoader native => native.TryConsumeExact(sample, length, out input),
-            StaleRawFlacFallbackSampleLoader fallback => fallback.TryConsumeExact(sample, length, out input),
-            _ => false,
-        };
+        bool loaded = loader is IRfReadAheadSource buffered
+            && buffered.TryConsumeExact(sample, length, out input);
         if (!loaded)
         {
             Fence();

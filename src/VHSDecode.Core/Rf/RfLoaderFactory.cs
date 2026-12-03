@@ -12,7 +12,7 @@ public static class RfLoaderFactory
         bool preferPyAvMappedRawFlacSeeking,
         bool fastContainerSeeking = false,
         bool ignoreExtensionCase = false,
-        int fastContainerRewindSize = FfmpegPcm16SampleLoader.DefaultRewindSize,
+        int fastContainerRewindSize = Pcm16RfReadDefaults.RewindBytes,
         bool preferIndexedStaleRawFlacFallback = false)
         => CreateNativeWithWrappedProbe(filename, verifyWrappedInput: false, out _, preferPyAvMappedRawFlacSeeking,
             fastContainerSeeking, ignoreExtensionCase, fastContainerRewindSize, preferIndexedStaleRawFlacFallback);
@@ -24,7 +24,7 @@ public static class RfLoaderFactory
         bool preferPyAvMappedRawFlacSeeking,
         bool fastContainerSeeking = false,
         bool ignoreExtensionCase = false,
-        int fastContainerRewindSize = FfmpegPcm16SampleLoader.DefaultRewindSize,
+        int fastContainerRewindSize = Pcm16RfReadDefaults.RewindBytes,
         bool preferIndexedStaleRawFlacFallback = false)
     {
         verifiedWrappedInput = false;

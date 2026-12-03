@@ -4,7 +4,7 @@ namespace VHSDecode.Core.Rf;
 
 // Keep the native prefix and its existing FFmpeg transition. A wrapped 32-bit
 // STREAMINFO total must not turn physical native reads into PyAV restart reads.
-internal sealed class StaleRawFlacFallbackSampleLoader : IRfSampleLoader, IDisposable
+internal sealed class StaleRawFlacFallbackSampleLoader : IRfReadAheadSource, IRfMappedReadAhead, IDisposable
 {
     private const int MaximumTailBytes = 1024 * 1024;
     private readonly object _gate = new();
@@ -39,7 +39,7 @@ internal sealed class StaleRawFlacFallbackSampleLoader : IRfSampleLoader, IDispo
         }
     }
 
-    internal void EnableMappedReadAhead(CancellationToken cancellationToken)
+    public void EnableMappedReadAhead(CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -53,15 +53,9 @@ internal sealed class StaleRawFlacFallbackSampleLoader : IRfSampleLoader, IDispo
         }
     }
 
-    internal static StaleRawFlacFallbackSampleLoader? GetMappedFallback(IRfSampleLoader loader)
-        => loader switch
-        {
-            LibsndfilePcm16SampleLoader native => native.MappedReadAheadFallback,
-            StaleRawFlacFallbackSampleLoader mapped => mapped,
-            _ => null
-        };
+    IRfMappedReadAhead IRfReadAheadSource.MappedReadAhead => this;
 
-    internal FfmpegPcm16SampleLoader? ActiveMappedReadAhead
+    public IRfReadAheadCompletion? ActiveCompletion
     {
         get
         {
@@ -74,7 +68,7 @@ internal sealed class StaleRawFlacFallbackSampleLoader : IRfSampleLoader, IDispo
         }
     }
 
-    internal bool HasExactFifoWithoutWait()
+    public bool HasExactFifoWithoutWait()
     {
         if (!Monitor.TryEnter(_gate))
         {
@@ -96,7 +90,7 @@ internal sealed class StaleRawFlacFallbackSampleLoader : IRfSampleLoader, IDispo
         }
     }
 
-    internal bool TryConsumeExact(long sample, int readLength, out double[]? result)
+    public bool TryConsumeExact(long sample, int readLength, out double[]? result)
     {
         result = null;
         if (!Monitor.TryEnter(_gate))
