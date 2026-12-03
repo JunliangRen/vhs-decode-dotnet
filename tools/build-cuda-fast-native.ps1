@@ -17,6 +17,7 @@ $artifactDirectory = Join-Path $repositoryRoot 'artifacts\native\Release\win-x64
 $nativeName = 'vhsdecode_cuda_fast.dll'
 $smokeName = 'vhsdecode_cuda_fast_smoke.exe'
 $cancellationTestName = 'vhsdecode_cuda_fast_cancellation_test.exe'
+$previewOutputTestName = 'vhsdecode_cuda_fast_preview_output_test.exe'
 $fmVideoLpfResponseTestName = 'vhsdecode_cuda_fast_fm_video_lpf_response_test.exe'
 $syncPulseTestName = 'vhsdecode_cuda_fast_sync_pulses_test.exe'
 $dropoutTestName = 'vhsdecode_cuda_fast_dropout_test.exe'
@@ -221,6 +222,7 @@ if ($LASTEXITCODE -ne 0) {
 $nativeOutputPath = Join-Path $buildDirectoryFullPath $nativeName
 $smokeOutputPath = Join-Path $buildDirectoryFullPath $smokeName
 $cancellationTestOutputPath = Join-Path $buildDirectoryFullPath $cancellationTestName
+$previewOutputTestOutputPath = Join-Path $buildDirectoryFullPath $previewOutputTestName
 $fmVideoLpfResponseTestOutputPath = Join-Path $buildDirectoryFullPath $fmVideoLpfResponseTestName
 $syncPulseTestOutputPath = Join-Path $buildDirectoryFullPath $syncPulseTestName
 $dropoutTestOutputPath = Join-Path $buildDirectoryFullPath $dropoutTestName
@@ -228,6 +230,7 @@ $syntheticNtscTestOutputPath = Join-Path $buildDirectoryFullPath $syntheticNtscT
 if (-not (Test-Path -LiteralPath $nativeOutputPath -PathType Leaf) -or
     -not (Test-Path -LiteralPath $smokeOutputPath -PathType Leaf) -or
     -not (Test-Path -LiteralPath $cancellationTestOutputPath -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $previewOutputTestOutputPath -PathType Leaf) -or
     -not (Test-Path -LiteralPath $fmVideoLpfResponseTestOutputPath -PathType Leaf) -or
     -not (Test-Path -LiteralPath $syncPulseTestOutputPath -PathType Leaf) -or
     -not (Test-Path -LiteralPath $dropoutTestOutputPath -PathType Leaf) -or
@@ -282,6 +285,12 @@ Write-Host "Running $cancellationTestOutputPath"
 & $cancellationTestOutputPath
 if ($LASTEXITCODE -ne 0) {
     throw "CUDA-fast parallel cancellation test failed with exit code $LASTEXITCODE."
+}
+
+Write-Host "Running $previewOutputTestOutputPath"
+& $previewOutputTestOutputPath
+if ($LASTEXITCODE -ne 0) {
+    throw "CUDA-fast preview output test failed with exit code $LASTEXITCODE."
 }
 
 Write-Host "Running $fmVideoLpfResponseTestOutputPath"

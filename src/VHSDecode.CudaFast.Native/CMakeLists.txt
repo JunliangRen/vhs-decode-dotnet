@@ -39,7 +39,10 @@ add_library(vhsdecode_cuda_fast SHARED
     src/cuda_fast_ld_efm.cu
     src/cuda_fast_ld_video.cu
     src/cuda_fast_vhs_fft64.cu
-    src/cuda_preview_output.cu
+    src/cuda_preview_output.cpp
+    src/cuda_preview_render.cu
+    src/cuda_preview_nvenc.cpp
+    src/cuda_preview_nvenc_session.cpp
     src/raw_reader.cpp
     src/tbc_writer.cpp
     ${CUVHS_SOURCES})
@@ -93,6 +96,23 @@ if(MSVC)
         /O2 /W4 /permissive- /utf-8)
 else()
     target_compile_options(vhsdecode_cuda_fast_cancellation_test PRIVATE -O3)
+endif()
+
+add_executable(
+    vhsdecode_cuda_fast_preview_output_test
+    tests/preview_output_test.cpp
+    src/cuda_preview_nvenc_session.cpp)
+target_include_directories(vhsdecode_cuda_fast_preview_output_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${cuvhs_SOURCE_DIR}/src"
+    "${nv_codec_headers_SOURCE_DIR}/include")
+target_compile_definitions(vhsdecode_cuda_fast_preview_output_test PRIVATE NOMINMAX)
+if(MSVC)
+    target_compile_options(vhsdecode_cuda_fast_preview_output_test PRIVATE
+        /O2 /W4 /permissive- /utf-8)
+else()
+    target_compile_options(vhsdecode_cuda_fast_preview_output_test PRIVATE -O3)
 endif()
 
 add_executable(
@@ -167,6 +187,9 @@ add_test(NAME cuda_fast_probe COMMAND vhsdecode_cuda_fast_smoke)
 add_test(
     NAME cuda_fast_parallel_preview_cancellation
     COMMAND vhsdecode_cuda_fast_cancellation_test)
+add_test(
+    NAME cuda_fast_preview_output
+    COMMAND vhsdecode_cuda_fast_preview_output_test)
 add_test(
     NAME cuda_fast_fm_video_lpf_response
     COMMAND vhsdecode_cuda_fast_fm_video_lpf_response_test)

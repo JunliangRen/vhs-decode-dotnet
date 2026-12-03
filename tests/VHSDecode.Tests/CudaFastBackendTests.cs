@@ -154,7 +154,11 @@ public sealed class CudaFastBackendTests
         string cancellation = ReadNativeSource("src", "cancellation_latch.h");
         string cancellationTest = ReadNativeSource("tests", "cancellation_latch_test.cpp");
         string decimator = ReadNativeSource("src", "cuda_fast_decimator.cu");
-        string output = ReadNativeSource("src", "cuda_preview_output.cu");
+        string output = ReadNativeSource("src", "cuda_preview_output.cpp");
+        string render = ReadNativeSource("src", "cuda_preview_render.cu");
+        string nvenc = ReadNativeSource("src", "cuda_preview_nvenc.cpp");
+        string submit = ReadNativeSource("src", "cuda_preview_nvenc_session.cpp");
+        string previewNative = output + render + nvenc + submit;
         string writer = ReadNativeSource("overlay", "io", "tbc_writer.h");
 
         Assert.Contains("reader.device_decimation_factor() == 2", cmake, StringComparison.Ordinal);
@@ -167,75 +171,75 @@ public sealed class CudaFastBackendTests
         Assert.Contains("0.5000046374907835f", decimator, StringComparison.Ordinal);
         Assert.Contains("source_buffer_count * sizeof(int16_t)", decimator, StringComparison.Ordinal);
         Assert.Contains("cudaMemcpyHostToDevice", decimator, StringComparison.Ordinal);
-        Assert.Contains("nv12_descriptor.Format = CU_AD_FORMAT_NV12;", output, StringComparison.Ordinal);
-        Assert.Contains("nv12_descriptor.NumChannels = 3;", output, StringComparison.Ordinal);
-        Assert.Contains("CUDA_ARRAY3D_SURFACE_LDST", output, StringComparison.Ordinal);
-        Assert.Contains("CUDA_ARRAY3D_VIDEO_ENCODE_DECODE", output, StringComparison.Ordinal);
-        Assert.Contains("cuArrayGetPlane(&nv12_luma_plane, nv12_array, 0)", output, StringComparison.Ordinal);
-        Assert.Contains("cuArrayGetPlane(&nv12_chroma_plane, nv12_array, 1)", output, StringComparison.Ordinal);
-        Assert.Contains("cudaCreateSurfaceObject(&nv12_luma_surface", output, StringComparison.Ordinal);
-        Assert.Contains("cudaCreateSurfaceObject(&nv12_chroma_surface", output, StringComparison.Ordinal);
-        Assert.Contains("NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY", output, StringComparison.Ordinal);
-        Assert.Contains("cuArray3DGetDescriptor(", output, StringComparison.Ordinal);
-        Assert.Contains("&nv12_luma_descriptor", output, StringComparison.Ordinal);
+        Assert.Contains("nv12_descriptor.Format = CU_AD_FORMAT_NV12;", render, StringComparison.Ordinal);
+        Assert.Contains("nv12_descriptor.NumChannels = 3;", render, StringComparison.Ordinal);
+        Assert.Contains("CUDA_ARRAY3D_SURFACE_LDST", render, StringComparison.Ordinal);
+        Assert.Contains("CUDA_ARRAY3D_VIDEO_ENCODE_DECODE", render, StringComparison.Ordinal);
+        Assert.Contains("cuArrayGetPlane(&nv12_luma_plane, nv12_array, 0)", render, StringComparison.Ordinal);
+        Assert.Contains("cuArrayGetPlane(&nv12_chroma_plane, nv12_array, 1)", render, StringComparison.Ordinal);
+        Assert.Contains("cudaCreateSurfaceObject(&nv12_luma_surface", render, StringComparison.Ordinal);
+        Assert.Contains("cudaCreateSurfaceObject(&nv12_chroma_surface", render, StringComparison.Ordinal);
+        Assert.Contains("NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY", nvenc, StringComparison.Ordinal);
+        Assert.Contains("cuArray3DGetDescriptor(", render, StringComparison.Ordinal);
+        Assert.Contains("&nv12_luma_descriptor", render, StringComparison.Ordinal);
         Assert.Contains(
             "nv12_luma_descriptor.Format != CU_AD_FORMAT_UNSIGNED_INT8",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "nv12_luma_descriptor.NumChannels != 1",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "nv12_allocation_width = static_cast<uint32_t>(nv12_luma_descriptor.Width);",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "registration.pitch = nv12_allocation_width;",
-            output,
+            nvenc,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
             "static_cast<uint64_t>(nv12_descriptor.Width)",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "picture.inputPitch = nv12_allocation_width;",
-            output,
+            submit,
             StringComparison.Ordinal);
         Assert.Contains(
             "registration.resourceToRegister = reinterpret_cast<void*>(nv12_array);",
-            output,
+            nvenc,
             StringComparison.Ordinal);
-        Assert.Contains("surf2Dwrite(clamp_video_luma(value)", output, StringComparison.Ordinal);
-        Assert.Contains("surf2Dwrite(output, destination_uv", output, StringComparison.Ordinal);
-        Assert.DoesNotContain("NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR", output, StringComparison.Ordinal);
-        Assert.Contains("NV_ENC_BUFFER_FORMAT_NV12", output, StringComparison.Ordinal);
-        Assert.DoesNotContain("cudaMemcpyDeviceToHost", output, StringComparison.Ordinal);
+        Assert.Contains("surf2Dwrite(clamp_video_luma(value)", render, StringComparison.Ordinal);
+        Assert.Contains("surf2Dwrite(output, destination_uv", render, StringComparison.Ordinal);
+        Assert.DoesNotContain("NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR", previewNative, StringComparison.Ordinal);
+        Assert.Contains("NV_ENC_BUFFER_FORMAT_NV12", nvenc, StringComparison.Ordinal);
+        Assert.DoesNotContain("cudaMemcpyDeviceToHost", previewNative, StringComparison.Ordinal);
         Assert.Contains("accepts_device_fields()", writer, StringComparison.Ordinal);
         Assert.Contains(
             "const bool direct_line = (y & 1) == (is_first_field != 0 ? 0 : 1);",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "field_y1 = min(height / 2 - 1, field_y + 1);",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "field_y0 = max(0, field_y - 1);",
-            output,
+            render,
             StringComparison.Ordinal);
-        Assert.DoesNotContain("yadif", output, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("yadif", previewNative, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(
             "CUVHS_DISABLE_PREVIEW_CROSS_FIELD_DROPOUT",
             output,
             StringComparison.Ordinal);
         Assert.Contains(
             "dropout && paired_source != nullptr",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "previous_chroma[chroma_index] = current;",
-            output,
+            render,
             StringComparison.Ordinal);
         Assert.Contains(
             "CUVHS_PREVIEW_CHROMA_TEMPORAL_WEIGHT",
@@ -243,9 +247,12 @@ public sealed class CudaFastBackendTests
             StringComparison.Ordinal);
         Assert.Contains("0.25f", output, StringComparison.Ordinal);
         Assert.Contains(
-            "impl_->have_previous_chroma = false;",
-            output,
+            "have_previous_chroma = false;",
+            render,
             StringComparison.Ordinal);
+        Assert.Contains("render.reset_for_window(", output, StringComparison.Ordinal);
+        Assert.Contains("impl_->render.input_array(), impl_->render.input_pitch()", output, StringComparison.Ordinal);
+        Assert.Contains("impl_->encoder.encode(", output, StringComparison.Ordinal);
         Assert.Contains(
             "env_flag_enabled(\"CUVHS_FORCE_PREVIEW_LINE_PHASE_GUARD\")",
             cmake,
