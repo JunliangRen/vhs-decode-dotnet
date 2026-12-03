@@ -65,7 +65,7 @@ void rf_front_end_job(void *arg) {
     uint64_t first_pos=0;
     for (size_t n=0; n<count; ++n) {
         uint64_t raw_pos=first_sample+n;
-        float raw=isfinite(samples[n]) ? samples[n] : 0.0f;
+        float raw=rf_front_sample_or_zero(samples+n);
         float chroma_raw=raw;
         if(svhs) {
             if(!chroma_dc_valid) { chroma_dc=raw; chroma_dc_valid=true; }

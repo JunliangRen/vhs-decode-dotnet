@@ -5,6 +5,18 @@
 
 enum { RF_TAPE_FRONT_CHUNK = 16384 };
 
+/* Examine binary32 RF storage before Clang can assume a float is finite.
+ * Keep every finite bit pattern and replace nonfinite RF with positive zero. */
+static inline float rf_front_sample_or_zero(const float *sample) {
+    uint32_t bits;
+    _Static_assert(sizeof(bits)==sizeof(*sample),"IEEE binary32 required");
+    memcpy(&bits,sample,sizeof(bits));
+    if ((bits&UINT32_C(0x7f800000))==UINT32_C(0x7f800000)) bits=0;
+    float finite;
+    memcpy(&finite,&bits,sizeof(finite));
+    return finite;
+}
+
 typedef struct {
     gui_rf_decoder_t *decoder;
     const float *samples;

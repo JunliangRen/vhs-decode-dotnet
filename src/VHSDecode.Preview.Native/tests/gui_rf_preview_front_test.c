@@ -220,7 +220,58 @@ static void check_runner(const float *samples, gui_rf_profile_t profile) {
     gui_rf_decoder_destroy(worker);
 }
 
+static void check_staged_sample_bits(void) {
+    static const uint32_t cases[]={
+        0x00000000u,0x80000000u,0x00000001u,0x80000001u,
+        0x007fffffu,0x807fffffu,0x00800000u,0x80800000u,
+        0x3f812345u,0xbf812345u,0x7f7fffffu,0xff7fffffu,
+        0x7f800000u,0xff800000u,0x7fc00000u,0xffc54321u,0x7f800001u
+    };
+    for (size_t i=0;i<sizeof(cases)/sizeof(*cases);++i) {
+        float input;
+        memcpy(&input,&cases[i],sizeof(input));
+        float output=rf_front_sample_or_zero(&input);
+        uint32_t bits;
+        memcpy(&bits,&output,sizeof(bits));
+        CHECK(bits==(i<12 ? cases[i] : 0u));
+    }
+}
+
+static void check_staged_nonfinite_rf(void) {
+    enum { length=65, stride=length/4+1 };
+    float clean[length], malformed[length];
+    for (int i=0;i<length;++i) clean[i]=(i-32)*0.015625f;
+    clean[0]=clean[17]=clean[57]=0;
+    memcpy(malformed,clean,sizeof(clean));
+    uint32_t inf=UINT32_C(0x7f800000),nan=UINT32_C(0x7fc94321),negative_inf=UINT32_C(0xff800000);
+    memcpy(&malformed[0],&inf,sizeof(inf));
+    memcpy(&malformed[17],&nan,sizeof(nan));
+    memcpy(&malformed[57],&negative_inf,sizeof(negative_inf));
+
+    gui_rf_decoder_t *d1=gui_rf_decoder_create_profile(GUI_RF_PROFILE_PAL_VHS);
+    gui_rf_decoder_t *d2=gui_rf_decoder_create_profile(GUI_RF_PROFILE_PAL_VHS);
+    CHECK(d1 && d2);
+    float expected[4*stride]={0},actual[4*stride]={0};
+    rf_planar_front_job control={
+        .decoder=d1,.samples=clean,.count=length,.first_sample=17,
+        .planes=expected,.plane_stride=stride
+    };
+    rf_planar_front_job corrupt={
+        .decoder=d2,.samples=malformed,.count=length,.first_sample=17,
+        .planes=actual,.plane_stride=stride
+    };
+    rf_front_end_job(&control);
+    rf_front_end_job(&corrupt);
+    CHECK(control.produced==16 && corrupt.produced==control.produced);
+    CHECK(control.first_video_sample==5 && corrupt.first_video_sample==control.first_video_sample);
+    CHECK(memcmp(expected,actual,sizeof(expected))==0);
+    gui_rf_decoder_destroy(d2);
+    gui_rf_decoder_destroy(d1);
+}
+
 int main(void) {
+    check_staged_sample_bits();
+    check_staged_nonfinite_rf();
     float *samples=malloc(TEST_RF_SAMPLES*sizeof(*samples));
     CHECK(samples);
     for (size_t n=0;n<TEST_RF_SAMPLES;n++) {
