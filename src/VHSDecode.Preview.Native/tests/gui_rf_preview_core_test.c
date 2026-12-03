@@ -65,7 +65,12 @@ static bool check_ring_and_reset(gui_rf_decoder_t *d) {
                    "H-loss reacquisition did not restore nominal slicer levels"))
         return false;
 
+    if (!expect(gui_rf_decoder_enable_signal_scope(d), "signal scope allocation failed")) return false;
+    const int16_t *scope = gui_rf_decoder_signal_scope(d);
     float *storage = d->storage;
+    float *sync_luma = d->sync_luma;
+    float *mesecam_q = d->mesecam_q;
+    uint8_t *rgba = d->rgba;
     rf_svhs_scratch_t *scratch = d->svhs_scratch;
     gui_rf_decoder_set_frame_mode(d, true);
     const gui_rf_lane_runner_t lane = {run_lane, wait_lane, d};
@@ -82,13 +87,20 @@ static bool check_ring_and_reset(gui_rf_decoder_t *d) {
                 "discontinuous input did not restart the ring and diagnostics"))
         return false;
 
+    rgba[0] = 1;
+    d->secam_pixel_valid[0][0] = 1;
+    d->secam_rows[0][0] = 1;
     gui_rf_decoder_reset_profile(d, GUI_RF_PROFILE_NTSC_SVHS);
     if (!expect(d->profile == GUI_RF_PROFILE_NTSC_SVHS && d->format == GUI_RF_NTSC
                    && !d->have_raw && !d->have_low && !d->status.fields_decoded,
                 "valid profile reset retained stale signal or counters")
         || !expect(d->full_frame && d->front.have_runner && d->front.runner.context == d
-                    && d->storage == storage && d->svhs_scratch == scratch,
-                   "profile reset replaced owner wiring or reusable S-VHS storage"))
+                    && d->storage == storage && d->svhs_scratch == scratch
+                    && d->rgba == rgba && gui_rf_decoder_signal_scope(d) == scope
+                    && d->sync_luma == sync_luma && d->mesecam_q == mesecam_q,
+                   "profile reset replaced owner wiring, ring views, or reusable buffers")
+        || !expect(!rgba[0] && !d->secam_pixel_valid[0][0] && !d->secam_rows[0][0],
+                   "profile reset left stale field or SECAM scratch samples"))
         return false;
 
     gui_rf_decoder_reset_profile(d, GUI_RF_PROFILE_NTSC_VHS);

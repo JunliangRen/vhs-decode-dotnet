@@ -18,7 +18,7 @@ gui_rf_field_sink_t gui_rf_decoder_swap_field_sink(gui_rf_decoder_t *decoder, gu
 
 gui_rf_decoder_t *gui_rf_decoder_create_with_cvbs_mode(gui_rf_profile_t profile, int cvbs_mode);
 gui_rf_profile_t gui_rf_decoder_get_profile(const gui_rf_decoder_t *decoder);
-bool gui_rf_decoder_is_laserdisc(const gui_rf_decoder_t *decoder);
+bool gui_rf_profile_is_laserdisc(gui_rf_profile_t profile);
 bool gui_rf_decoder_enable_signal_scope(gui_rf_decoder_t *decoder);
 const int16_t *gui_rf_decoder_signal_scope(const gui_rf_decoder_t *decoder);
 void gui_rf_decoder_set_parallel_renderer(gui_rf_decoder_t *decoder, gui_rf_parallel_fn parallel, void *context);

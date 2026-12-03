@@ -99,32 +99,63 @@ static const rf_profile_t rf_profiles[] = {
 _Static_assert(sizeof(rf_profiles)/sizeof(rf_profiles[0])==GUI_RF_PROFILE_NTSC_VHS_HIFI,
                "RF picture profile table must match the video profile IDs");
 
+enum {
+    RF_PROFILE_SVHS = 1u << 0,
+    RF_PROFILE_LASERDISC = 1u << 1,
+    RF_PROFILE_HIFI = 1u << 2
+};
+
+typedef struct {
+    const char *name;
+    gui_rf_format_t format;
+    unsigned flags;
+} rf_profile_info;
+
+static const rf_profile_info profile_info[] = {
+    [GUI_RF_PROFILE_PAL_VHS] = {"PAL VHS SP", GUI_RF_PAL, 0},
+    [GUI_RF_PROFILE_NTSC_VHS] = {"NTSC VHS SP", GUI_RF_NTSC, 0},
+    [GUI_RF_PROFILE_NTSC_BETAMAX] = {"NTSC Betamax", GUI_RF_NTSC, 0},
+    [GUI_RF_PROFILE_NTSC_BETAMAX_HIFI] = {"NTSC Beta Hi-Fi", GUI_RF_NTSC, RF_PROFILE_HIFI},
+    [GUI_RF_PROFILE_NTSC_SUPERBETA] = {"NTSC SuperBeta", GUI_RF_NTSC, 0},
+    [GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI] = {"NTSC SuperBeta Hi-Fi", GUI_RF_NTSC, RF_PROFILE_HIFI},
+    [GUI_RF_PROFILE_SECAM_VHS] = {"SECAM VHS SP", GUI_RF_PAL, 0},
+    [GUI_RF_PROFILE_MESECAM_VHS] = {"MESECAM VHS SP", GUI_RF_PAL, 0},
+    [GUI_RF_PROFILE_NTSC_ED_BETA] = {"NTSC ED Beta", GUI_RF_NTSC, RF_PROFILE_HIFI},
+    [GUI_RF_PROFILE_PAL_SVHS] = {"PAL S-VHS", GUI_RF_PAL, RF_PROFILE_SVHS},
+    [GUI_RF_PROFILE_NTSC_SVHS] = {"NTSC S-VHS", GUI_RF_NTSC, RF_PROFILE_SVHS},
+    [GUI_RF_PROFILE_PAL_LASERDISC] = {"PAL LaserDisc", GUI_RF_PAL, RF_PROFILE_LASERDISC},
+    [GUI_RF_PROFILE_NTSC_LASERDISC] = {"NTSC LaserDisc", GUI_RF_NTSC, RF_PROFILE_LASERDISC},
+    [GUI_RF_PROFILE_PAL_BETAMAX] = {"PAL Betamax", GUI_RF_PAL, 0},
+    [GUI_RF_PROFILE_NTSC_VHS_HIFI] = {"NTSC VHS Hi-Fi", GUI_RF_NTSC, RF_PROFILE_HIFI},
+    [GUI_RF_PROFILE_PAL_VHS_HIFI] = {"PAL VHS Hi-Fi", GUI_RF_PAL, RF_PROFILE_HIFI}
+};
+
+_Static_assert(sizeof(profile_info)/sizeof(profile_info[0])==GUI_RF_PROFILE_COUNT,
+               "RF profile information must cover every profile ID");
+
 static bool rf_profile_valid(gui_rf_profile_t profile) {
     return profile>=GUI_RF_PROFILE_PAL_VHS && profile<GUI_RF_PROFILE_COUNT;
 }
 
 uint32_t gui_rf_profile_video_rate_hz(gui_rf_profile_t profile) {
+    /* Keep the clock constants visible when compiling the mixer initialization. */
     return profile==GUI_RF_PROFILE_NTSC_ED_BETA ? GUI_RF_ED_BETA_RATE_HZ : GUI_RF_DECODE_RATE_HZ;
 }
 
 gui_rf_format_t gui_rf_profile_format(gui_rf_profile_t profile) {
-    return profile==GUI_RF_PROFILE_PAL_VHS || profile==GUI_RF_PROFILE_SECAM_VHS
-        || profile==GUI_RF_PROFILE_MESECAM_VHS || profile==GUI_RF_PROFILE_PAL_SVHS
-        || profile==GUI_RF_PROFILE_PAL_BETAMAX || profile==GUI_RF_PROFILE_PAL_LASERDISC || profile==GUI_RF_PROFILE_PAL_VHS_HIFI
-        ? GUI_RF_PAL : GUI_RF_NTSC;
+    return rf_profile_valid(profile) ? profile_info[profile].format : GUI_RF_NTSC;
 }
 
 const char *gui_rf_profile_name(gui_rf_profile_t profile) {
-    static const char *names[]={"PAL VHS SP","NTSC VHS SP","NTSC Betamax","NTSC Beta Hi-Fi",
-        "NTSC SuperBeta","NTSC SuperBeta Hi-Fi","SECAM VHS SP","MESECAM VHS SP","NTSC ED Beta",
-        "PAL S-VHS","NTSC S-VHS","PAL LaserDisc","NTSC LaserDisc","PAL Betamax","NTSC VHS Hi-Fi","PAL VHS Hi-Fi"};
-    return rf_profile_valid(profile) ? names[profile] : "Unknown RF profile";
+    return rf_profile_valid(profile) ? profile_info[profile].name : "Unknown RF profile";
 }
 
 bool gui_rf_profile_has_hifi(gui_rf_profile_t profile) {
-    return profile==GUI_RF_PROFILE_NTSC_BETAMAX_HIFI ||
-           profile==GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI || profile==GUI_RF_PROFILE_NTSC_ED_BETA ||
-           gui_rf_profile_is_audio_only(profile);
+    return rf_profile_valid(profile) && (profile_info[profile].flags & RF_PROFILE_HIFI) != 0;
+}
+
+bool gui_rf_profile_is_laserdisc(gui_rf_profile_t profile) {
+    return rf_profile_valid(profile) && (profile_info[profile].flags & RF_PROFILE_LASERDISC) != 0;
 }
 
 void gui_rf_decoder_set_frame_mode(gui_rf_decoder_t *d, bool full_frame) {
@@ -135,13 +166,22 @@ void gui_rf_decoder_set_frame_mode(gui_rf_decoder_t *d, bool full_frame) {
     d->ready_fields = 0;
 }
 
-void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile) {
-    if (!d || !rf_profile_valid(profile) || gui_rf_profile_is_audio_only(profile)) return;
-    float *storage=d->storage;
-    uint8_t *rgba=d->rgba;
-    int16_t *signal=d->signal;
-    bool full_frame=d->full_frame;
-    bool svhs = profile == GUI_RF_PROFILE_PAL_SVHS || profile == GUI_RF_PROFILE_NTSC_SVHS;
+/* Retain allocations and host bindings across a full signal reset. Keep the
+ * decoder's existing storage layout for the compiled streaming kernels. */
+typedef struct {
+    float *storage;
+    uint8_t *rgba;
+    int16_t *signal;
+    rf_svhs_scratch_t *svhs_scratch;
+    rf_front_workspace front;
+    gui_rf_parallel_fn parallel;
+    void *draw_context;
+    gui_rf_field_sink_t field_sink;
+    int cvbs_mode;
+    bool full_frame;
+} rf_reset_resources;
+
+static rf_reset_resources retain_resources(gui_rf_decoder_t *d, bool svhs) {
     rf_svhs_scratch_t *scratch = d->svhs_scratch;
     /* Each field writes its scratch before reading it. Keep the allocation
      * across S-VHS resets, and fall back to ordinary color rendering if it
@@ -152,56 +192,55 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
         free(scratch);
         scratch = NULL;
     }
-    /* The lane runner and its scratch are owner wiring, not decode state. */
-    rf_front_workspace front=d->front;
-    gui_rf_parallel_fn parallel=d->parallel;
-    void *draw_context=d->draw_context;
-    gui_rf_field_sink_t field_sink=d->field_sink;
-    int cvbs_mode=d->cvbs_mode;
-    memset(d,0,sizeof(*d));
-    d->cvbs_mode=cvbs_mode;
-    d->storage=storage; d->rgba=rgba; d->signal=signal;
-    d->svhs_scratch = scratch;
-    d->parallel=parallel; d->draw_context=draw_context;
-    d->field_sink=field_sink;
-    d->front=front;
-    d->full_frame=full_frame;   /* Display mode survives resets/rebinds. */
-    d->luma=storage; d->sync=storage+RF_RING_SIZE;
-    d->ci=storage+2u*RF_RING_SIZE; d->cq=storage+3u*RF_RING_SIZE;
-    d->envelope=storage+4u*RF_RING_SIZE;
-    d->sync_luma=storage+5u*RF_RING_SIZE;
-    d->secam_fm=storage+6u*RF_RING_SIZE;
-    d->mesecam_i=storage+7u*RF_RING_SIZE;d->mesecam_q=storage+8u*RF_RING_SIZE;
-    d->profile=profile;
-    d->format=gui_rf_profile_format(profile);
-    d->p=rf_profiles[profile];
-    d->video_path=rf_select_video_path(d);
-    d->raw_rate=gui_rf_profile_video_rate_hz(profile);
-    d->raw_decimation=(unsigned)(d->raw_rate/RF_VIDEO_RATE);
-    if(svhs)
-        d->chroma_dc_alpha=(float)(1.0-exp(-2.0*RF_PI*20000.0/d->raw_rate));
-    d->period=d->p.line_us*5.0;
-    d->sync_est=d->p.sync_hz; d->blank_est=d->p.blank_hz;
-    d->sync_anchor=d->p.sync_hz;d->blank_anchor=d->p.blank_hz;
-    d->display_blank_hz=d->p.blank_hz;d->display_hz_ire=d->p.hz_ire;
-    d->luma_wow=1.0;
-    if (rf_laserdisc(d)) {
-        if (d->cvbs_mode) {
-            cvbs_frontend_reset(&d->cvbs,d->format==GUI_RF_PAL,d->cvbs_mode==2);
-            d->luma_delay=d->cvbs.luma_delay;
-            d->sync_luma_delay=d->luma_delay;
-            d->chroma_delay=d->cvbs.chroma_delay;
-        } else {
-            gui_ld_rf_demod_reset(&d->ld_demod,d->format==GUI_RF_NTSC ? GUI_LD_RF_NTSC : GUI_LD_RF_PAL);
-            d->luma_delay=gui_ld_rf_demod_luma_delay(&d->ld_demod);
-            d->chroma_delay=gui_ld_rf_demod_chroma_delay(&d->ld_demod);
-        }
-        d->sync_alpha=(float)exp(-2.0*RF_PI*500000.0/RF_VIDEO_RATE);
-        d->sync_delay=d->luma_delay+d->sync_alpha/(1.0-d->sync_alpha);
-        memset(d->rgba,0,(size_t)GUI_RF_FRAME_MAX_WIDTH*GUI_RF_FRAME_MAX_HEIGHT*4u);
-        snprintf(d->status.reason,sizeof(d->status.reason),"waiting for %s RF sync",gui_rf_profile_name(profile));
-        return;
+    return (rf_reset_resources){
+        .storage = d->storage, .rgba = d->rgba, .signal = d->signal,
+        .svhs_scratch = scratch, .front = d->front, .parallel = d->parallel,
+        .draw_context = d->draw_context, .field_sink = d->field_sink,
+        .cvbs_mode = d->cvbs_mode, .full_frame = d->full_frame
+    };
+}
+
+static void clear_stream_state(gui_rf_decoder_t *d, const rf_reset_resources *resources) {
+    memset(d, 0, sizeof(*d));
+    d->cvbs_mode = resources->cvbs_mode;
+    d->storage = resources->storage;
+    d->rgba = resources->rgba;
+    d->signal = resources->signal;
+    d->svhs_scratch = resources->svhs_scratch;
+    d->parallel = resources->parallel;
+    d->draw_context = resources->draw_context;
+    d->field_sink = resources->field_sink;
+    d->front = resources->front;
+    d->full_frame = resources->full_frame;
+    float *storage = d->storage;
+    d->luma = storage;
+    d->sync = storage + RF_RING_SIZE;
+    d->ci = storage + 2u * RF_RING_SIZE;
+    d->cq = storage + 3u * RF_RING_SIZE;
+    d->envelope = storage + 4u * RF_RING_SIZE;
+    d->sync_luma = storage + 5u * RF_RING_SIZE;
+    d->secam_fm = storage + 6u * RF_RING_SIZE;
+    d->mesecam_i = storage + 7u * RF_RING_SIZE;
+    d->mesecam_q = storage + 8u * RF_RING_SIZE;
+}
+
+static void initialize_composite_stream(gui_rf_decoder_t *d) {
+    if (d->cvbs_mode) {
+        cvbs_frontend_reset(&d->cvbs,d->format==GUI_RF_PAL,d->cvbs_mode==2);
+        d->luma_delay=d->cvbs.luma_delay;
+        d->sync_luma_delay=d->luma_delay;
+        d->chroma_delay=d->cvbs.chroma_delay;
+    } else {
+        gui_ld_rf_demod_reset(&d->ld_demod,d->format==GUI_RF_NTSC ? GUI_LD_RF_NTSC : GUI_LD_RF_PAL);
+        d->luma_delay=gui_ld_rf_demod_luma_delay(&d->ld_demod);
+        d->chroma_delay=gui_ld_rf_demod_chroma_delay(&d->ld_demod);
     }
+    d->sync_alpha=(float)exp(-2.0*RF_PI*500000.0/RF_VIDEO_RATE);
+    d->sync_delay=d->luma_delay+d->sync_alpha/(1.0-d->sync_alpha);
+}
+
+static void initialize_tape_stream(gui_rf_decoder_t *d, bool svhs) {
+    const gui_rf_profile_t profile = d->profile;
     d->fm_center=d->p.fm_center;
     d->y_cos=d->c_cos=1.0;
     d->y_step_cos=cos(2.0*RF_PI*d->fm_center/d->raw_rate);
@@ -321,8 +360,31 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
         }
     }
     d->sync_y=(float)d->p.blank_hz;
-    memset(d->rgba,0,(size_t)GUI_RF_FRAME_MAX_WIDTH*GUI_RF_FRAME_MAX_HEIGHT*4u);
-    snprintf(d->status.reason,sizeof(d->status.reason),"waiting for %s RF sync",gui_rf_profile_name(profile));
+}
+
+void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile) {
+    if (!d || !rf_profile_valid(profile) || gui_rf_profile_is_audio_only(profile)) return;
+    const rf_profile_info *info = &profile_info[profile];
+    const bool svhs = (info->flags & RF_PROFILE_SVHS) != 0;
+    const rf_reset_resources resources = retain_resources(d, svhs);
+    clear_stream_state(d, &resources);
+    d->profile = profile;
+    d->format = info->format;
+    d->p = rf_profiles[profile];
+    d->video_path = rf_select_video_path(d);
+    d->raw_rate = gui_rf_profile_video_rate_hz(profile);
+    d->raw_decimation=(unsigned)(d->raw_rate/RF_VIDEO_RATE);
+    if(svhs)
+        d->chroma_dc_alpha=(float)(1.0-exp(-2.0*RF_PI*20000.0/d->raw_rate));
+    d->period=d->p.line_us*5.0;
+    d->sync_est=d->p.sync_hz; d->blank_est=d->p.blank_hz;
+    d->sync_anchor=d->p.sync_hz;d->blank_anchor=d->p.blank_hz;
+    d->display_blank_hz=d->p.blank_hz;d->display_hz_ire=d->p.hz_ire;
+    d->luma_wow=1.0;
+    if (rf_laserdisc(d)) initialize_composite_stream(d);
+    else initialize_tape_stream(d, svhs);
+    memset(d->rgba, 0, (size_t)GUI_RF_FRAME_MAX_WIDTH * GUI_RF_FRAME_MAX_HEIGHT * 4u);
+    snprintf(d->status.reason, sizeof(d->status.reason), "waiting for %s RF sync", info->name);
 }
 
 void gui_rf_decoder_reset(gui_rf_decoder_t *d, gui_rf_format_t format) {
@@ -336,8 +398,8 @@ gui_rf_decoder_t *gui_rf_decoder_create_with_cvbs_mode(gui_rf_profile_t profile,
     d->storage=calloc(RF_RING_SIZE*9u,sizeof(float));
     d->rgba=calloc((size_t)GUI_RF_FRAME_MAX_WIDTH*GUI_RF_FRAME_MAX_HEIGHT,4u);
     if (!d->storage || !d->rgba) { gui_rf_decoder_destroy(d); return NULL; }
-    d->cvbs_mode=cvbs_mode;
-    gui_rf_decoder_reset_profile(d,profile);
+    d->cvbs_mode = cvbs_mode;
+    gui_rf_decoder_reset_profile(d, profile);
     return d;
 }
 
@@ -362,8 +424,4 @@ void gui_rf_decoder_get_status(const gui_rf_decoder_t *d, gui_rf_decode_status_t
 
 gui_rf_profile_t gui_rf_decoder_get_profile(const gui_rf_decoder_t *d) {
     return d->profile;
-}
-
-bool gui_rf_decoder_is_laserdisc(const gui_rf_decoder_t *d) {
-    return rf_laserdisc(d);
 }
