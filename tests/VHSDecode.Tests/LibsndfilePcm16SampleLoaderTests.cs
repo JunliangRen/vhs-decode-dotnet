@@ -430,7 +430,7 @@ public sealed class LibsndfilePcm16SampleLoaderTests
         using var input = new MemoryStream();
 
         var firstRead = new short[2];
-        int firstReadCount = CudaFastDecodeRunner.ReadInt16WithFallback(
+        int firstReadCount = CudaFastRfInput.ReadInt16WithFallback(
             loader,
             input,
             sample: 4,

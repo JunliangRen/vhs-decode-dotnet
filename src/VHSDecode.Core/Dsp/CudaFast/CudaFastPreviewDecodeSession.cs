@@ -1,5 +1,4 @@
 using System.Runtime.ExceptionServices;
-using System.Runtime.InteropServices;
 using VHSDecode.Core.Rf;
 
 namespace VHSDecode.Core.Dsp.CudaFast;
@@ -69,11 +68,11 @@ internal sealed class CudaFastPreviewDecodeSession : IDisposable
         ICudaFastPreviewNativeSession? nativeSession = null;
         try
         {
-            ICudaFastNativeRuntime runtime = CudaFastNativeRuntime.RequireAvailable(
+            ICudaFastPreviewNativeRuntime runtime = CudaFastNativeRuntime.RequirePreviewAvailable(
                 diagnosticOutput,
                 cancellationToken);
             CudaFastRuntimeInfo runtimeInfo = runtime.GetRuntimeInfo(DeviceId);
-            nativeSession = ((ICudaFastPreviewNativeRuntime)runtime).CreatePreview(
+            nativeSession = runtime.CreatePreview(
                 new CudaFastPreviewNativeConfiguration(
                     CudaFastDecodeRunner.ResolveProfile(system),
                     CudaFastDecodeRunner.ResolveTapeSpeed(tapeSpeed),
@@ -103,7 +102,7 @@ internal sealed class CudaFastPreviewDecodeSession : IDisposable
     }
 
     internal static IRfSampleLoader CreatePreviewInputLoader(string inputPath)
-        => CudaFastDecodeRunner.CreateInputLoader(
+        => CudaFastRfInput.CreateInputLoader(
             inputPath,
             fastContainerSeeking: true,
             fastContainerRewindSize: FastContainerRewindSize);
@@ -130,47 +129,34 @@ internal sealed class CudaFastPreviewDecodeSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
-            using var reader = new CudaFastDecodeRunner.ManagedReadContext(
+            using var reader = new CudaFastRfReadContext(
                 _loader,
                 _inputPath,
                 sourceStart: 0,
                 _totalSourceSamples,
                 cancellationToken);
             var window = new WindowContext(reader, h264Destination, cancellationToken);
-            GCHandle handle = GCHandle.Alloc(window);
-            try
+            using var callbackLease = new CudaFastRfCallbackLease(window);
+            CudaFastPreviewNativeResult result = _nativeSession.DecodeWindow(
+                new CudaFastPreviewWindowConfiguration(
+                    reader.InputSampleFormat,
+                    checked((ulong)_totalSourceSamples),
+                    checked((ulong)targetSourceSample),
+                    checked((uint)requestedOutputFrames),
+                    CudaFastRfCallbacks.Read,
+                    CudaFastRfCallbacks.Cancel,
+                    WindowContext.WriteBitstream,
+                    callbackLease.UserData));
+            window.ThrowIfFailed();
+            reader.ThrowIfFailed();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.FramesEncoded != checked((uint)requestedOutputFrames))
             {
-                CudaFastReadCallback readCallback = ReadCallback;
-                CudaFastCancelCallback cancelCallback = CancelCallback;
-                CudaFastBitstreamCallback bitstreamCallback = BitstreamCallback;
-                CudaFastPreviewNativeResult result = _nativeSession.DecodeWindow(
-                    new CudaFastPreviewWindowConfiguration(
-                        reader.InputSampleFormat,
-                        checked((ulong)_totalSourceSamples),
-                        checked((ulong)targetSourceSample),
-                        checked((uint)requestedOutputFrames),
-                        readCallback,
-                        cancelCallback,
-                        bitstreamCallback,
-                        GCHandle.ToIntPtr(handle)));
-                window.ThrowIfFailed();
-                reader.ThrowIfFailed();
-                cancellationToken.ThrowIfCancellationRequested();
-                if (result.FramesEncoded != checked((uint)requestedOutputFrames))
-                {
-                    throw new InvalidOperationException(
-                        $"CUDA-fast preview encoded {result.FramesEncoded} frames; expected {requestedOutputFrames}.");
-                }
+                throw new InvalidOperationException(
+                    $"CUDA-fast preview encoded {result.FramesEncoded} frames; expected {requestedOutputFrames}.");
+            }
 
-                return result;
-            }
-            finally
-            {
-                if (handle.IsAllocated)
-                {
-                    handle.Free();
-                }
-            }
+            return result;
         }
     }
 
@@ -189,73 +175,52 @@ internal sealed class CudaFastPreviewDecodeSession : IDisposable
         }
     }
 
-    private static nuint ReadCallback(
-        nint userData,
-        nint destination,
-        ulong sampleOffset,
-        nuint sampleCount)
-    {
-        WindowContext context = GetContext(userData);
-        try
-        {
-            return context.Reader.Read(destination, sampleOffset, sampleCount);
-        }
-        catch (Exception ex)
-        {
-            context.CaptureFailure(ex);
-            context.Reader.CaptureFailure(ex);
-            return 0;
-        }
-    }
-
-    private static int CancelCallback(nint userData)
-        => GetContext(userData).CancellationToken.IsCancellationRequested ? 1 : 0;
-
-    private static unsafe int BitstreamCallback(
-        nint userData,
-        nint data,
-        nuint byteCount)
-    {
-        WindowContext context = GetContext(userData);
-        try
-        {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            if (byteCount > int.MaxValue)
-            {
-                throw new IOException(
-                    $"NVENC returned an oversized {byteCount}-byte preview packet.");
-            }
-            context.Destination.Write(new ReadOnlySpan<byte>(
-                (void*)data,
-                checked((int)byteCount)));
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            context.CaptureFailure(ex);
-            return -1;
-        }
-    }
-
-    private static WindowContext GetContext(nint userData)
-        => (WindowContext)(GCHandle.FromIntPtr(userData).Target
-            ?? throw new InvalidOperationException(
-                "CUDA-fast preview callback context was released."));
-
     private sealed class WindowContext(
-        CudaFastDecodeRunner.ManagedReadContext reader,
+        CudaFastRfReadContext reader,
         Stream destination,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) : CudaFastRfCallbacks(reader)
     {
         private ExceptionDispatchInfo? _failure;
 
-        internal CudaFastDecodeRunner.ManagedReadContext Reader { get; } = reader;
+        internal static readonly CudaFastBitstreamCallback WriteBitstream = BitstreamCallback;
 
         internal Stream Destination { get; } = destination;
 
         internal CancellationToken CancellationToken { get; } = cancellationToken;
 
-        internal void CaptureFailure(Exception exception)
+        protected override void CaptureReadFailure(Exception exception)
+        {
+            CaptureFailure(exception);
+            base.CaptureReadFailure(exception);
+        }
+
+        private static unsafe int BitstreamCallback(
+            nint userData,
+            nint data,
+            nuint byteCount)
+        {
+            var context = (WindowContext)GetContext(userData);
+            try
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                if (byteCount > int.MaxValue)
+                {
+                    throw new IOException(
+                        $"NVENC returned an oversized {byteCount}-byte preview packet.");
+                }
+                context.Destination.Write(new ReadOnlySpan<byte>(
+                    (void*)data,
+                    checked((int)byteCount)));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                context.CaptureFailure(ex);
+                return -1;
+            }
+        }
+
+        private void CaptureFailure(Exception exception)
             => Interlocked.CompareExchange(
                 ref _failure,
                 ExceptionDispatchInfo.Capture(exception),
