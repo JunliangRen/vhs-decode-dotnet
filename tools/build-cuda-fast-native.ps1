@@ -204,6 +204,12 @@ if ($LASTEXITCODE -ne 0) {
     throw "CUDA-fast CMake configure failed with exit code $LASTEXITCODE."
 }
 
+$ctestPath = Join-Path (Split-Path -Parent $cmakePath) 'ctest.exe'
+& $ctestPath --test-dir $buildDirectoryFullPath --build-config Release --output-on-failure --no-tests=error --tests-regex '^cuda_fast_generated_overlays$'
+if ($LASTEXITCODE -ne 0) {
+    throw "CUDA-fast generated overlay verification failed with exit code $LASTEXITCODE."
+}
+
 $buildCommand = (Quote-CmdArgument $vsDevCmdPath) + " -arch=x64 -vcvars_ver=$hostToolsetSelector && " +
     (Quote-CmdArgument $cmakePath) + ' --build ' + (Quote-CmdArgument $buildDirectoryFullPath) + ' --config Release'
 Write-Host 'Building CUDA-fast native bridge'

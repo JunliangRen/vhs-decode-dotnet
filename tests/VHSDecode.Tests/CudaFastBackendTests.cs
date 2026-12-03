@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using VHSDecode.Core.CommandLine;
 using VHSDecode.Core.Decode;
 using VHSDecode.Core.Dsp;
@@ -1368,12 +1369,21 @@ public sealed class CudaFastBackendTests
     }
 
     private static string ReadNativeBuildDefinition()
-        => File.ReadAllText(
-            Path.Combine(
-                RepositoryRoot(),
-                "src",
-                "VHSDecode.CudaFast.Native",
-                "CMakeLists.txt"));
+    {
+        string build = ReadNativeSource("CMakeLists.txt");
+        string generator = ReadNativeSource("cmake", "GenerateOverlays.cmake");
+        MatchCollection stages = Regex.Matches(
+            generator,
+            """(?m)^ *include\("\$\{CMAKE_CURRENT_FUNCTION_LIST_DIR\}/generated/(?<file>[A-Za-z0-9]+\.cmake)"\)\r?$""",
+            RegexOptions.CultureInvariant);
+        Assert.NotEmpty(stages);
+        return string.Join(
+            "\n",
+            stages.Cast<Match>()
+                .Select(stage => ReadNativeSource("cmake", "generated", stage.Groups["file"].Value))
+                .Prepend(ReadNativeSource("cmake", "Dependencies.cmake"))
+                .Append(build));
+    }
 
     private static string ReadNativeSource(params string[] relativePath)
         => File.ReadAllText(
