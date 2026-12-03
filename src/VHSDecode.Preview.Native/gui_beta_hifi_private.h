@@ -55,7 +55,7 @@ typedef struct {
     beta_pair_sample result[2][BETA_GROUP_BATCH/10+1];
 } beta_group_buffer;
 
-struct gui_beta_hifi_decoder {
+typedef struct {
     gui_beta_hifi_status_t status;
     float rf_taps[BETA_RF_TAPS], iq_taps[BETA_IQ_TAPS];
     float rf_history[BETA_RF_TAPS * 2];
@@ -76,10 +76,23 @@ struct gui_beta_hifi_decoder {
     int candidate_run, candidate_head, head;
     int bad_count;
     bool have_position, have_head;
-    gui_beta_hifi_iq_kernel_t requested_kernel,active_kernel;
+} beta_stream_t;
+
+typedef struct {
+    gui_beta_hifi_iq_kernel_t requested, active;
     beta_iq_pair_t iq_pair;
+} beta_kernel_t;
+
+/* The caller owns the lane itself; the decoder retains the reusable buffer across resets. */
+typedef struct {
     gui_rf_lane_runner_t runner;
-    beta_group_buffer *group_buffer;
+    beta_group_buffer *buffer;
+} beta_workspace_t;
+
+struct gui_beta_hifi_decoder {
+    beta_stream_t stream;
+    beta_kernel_t kernel;
+    beta_workspace_t workspace;
 };
 
 /* Production builds enable fast-math; arithmetic isfinite() checks can then

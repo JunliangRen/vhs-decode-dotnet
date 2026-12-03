@@ -2,13 +2,8 @@
 #define REALTIME_PREVIEW_INTERNAL_H
 
 #include "gui_rf_preview_session.h"
-#include "preview_worker.h"
-#include "gui_beta_hifi.h"
 #include "gui_rf_resampler.h"
-#include "gui_vhs_hifi.h"
-#include "gui_ld_rf_analog.h"
-#include "gui_ld_rf_digital.h"
-#include "gui_ld_rf_ac3.h"
+#include "preview_worker.h"
 
 /* Existing realtime_open_v8/v9 wire values; unknown legacy tracks open video only. */
 typedef enum {
@@ -21,15 +16,19 @@ typedef enum {
     PREVIEW_AUDIO_LD_AC3 = 6
 } preview_audio_track;
 
+typedef enum {
+    PREVIEW_AUDIO_MODE_NONE,
+    PREVIEW_AUDIO_MODE_VHS_ONLY,
+    PREVIEW_AUDIO_MODE_BETA_VIDEO,
+    PREVIEW_AUDIO_MODE_LD_VIDEO
+} preview_audio_mode;
+
+typedef struct preview_audio_route preview_audio_route;
+
 typedef struct {
-    preview_audio_track track;
-    union {
-        gui_vhs_hifi_decoder_t *vhs;
-        gui_beta_hifi_decoder_t *beta;
-        gui_ld_rf_analog_t *ld_analog;
-        gui_ld_rf_digital_t *ld_digital;
-        gui_ld_rf_ac3_t *ld_ac3;
-    } decoder;
+    const preview_audio_route *route;
+    void *decoder;
+    preview_audio_mode mode;
 } preview_audio;
 
 typedef void (*preview_pcm_fn)(void *context, const float *pcm, size_t frames,
@@ -39,15 +38,32 @@ typedef struct {
     size_t frames;
     uint64_t end;
     int locked;
-} preview_audio_block;
+} preview_pcm_block;
 
 /* Codec block boundaries and timestamps survive buffering, recovery and seeks. */
 typedef struct {
-    preview_audio_block *blocks;
+    preview_pcm_block *blocks;
     float *samples;
     size_t block_cap, sample_cap, block_count, sample_count;
     bool failed;
-} preview_audio_buffer;
+} preview_pcm_buffer;
+
+typedef struct {
+    const float *samples;
+    size_t count;
+    uint64_t first_sample;
+} preview_block;
+
+/* The input block, audio decoder and reusable PCM buffer are borrowed until the job joins.
+ * A pending lane stays marked for delivery even if field scheduling already joined it. */
+typedef struct {
+    preview_audio *audio;
+    const preview_block *block;
+    preview_pcm_buffer *buffer;
+    preview_pcm_fn sink;
+    void *context;
+    preview_lane *pending_lane;
+} preview_pcm_job;
 
 typedef struct {
     gui_rf_resampler_t *resampler;
@@ -70,27 +86,29 @@ typedef struct preview_handle {
     bool flush_video;
     preview_source source;
     preview_workers workers;
-    preview_audio_buffer buffered_audio;
+    preview_pcm_buffer buffered_audio;
 } preview_handle;
 
-typedef struct {
-    const float *samples;
-    size_t count;
-    uint64_t first_sample;
-} preview_block;
-
-bool preview_audio_open(preview_audio *audio, int track, bool pal, uint32_t sample_rate);
+void preview_audio_select(preview_audio *audio, int track);
+bool preview_audio_open(preview_audio *audio, bool pal, uint32_t sample_rate);
 void preview_audio_close(preview_audio *audio);
 bool preview_audio_locked(const preview_audio *audio);
 void preview_audio_reset(preview_audio *audio);
 void preview_audio_finish(preview_audio *audio, preview_pcm_fn sink, void *context);
 void preview_audio_decode(preview_audio *audio, const preview_block *block,
                           preview_pcm_fn sink, void *context);
+bool preview_audio_set_vhs_parallel(preview_audio *audio, gui_rf_parallel_fn run, void *workers);
+bool preview_audio_set_beta_runner(preview_audio *audio, gui_rf_lane_runner_t runner);
 
-void preview_audio_buffer_clear(preview_audio_buffer *buffer);
-void preview_audio_buffer_release(preview_audio_buffer *buffer);
-void preview_buffer_audio(void *context, const float *pcm, size_t frames, uint64_t end, int locked);
-void preview_audio_buffer_publish(const preview_audio_buffer *buffer, preview_pcm_fn sink, void *context);
+typedef void *(*preview_pcm_reallocate_fn)(void *memory, size_t size);
+
+void preview_pcm_buffer_release(preview_pcm_buffer *buffer);
+void preview_pcm_buffer_append(preview_pcm_buffer *buffer, const float *pcm, size_t frames,
+                               uint64_t end, int locked, preview_pcm_reallocate_fn reallocate);
+void preview_pcm_buffer_publish(const preview_pcm_buffer *buffer, preview_pcm_fn sink, void *context);
+
+void preview_pcm_job_start(preview_pcm_job *job, preview_lane *lane);
+void preview_pcm_job_deliver(preview_pcm_job *job);
 
 PREVIEW_EXPORT void realtime_reset(preview_handle *handle);
 

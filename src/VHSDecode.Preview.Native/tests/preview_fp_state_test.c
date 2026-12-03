@@ -67,9 +67,15 @@ static bool check_open_contract(preview_open_rf_fn open_v8, preview_open_rf_fn o
                                 preview_open_cvbs_fn open_cvbs, preview_close_fn close) {
     /* v8 deliberately retains the legacy default for unknown source numbers. */
     return expect_handle(open_v8(99, 0, 0, 20000000u, 0), true, close)
+        && expect_handle(open_v8(0, 0, 0, 20000000u, 99), true, close)
+        && expect_handle(open_v9(0, 0, 0, 20000000u, -1), true, close)
+        && expect_handle(open_v8(0, 1, 0, 8000000u, 1), true, close)
+        && expect_handle(open_v9(0, 0, 0, 10000000u, 1), true, close)
         && expect_handle(open_v9(99, 0, 0, 20000000u, 0), false, close)
         && expect_handle(open_v9(10, 0, 0, 20000000u, 0), false, close)
         && expect_handle(open_v9(10, 1, 0, 20000000u, 5), false, close)
+        && expect_handle(open_v9(10, 1, 0, 20000000u, 99), false, close)
+        && expect_handle(open_v9(10, 1, 0, 20000000u, 3), true, close)
         && expect_handle(open_v9(10, 1, 0, 20000000u, 4), true, close)
         && expect_handle(open_cvbs(0, 0, 10000000u, 1), false, close)
         && expect_handle(open_cvbs(1, 1, 40000000u, 1), true, close);

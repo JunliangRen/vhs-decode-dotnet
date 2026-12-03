@@ -96,18 +96,18 @@ static void beta_audio_process(beta_audio_t *a,double *left,double *right) {
 
 void gui_beta_hifi_pcm_emit(gui_beta_hifi_decoder_t *d,
                        gui_beta_hifi_pcm_callback_t callback,void *context) {
-    if(d->pcm_count && callback) callback(context,d->pcm,d->pcm_count,d->last_pcm_end,&d->status);
-    d->pcm_count=0;
+    if(d->stream.pcm_count && callback) callback(context,d->stream.pcm,d->stream.pcm_count,d->stream.last_pcm_end,&d->stream.status);
+    d->stream.pcm_count=0;
 }
 
 void gui_beta_hifi_pcm_resample(gui_beta_hifi_decoder_t *d,double left,double right,
                            uint64_t end_sample,gui_beta_hifi_pcm_callback_t callback,
                            void *context) {
-    uint64_t index=d->resample_count++;
-    d->audio_history[0][index%BETA_AUDIO_HISTORY]=left;
-    d->audio_history[1][index%BETA_AUDIO_HISTORY]=right;
-    while(d->resample_next/12<=index) {
-        uint64_t center=d->resample_next;
+    uint64_t index=d->stream.resample_count++;
+    d->stream.audio_history[0][index%BETA_AUDIO_HISTORY]=left;
+    d->stream.audio_history[1][index%BETA_AUDIO_HISTORY]=right;
+    while(d->stream.resample_next/12<=index) {
+        uint64_t center=d->stream.resample_next;
         double output[2]={0,0};
         uint64_t newest=center/12;
         for(int k=0;k<BETA_AUDIO_HISTORY;k++) {
@@ -116,22 +116,22 @@ void gui_beta_hifi_pcm_resample(gui_beta_hifi_decoder_t *d,double left,double ri
             uint64_t coefficient=center-source*12;
             if(coefficient>=BETA_AUDIO_TAPS) break;
             for(int ch=0;ch<2;ch++)
-                output[ch] += d->audio_history[ch][source%BETA_AUDIO_HISTORY]*d->resample_taps[coefficient];
+                output[ch] += d->stream.audio_history[ch][source%BETA_AUDIO_HISTORY]*d->stream.resample_taps[coefficient];
         }
-        beta_audio_process(&d->audio,&output[0],&output[1]);
+        beta_audio_process(&d->stream.audio,&output[0],&output[1]);
         if(!beta_finite(output[0]) || !beta_finite(output[1])) {
             output[0]=output[1]=0;
             gui_beta_hifi_unlock(d,"Invalid Beta HiFi audio muted");
         }
-        if(d->status.locked) d->gate=fmin(1,d->gate+1.0/480);
-        else d->gate=0;
+        if(d->stream.status.locked) d->stream.gate=fmin(1,d->stream.gate+1.0/480);
+        else d->stream.gate=0;
         for(int ch=0;ch<2;ch++) {
-            double value=output[ch]*d->gate;
-            d->pcm[d->pcm_count*2+(size_t)ch]=(float)beta_clamp(value,-.98,.98);
+            double value=output[ch]*d->stream.gate;
+            d->stream.pcm[d->stream.pcm_count*2+(size_t)ch]=(float)beta_clamp(value,-.98,.98);
         }
-        d->last_pcm_end=end_sample;
-        d->pcm_count++; d->status.pcm_frames++;
-        if(d->pcm_count==BETA_PCM_BATCH) gui_beta_hifi_pcm_emit(d,callback,context);
-        d->resample_next+=125;
+        d->stream.last_pcm_end=end_sample;
+        d->stream.pcm_count++; d->stream.status.pcm_frames++;
+        if(d->stream.pcm_count==BETA_PCM_BATCH) gui_beta_hifi_pcm_emit(d,callback,context);
+        d->stream.resample_next+=125;
     }
 }

@@ -93,7 +93,8 @@ $sources = @(
     (Join-Path $source 'preview_worker.c'),
     (Join-Path $source 'realtime_preview_session.c'),
     (Join-Path $source 'realtime_preview_audio.c'),
-    (Join-Path $source 'realtime_preview_process.c')
+    (Join-Path $source 'realtime_preview_process.c'),
+    (Join-Path $source 'realtime_preview_pcm.c')
 ) + $coreSources + $hifiSources + @(
     (Join-Path $source 'gui_rf_resampler.c'), (Join-Path $source 'gui_ld_rf_analog.c'),
     (Join-Path $source 'gui_ld_efm_frontend.c'), (Join-Path $source 'gui_ld_rf_digital.c'),
@@ -167,4 +168,11 @@ if ($RunTests) {
     & $hifiTest
     if ($LASTEXITCODE -ne 0) { throw "Realtime Hi-Fi test failed for $rid with status $LASTEXITCODE." }
     Write-Host "Realtime Hi-Fi test passed on $rid."
+
+    $pcmTest = Join-Path $output ('realtime_preview_pcm_test' + [IO.Path]::GetExtension($testName))
+    & $compilerPath '-std=c11' '-O2' @testThreadOptions "-I$source" '-o' $pcmTest (Join-Path $source 'tests/realtime_preview_pcm_test.c') (Join-Path $source 'realtime_preview_pcm.c') (Join-Path $source 'preview_worker.c') '-lm'
+    if ($LASTEXITCODE -ne 0) { throw "Realtime PCM ownership test build failed for $rid." }
+    & $pcmTest
+    if ($LASTEXITCODE -ne 0) { throw "Realtime PCM ownership test failed for $rid with status $LASTEXITCODE." }
+    Write-Host "Realtime PCM ownership test passed on $rid."
 }
