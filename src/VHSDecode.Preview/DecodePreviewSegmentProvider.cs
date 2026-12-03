@@ -27,11 +27,12 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
         int decoderThreads,
         bool ippAccelerationEnabled,
         ApproxProviderSelection? approxProviderSelection,
-        double sourceSampleRateHz)
+        double sourceSampleRateHz,
+        DecodeFilterSet? startupFilters)
     {
         _source = new PreviewWindowSource(
             sourceSettings, options, baseStartSeconds, sourceSampleRateHz, decodeSampleRateHz,
-            timeline, mediaInfo, encoderBackend, cudaSession);
+            timeline, mediaInfo, encoderBackend, cudaSession, startupFilters);
         Timeline = timeline;
         MediaInfo = mediaInfo;
         DecoderThreads = decoderThreads;
@@ -204,6 +205,8 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
             cudaPreview
                 ? "NVENC block-linear CUDA array + FFmpeg copy-mux"
                 : PreviewEncoderSelector.DisplayName(encoderBackend)) { Region = options.Region };
+        // The setup session only supplies geometry and options. Its using scope
+        // ends before any window can take ownership of these filter arrays.
         return new DecodePreviewSegmentProvider(
             sourceSettings,
             options,
@@ -218,7 +221,8 @@ public sealed class DecodePreviewSegmentProvider : IPreviewSegmentProvider
                 session.ExecutionOptions.DspBackend,
                 session.ExecutionOptions.ApproxProvider),
             approxProviderSelection,
-            inputSampleRateHz);
+            inputSampleRateHz,
+            cudaPreview ? null : session.Filters);
     }
 
     public async Task<PreviewSegmentWindow> GenerateWindowAsync(

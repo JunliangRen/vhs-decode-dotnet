@@ -80,9 +80,9 @@ internal sealed record DecodeSessionSourceSettings(
     internal string OutputBase => Command.OutputBase;
     internal ParsedOptionSource BackendSource => Command.GetSource("dsp_backend");
 
-    internal DecodeSessionPlan BindWindow(FileDecodeWindow window)
+    internal DecodeSessionPlan BindWindow(FileDecodeWindow window, DecodeFilterSet? preparedFilters = null)
     {
-        DecodeFilterSet filters = DecodeFilterSetBuilder.BuildBasic(
+        DecodeFilterSet filters = preparedFilters ?? DecodeFilterSetBuilder.BuildBasic(
             Parameters, Rf.DecodeRateMHz * 1_000_000.0, Rf.BlockLength, Rf.FilterOptions);
         return new DecodeSessionPlan(this, filters, window);
     }

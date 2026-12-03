@@ -32,7 +32,8 @@ public sealed class PreviewSourceSettingsTests : IDisposable
     {
         string path = Path.Combine(_directory.FullName, "params.json");
         File.WriteAllText(path, ParamsJson);
-        using PreviewWindowSource source = OpenPreview(path, sourceRate, out PreviewTimeline timeline);
+        using PreviewWindowSource source = OpenPreview(
+            path, sourceRate, out PreviewTimeline timeline, out DecodeFilterSet startupFilters);
         if (delete)
         {
             File.Delete(path);
@@ -59,6 +60,9 @@ public sealed class PreviewSourceSettingsTests : IDisposable
             Assert.Equal(DspBackend.Exact, window.Backend);
             Assert.Equal(UpstreamBehaviorProfile.Current, window.Profile);
         }
+        Assert.Single(windows, window => ReferenceEquals(window.Filters, startupFilters));
+        Assert.Equal(windows[0].Filters.Video, windows[1].Filters.Video);
+        Assert.Equal(windows[0].Filters.RfMtf, windows[1].Filters.RfMtf);
         Assert.NotSame(windows[0].Decoder, windows[1].Decoder);
         Assert.NotSame(windows[0].Stream, windows[1].Stream);
         Assert.NotSame(windows[0].Filters.Video, windows[1].Filters.Video);
@@ -78,10 +82,13 @@ public sealed class PreviewSourceSettingsTests : IDisposable
         try
         {
             const int sourceRate = 40_000_000;
-            using PreviewWindowSource source = OpenPreview("-", sourceRate, out PreviewTimeline timeline);
+            using PreviewWindowSource source = OpenPreview(
+                "-", sourceRate, out PreviewTimeline timeline, out DecodeFilterSet startupFilters);
             using DecodeSession later = source.OpenTbcWindow(PreviewHlsWindowPlan.Create(timeline, 1, 0.0, 20_000_000.0));
             using DecodeSession earlier = source.OpenTbcWindow(PreviewHlsWindowPlan.Create(timeline, 0, 0.0, 20_000_000.0));
 
+            Assert.Same(startupFilters, later.Filters);
+            Assert.NotSame(startupFilters, earlier.Filters);
             Assert.Equal(1, input.Reads);
             Assert.Equal(OriginalIre0, later.VideoOutput.Ire0);
             Assert.Equal(OriginalIre0, earlier.VideoOutput.Ire0);
@@ -94,25 +101,49 @@ public sealed class PreviewSourceSettingsTests : IDisposable
         }
     }
 
+    [Fact]
+    public void FailedWindowDoesNotReturnStartupFiltersToTheSource()
+    {
+        string path = Path.Combine(_directory.FullName, "params.json");
+        File.WriteAllText(path, ParamsJson);
+        using PreviewWindowSource source = OpenPreview(
+            path, 40_000_000, out PreviewTimeline timeline, out DecodeFilterSet startupFilters);
+        File.Delete(InputPath);
+
+        // Generate binds a session before opening the raw input stream.
+        Assert.Throws<FileNotFoundException>(() => source.Generate(0, TestContext.Current.CancellationToken));
+
+        File.WriteAllBytes(InputPath, [0, 0]);
+        using DecodeSession retry = source.OpenTbcWindow(
+            PreviewHlsWindowPlan.Create(timeline, 0, 0.0, 20_000_000.0));
+        Assert.NotSame(startupFilters, retry.Filters);
+        Assert.NotSame(startupFilters.Video, retry.Filters.Video);
+        Assert.Equal(startupFilters.Video, retry.Filters.Video);
+    }
+
     public void Dispose() => _directory.Delete(recursive: true);
 
-    private PreviewWindowSource OpenPreview(string parametersPath, int sourceRate, out PreviewTimeline timeline)
+    private string InputPath => Path.Combine(_directory.FullName, "input.s16");
+
+    private PreviewWindowSource OpenPreview(
+        string parametersPath, int sourceRate, out PreviewTimeline timeline, out DecodeFilterSet startupFilters)
     {
         string frequency = sourceRate == 20_000_000 ? "20" : "40";
-        string input = Path.Combine(_directory.FullName, "input.s16");
+        string input = InputPath;
         File.WriteAllBytes(input, [0, 0]);
         ParsedCommand command = new CommandLineParser().Parse(CliSpecs.Vhs,
             ["--preview-server", "--pal", "--frequency", frequency, "--dsp-backend", "exact", "--threads", "1",
                 "--params_file", parametersPath, input]);
         PreviewDecodeSourcePlan plan = PreviewDecodeCommandFactory.PlanSource(new FileDecodeRequest(command));
         using DecodeSession initial = DecodeSessionFactory.OpenPreviewSource(plan.Template, out DecodeSessionSourceSettings settings);
+        startupFilters = initial.Filters;
         double fps = settings.Tbc.FramesPerSecond;
         timeline = new PreviewTimeline(6.0, fps, requestedSegmentSeconds: 1.0, segmentsPerWindow: 2);
         (int width, int height) = PreviewFileDecoder.Dimensions(initial, PreviewRegion.ActiveVideo);
         var media = new PreviewMediaInfo("VHS", initial.System, fps * 2.0, timeline.DurationSeconds,
             width, height, 23, Interlaced: false, "exact", "test");
         return new PreviewWindowSource(settings, new PreviewServerOptions(), 0.0, plan.SourceSampleRateHz,
-            initial.DecodeSampleRateHz, timeline, media, PreviewEncoderBackend.Libx264, cudaSession: null);
+            initial.DecodeSampleRateHz, timeline, media, PreviewEncoderBackend.Libx264, cudaSession: null, startupFilters);
     }
 
     private static Task<WindowState> InspectWindowAsync(PreviewWindowSource source, PreviewHlsWindowPlan plan)
