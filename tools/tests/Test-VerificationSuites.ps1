@@ -2,18 +2,40 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $runner = Join-Path $PSScriptRoot '../run-verification-suite.ps1'
-$results = 'unused-by-the-plan'
-$windows = @(& $runner -Suite Windows -ResultsDirectory $results -PlanOnly)
-$linux = @(& $runner -Suite Linux -RuntimeIdentifier linux-arm64 -ResultsDirectory $results -PlanOnly)
+$windowsResults = 'artifacts/test-results/windows'
+$linuxResults = 'artifacts/test-results/linux-arm64'
+$realtimeResults = 'realtime-results'
+$windows = @(& $runner -Suite Windows -ResultsDirectory $windowsResults -PlanOnly)
+$linux = @(& $runner -Suite Linux -RuntimeIdentifier linux-arm64 -ResultsDirectory $linuxResults -PlanOnly)
 $windowsIsa = @(& $runner -Suite WindowsIsa -PlanOnly)
-$realtime = @(& $runner -Suite RealtimeNative -RuntimeIdentifier linux-arm64 -ResultsDirectory $results -PlanOnly)
+$realtime = @(& $runner -Suite RealtimeNative -RuntimeIdentifier linux-arm64 -ResultsDirectory $realtimeResults -PlanOnly)
 
 if ($windows.Count -ne 2 -or $linux.Count -ne 2 -or $realtime.Count -ne 1) {
     throw 'Full suites must select both test projects and the Realtime gate must select just integration.'
 }
 function Test-ArgumentPair($case, [string]$argument, [string]$value) {
     $index = [Array]::IndexOf($case.Arguments, $argument)
-    return $index -ge 0 -and $case.Arguments[$index + 1] -eq $value
+    return $index -ge 0 -and $index + 1 -lt $case.Arguments.Count -and $case.Arguments[$index + 1] -eq $value
+}
+function Assert-FullTestPlan($case, [string]$results) {
+    foreach ($flag in @('--no-build', '--no-restore', '--report-trx')) {
+        if ($case.Arguments -notcontains $flag) {
+            throw "'$($case.Name)' is missing $flag."
+        }
+    }
+
+    if (-not (Test-ArgumentPair $case '--configuration' 'Release') -or
+        -not (Test-ArgumentPair $case '--timeout' '15m') -or
+        -not (Test-ArgumentPair $case '--results-directory' $results) -or
+        -not (Test-ArgumentPair $case '--results-directory-layout' 'per-module')) {
+        throw "'$($case.Name)' must run in Release with a 15m timeout and write per-module reports under '$results'."
+    }
+}
+foreach ($case in $windows) {
+    Assert-FullTestPlan $case $windowsResults
+}
+foreach ($case in $linux) {
+    Assert-FullTestPlan $case $linuxResults
 }
 foreach ($case in @($windows[0], $linux[0])) {
     $project = [IO.Path]::GetFileName($case.Arguments[2])
@@ -56,7 +78,7 @@ $priorRealtime = [Environment]::GetEnvironmentVariable('VHSDECODE_REQUIRE_REALTI
 try {
     [Environment]::SetEnvironmentVariable('VHSDECODE_REQUIRE_IPP', 'caller')
     [Environment]::SetEnvironmentVariable('VHSDECODE_REQUIRE_REALTIME', [NullString]::Value)
-    & $runner -Suite Windows -ResultsDirectory $results
+    & $runner -Suite Windows -ResultsDirectory $windowsResults
 
     if ($calls.Count -ne 2 -or $calls[0].Ipp -ne 'caller' -or $null -ne $calls[0].Realtime -or
         $calls[1].Ipp -ne '1' -or $calls[1].Realtime -ne '1' -or
@@ -67,7 +89,7 @@ try {
     $exitCode = 23
     $failure = $null
     try {
-        & $runner -Suite RealtimeNative -RuntimeIdentifier linux-arm64 -ResultsDirectory $results
+        & $runner -Suite RealtimeNative -RuntimeIdentifier linux-arm64 -ResultsDirectory $realtimeResults
     }
     catch {
         $failure = $_
