@@ -44,33 +44,6 @@ $expectedSmokeHashes = [ordered]@{
     PortableJson = '44fe0da6b5ea1a0254c9807517c95f35610ef894af84fac6db73b439c574a784'
 }
 
-# These pure oracle methods freeze Windows UCRT or Windows-generated
-# transcendental input bit patterns and contain no independent portable
-# assertions. Mixed methods keep running on Linux and gate only their frozen
-# Windows assertions inside the test body. The final-tar gate supplies a
-# fixed-input Linux Exact artifact oracle. Keep this list method-scoped so
-# discovery drift fails the minimum-count gate instead of broadening silently.
-$windowsFrozenBitOracleMethods = @(
-    'ComplexFftMatchesScipyDuccPacketTransforms',
-    'CvbsV04BlockFiltersMatchUpstreamFloat32Hashes',
-    'FirFrequencyResponseMatchesScipyDuccPacketFft',
-    'LaserDiscIirFiltersMatchScipy18Bits',
-    'NtscBetamaxHifiRfFilterMatchesV040ScipyBits',
-    'NtscVhsRfHighPassMatchesScipySosResponseBits',
-    'PalLaserDiscV04BlockDemodulationMatchesUpstreamBits',
-    'PalVhsRfResponseUsesScipyExtraLowPassPath',
-    'PocketComplexFftOddPassOutputRemainsBitExact',
-    'VhsChromaBurstMagnitudeMatchesReleaseHypot',
-    'VhsRfExtraLowPassMatchesScipySosBits',
-    'VhsVideoLowPassMatchesScipySosResponseBits',
-    'RealFftRadix4AvxStagesPreserveScalarBitPatterns',
-    'ThirtyTwoKilobyteComplexFftPreservesSignedZeroPacketizedHash',
-    'ThirtyTwoKilobyteRealFftRadixStagesRemainBitExact',
-    'PalLdPilotCircularMeanMatchesNumpyComplex128Bits',
-    'MtfPowersMatchReleaseFour',
-    'ComplexFftDirectOutputMatchesFrozenPowerOfTwoHashes')
-$minimumLinuxTestCount = 2168
-
 $sources = [ordered]@{
     libogg = [pscustomobject]@{
         FileName = 'libogg-1.3.5.tar.xz'
@@ -1135,46 +1108,37 @@ Invoke-Native dotnet @('--info')
 
 $previousIppRequirement = $env:VHSDECODE_REQUIRE_IPP
 $env:VHSDECODE_REQUIRE_IPP = if ($includeIpp) { '1' } else { $null }
-$testTarget = $solutionPath
-$testTargetOption = '--solution'
+$testTargets = @($solutionPath)
 $testRuntime = @()
 if (-not $includeIpp) {
-    $testTarget = Join-Path $repositoryRoot 'tests/VHSDecode.Tests/VHSDecode.Tests.csproj'
-    $testTargetOption = '--project'
+    $testTargets = @(
+        (Join-Path $repositoryRoot 'tests/VHSDecode.Managed.Tests/VHSDecode.Managed.Tests.csproj'),
+        (Join-Path $repositoryRoot 'tests/VHSDecode.Tests/VHSDecode.Tests.csproj'))
     $testRuntime = @('--runtime', $RuntimeIdentifier)
 }
 try {
-Invoke-Native dotnet (@('restore', $testTarget, '--artifacts-path', $dotnetArtifactsRoot) + $testRuntime)
-Invoke-Native dotnet (@(
-    'build', $testTarget,
-    '--configuration', 'Release',
-    '--no-restore',
-    '--artifacts-path', $dotnetArtifactsRoot) + $testRuntime)
-if (-not $SkipTests) {
-    [string[]]$testArguments = @(
-        'test',
-        $testTargetOption, $testTarget,
-        '--configuration', 'Release',
-        '--no-build',
-        '--no-restore',
-        '--artifacts-path', $dotnetArtifactsRoot,
-        '--timeout', '15m',
-        '--results-directory', (Join-Path $artifactsRoot "test-results\$RuntimeIdentifier"),
-        '--results-directory-layout', 'per-module',
-        '--report-trx') + $testRuntime
-    foreach ($method in $windowsFrozenBitOracleMethods) {
-        $testArguments += @('--filter-not-method', "*$method*")
+    foreach ($testTarget in $testTargets) {
+        Invoke-Native dotnet (@('restore', $testTarget, '--artifacts-path', $dotnetArtifactsRoot) + $testRuntime)
+        Invoke-Native dotnet (@(
+            'build', $testTarget,
+            '--configuration', 'Release',
+            '--no-restore',
+            '--artifacts-path', $dotnetArtifactsRoot) + $testRuntime)
     }
-    $testArguments += @(
-        '--minimum-expected-tests', [string]$minimumLinuxTestCount)
-    Write-Host (
-        "Linux test gate: at least $minimumLinuxTestCount tests; excluding " +
-        "$($windowsFrozenBitOracleMethods.Count) method-scoped Windows frozen-bit oracles.")
-    Invoke-Native dotnet $testArguments
-}
-else {
-    Write-Warning 'Skipping the full test suite. This output is not release-certified.'
-}
+    if (-not $SkipTests) {
+        $suiteParameters = @{
+            Suite = 'Linux'
+            ResultsDirectory = Join-Path $artifactsRoot "test-results\$RuntimeIdentifier"
+            ArtifactsPath = $dotnetArtifactsRoot
+        }
+        if ($testRuntime.Count -gt 0) {
+            $suiteParameters.RuntimeIdentifier = $RuntimeIdentifier
+        }
+        & (Join-Path $scriptDirectory 'run-verification-suite.ps1') @suiteParameters
+    }
+    else {
+        Write-Warning 'Skipping the full test suite. This output is not release-certified.'
+    }
 }
 finally {
     $env:VHSDECODE_REQUIRE_IPP = $previousIppRequirement

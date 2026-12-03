@@ -28,10 +28,7 @@ public sealed class IppRealDft32Tests
     [InlineData(3_564)]
     public void AgreesNumericallyAndRoundTrips(int length)
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         float[] input = BuildInput(length);
         Complex32[] expected = PocketFftReal32.ForwardAnyLength(input);
@@ -71,10 +68,7 @@ public sealed class IppRealDft32Tests
     [Fact(DisplayName = "IPP mixed-radix real DFT32 is deterministic across dirty reuse")]
     public void IsDeterministicAcrossDirtyReuse()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 3_564;
         float[] input = BuildInput(Length);
@@ -98,10 +92,7 @@ public sealed class IppRealDft32Tests
     [Fact(DisplayName = "IPP current Super-Gaussian filter remains numerically close to Exact")]
     public void SuperGaussianFilterRemainsNumericallyCloseToExact()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 355_255;
         const double FscHz = 4_406_000.0;
@@ -276,10 +267,7 @@ public sealed class IppRealDft32Tests
     [Fact(DisplayName = "IPP Super-Gaussian contexts are released by repeated pipeline disposal")]
     public void PipelineDisposalReleasesRepeatedSuperGaussianContexts()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 3_564;
         for (int iteration = 0; iteration < 8; iteration++)

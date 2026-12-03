@@ -22,10 +22,7 @@ public sealed class IppSpectrumBoundaryTests
     [InlineData(32_768, 2)]
     public void AnalyticalBoundarySpectraRoundTrip(int length, int signal)
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = Enumerable.Range(0, length).Select(index => signal switch
         {

@@ -60,10 +60,7 @@ public sealed class ApproxFastBackendTests
     [Fact(DisplayName = "Approx IPP VHS RF transform satisfies the same float32 contract as managed")]
     public void IppRfTransformSatisfiesManagedFloat32Contract()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = BuildPalVhsProbe();
         Complex[] identity = RfDemodulator.IdentityFilter(Length);
@@ -108,9 +105,9 @@ public sealed class ApproxFastBackendTests
     public void ResidentSpectraPreserveV1BlockAndClearReusedWorkspaceState(
         ApproxProvider provider)
     {
-        if (provider == ApproxProvider.Ipp && !IppTestRuntime.TryProbe(out _))
+        if (provider == ApproxProvider.Ipp)
         {
-            return;
+            IppTestRuntime.Require();
         }
 
         double[] input = BuildPalVhsProbe();
@@ -162,9 +159,9 @@ public sealed class ApproxFastBackendTests
     public void ResidentSpectraMatchLegacyAcrossSubDeemphasisMaterialization(
         ApproxProvider provider)
     {
-        if (provider == ApproxProvider.Ipp && !IppTestRuntime.TryProbe(out _))
+        if (provider == ApproxProvider.Ipp)
         {
-            return;
+            IppTestRuntime.Require();
         }
 
         double[] input = BuildPalVhsProbe();
@@ -760,9 +757,9 @@ public sealed class ApproxFastBackendTests
     public async Task BlockOutputIsDeterministicAcrossConcurrentWorkspaceLeases(
         ApproxProvider provider)
     {
-        if (provider == ApproxProvider.Ipp && !IppTestRuntime.TryProbe(out _))
+        if (provider == ApproxProvider.Ipp)
         {
-            return;
+            IppTestRuntime.Require();
         }
 
         double[] input = BuildPalVhsProbe();
@@ -793,9 +790,9 @@ public sealed class ApproxFastBackendTests
     public void AnalyticHilbertPathRejectsDcAndNyquistImaginaryLeakage(
         ApproxProvider provider)
     {
-        if (provider == ApproxProvider.Ipp && !IppTestRuntime.TryProbe(out _))
+        if (provider == ApproxProvider.Ipp)
         {
-            return;
+            IppTestRuntime.Require();
         }
 
         double[] input = BuildDcAndNyquistProbe();

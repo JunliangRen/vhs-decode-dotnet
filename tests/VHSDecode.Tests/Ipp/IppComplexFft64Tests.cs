@@ -27,10 +27,7 @@ public sealed class IppComplexFft64Tests
     [InlineData(32_768)]
     public void AgreesNumericallyAndRoundTrips(int length)
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         Complex[] input = BuildInput(length);
         Complex[] expected = PocketFftComplex.ForwardDucc(input);
@@ -48,10 +45,7 @@ public sealed class IppComplexFft64Tests
     [Fact(DisplayName = "IPP complex FFT supports deterministic in-place reuse")]
     public void SupportsDeterministicInPlaceReuse()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 4_096;
         Complex[] input = BuildInput(Length);
@@ -71,10 +65,7 @@ public sealed class IppComplexFft64Tests
     [Fact(DisplayName = "IPP complex FFT rejects partial input-output overlap")]
     public void RejectsPartialInputOutputOverlap()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         const int Length = 256;
         Complex[] values = BuildInput(Length + 1);
@@ -89,10 +80,7 @@ public sealed class IppComplexFft64Tests
     [Fact(DisplayName = "IPP complex FFT pool is bounded across lengths and parallel callers")]
     public void PoolIsBoundedAcrossLengthsAndParallelCallers()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         var pool = new IppComplexFft64Pool();
         Parallel.For(0, 64, iteration =>

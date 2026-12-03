@@ -51,10 +51,7 @@ public sealed class IppSos32InteropTests
     [Fact(DisplayName = "IPP SOS32 matches scalar float output and final state")]
     public void IppSos32MatchesScalarOutputAndState()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         float[] input = BuildFloatInput(4_096);
         (float[] expected, float[] expectedState) = ScalarSos32(
@@ -75,10 +72,7 @@ public sealed class IppSos32InteropTests
     [Fact(DisplayName = "IPP SOS32 preserves split, reset, state and in-place semantics")]
     public void IppSos32PreservesStateControlsAndInPlaceSemantics()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         float[] input = BuildFloatInput(2_057);
         (float[] expectedInitial, float[] expectedState) = ScalarSos32(
@@ -117,10 +111,7 @@ public sealed class IppSos32InteropTests
     [Fact(DisplayName = "IPP SOS32 pool is deterministic in parallel and bounds retained contexts")]
     public void IppSos32PoolIsDeterministicAndBounded()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = BuildDoubleInput(8_192);
         using IppSos32FilterPool pool = IppSos32FilterPool.TryCreate(
@@ -151,10 +142,7 @@ public sealed class IppSos32InteropTests
     [Fact(DisplayName = "IPP SOS32 forward-backward pool stays numerically close to managed float32")]
     public void IppSos32PoolStaysCloseToManagedFloat32()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         double[] input = BuildDoubleInput(16_384);
         double[] expected = SosFilter.ApplyForwardBackwardFloat32(PoolSections, input);
@@ -172,10 +160,7 @@ public sealed class IppSos32InteropTests
     [Fact(DisplayName = "IPP SOS32 float input to double matches widened input bits")]
     public void IppSos32FloatInputToDoubleMatchesWidenedInputBits()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         float[] input = BuildFloatInput(16_384);
         double[] widenedInput = Array.ConvertAll(input, static value => (double)value);
@@ -207,10 +192,7 @@ public sealed class IppSos32InteropTests
     [Fact(DisplayName = "Disposed SOS32 context and pool reject further work")]
     public void DisposedSos32ObjectsRejectCalls()
     {
-        if (!IppTestRuntime.TryProbe(out _))
-        {
-            return;
-        }
+        IppTestRuntime.Require();
 
         var filter = new IppSos32(DirectSections);
         filter.Dispose();

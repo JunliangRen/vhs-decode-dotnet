@@ -389,8 +389,14 @@ header は FFmpeg を維持します。
 ```powershell
 dotnet restore VHSDecodeDotNet.slnx
 dotnet build VHSDecodeDotNet.slnx -c Release --no-restore
-dotnet test --solution VHSDecodeDotNet.slnx -c Release `
-  --no-build --no-restore --minimum-expected-tests 1615
+dotnet test --solution VHSDecodeDotNet.slnx -c Release --no-build --no-restore
+```
+
+マネージドコードのテストは、ネイティブライブラリ、FFmpeg、Preview、
+子プロセス用テストホストを用意せずに単独で実行できます。
+
+```powershell
+dotnet test --project tests/VHSDecode.Managed.Tests/VHSDecode.Managed.Tests.csproj -c Release
 ```
 
 Visual Studio 2026 で `VHSDecodeDotNet.slnx` を開くと、build、debug、

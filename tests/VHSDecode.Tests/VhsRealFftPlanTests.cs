@@ -277,14 +277,14 @@ public sealed class VhsRealFftPlanTests
     [Fact]
     public void VdspIsTheNativeVhsPreviewDefault()
     {
-        Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
+        RequireVdsp();
         AssertPreviewSelection(DspBackend.VdspFast);
     }
 
     [Fact]
     public void ArmPlIsTheNativeVhsPreviewDefault()
     {
-        Assert.SkipUnless(ArmPlVhsRealFftPlan.IsAvailable(), "ArmPL is unavailable.");
+        RequireArmPl();
         AssertPreviewSelection(DspBackend.ArmPlFast);
     }
 
@@ -313,7 +313,7 @@ public sealed class VhsRealFftPlanTests
     {
         if (useIpp)
         {
-            Assert.SkipUnless(IppTestRuntime.TryProbe(out _), "Intel IPP runtime is unavailable.");
+            IppTestRuntime.Require();
             return VhsRealFftPlans.CreateIpp;
         }
         return VhsRealFftPlans.CreateManaged;
@@ -321,15 +321,27 @@ public sealed class VhsRealFftPlanTests
 
     private static Func<int, IVhsRealFftPlan> SelectVdspFactory()
     {
-        Assert.SkipUnless(VdspVhsRealFftPlan.IsSupported, "vDSP requires native macOS ARM64.");
+        RequireVdsp();
         return length => new VdspVhsRealFftPlan(length);
     }
 
     private static Func<int, IVhsRealFftPlan> SelectArmPlFactory()
     {
-        Assert.SkipUnless(ArmPlVhsRealFftPlan.IsAvailable(), "ArmPL is unavailable.");
+        RequireArmPl();
         return length => new ArmPlVhsRealFftPlan(length);
     }
+
+    private static void RequireVdsp()
+        => TestCapability.Require(
+            VdspVhsRealFftPlan.IsSupported,
+            Environment.GetEnvironmentVariable("VHSDECODE_REQUIRE_VDSP") == "1",
+            "vDSP requires native macOS ARM64.");
+
+    private static void RequireArmPl()
+        => TestCapability.Require(
+            ArmPlVhsRealFftPlan.IsAvailable(),
+            Environment.GetEnvironmentVariable("VHSDECODE_REQUIRE_ARMPL") == "1",
+            "ArmPL is unavailable.");
 
     private static byte[] BuildRfBlock(int length)
     {

@@ -537,8 +537,14 @@ The pinned SDK is .NET `11.0.100`.
 ```powershell
 dotnet restore VHSDecodeDotNet.slnx
 dotnet build VHSDecodeDotNet.slnx -c Release --no-restore
-dotnet test --solution VHSDecodeDotNet.slnx -c Release `
-  --no-build --no-restore --minimum-expected-tests 1615
+dotnet test --solution VHSDecodeDotNet.slnx -c Release --no-build --no-restore
+```
+
+Run the standalone managed tests without staging native backend libraries,
+FFmpeg, Preview, or the subprocess test host.
+
+```powershell
+dotnet test --project tests/VHSDecode.Managed.Tests/VHSDecode.Managed.Tests.csproj -c Release
 ```
 
 Open `VHSDecodeDotNet.slnx` in Visual Studio 2026 to build, debug, and run the

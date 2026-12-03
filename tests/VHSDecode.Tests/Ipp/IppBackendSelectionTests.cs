@@ -12,7 +12,7 @@ public sealed class IppBackendSelectionTests
     [Fact]
     public void InstallingIppPreservesOrdinaryExactDefault()
     {
-        if (!IppTestRuntime.TryProbe(out _)) return;
+        IppTestRuntime.Require();
         using DecodeSession session = DecodeSessionFactory.Create(Parse([]));
         Assert.Equal(DspBackend.Exact, session.ExecutionOptions.DspBackend);
     }
@@ -20,7 +20,7 @@ public sealed class IppBackendSelectionTests
     [Fact]
     public void AutomaticApproxUsesRealInstalledIpp()
     {
-        if (!IppTestRuntime.TryProbe(out _)) return;
+        IppTestRuntime.Require();
         using DecodeSession session = DecodeSessionFactory.Create(Parse(["--dsp-backend", "approx-fast"]));
         Assert.Equal(ApproxProvider.Ipp, session.ExecutionOptions.ApproxProvider);
         Assert.False(session.ExecutionOptions.ApproxProviderIsExplicit);
@@ -32,7 +32,7 @@ public sealed class IppBackendSelectionTests
     [InlineData("ipp", ApproxProvider.Ipp)]
     public void ExplicitApproxProviderIsRespectedWithRealIpp(string option, ApproxProvider expected)
     {
-        if (!IppTestRuntime.TryProbe(out _)) return;
+        IppTestRuntime.Require();
         using DecodeSession session = DecodeSessionFactory.Create(Parse(
             ["--dsp-backend", "approx-fast", "--approx-provider", option]));
         Assert.Equal(expected, session.ExecutionOptions.ApproxProvider);
@@ -46,7 +46,7 @@ public sealed class IppBackendSelectionTests
     [InlineData("ipp-fast", DspBackend.IppFast)]
     public void PreviewBackendWithRealInstalledIpp(string? option, DspBackend expected)
     {
-        if (!IppTestRuntime.TryProbe(out _)) return;
+        IppTestRuntime.Require();
         string[] flags = option is null ? [] : ["--dsp-backend", option];
         var preview = new FileDecodeRequest(Parse(["--preview-server", .. flags]));
         using DecodeSession session = DecodeSessionFactory.Create(PreviewDecodeCommandFactory.CreateFastTemplate(preview));
@@ -63,9 +63,9 @@ public sealed class IppBackendSelectionTests
     public void HiFiIppQuadratureMatchesManagedAtBatchBoundariesAndSignedZeros(
         int sampleRateHz, int carrierHz, double deviationHz, int maximumOscillatorLength)
     {
-        if (!IppTestRuntime.TryProbe(out var info)) return;
-        if (!IppTestRuntime.IsRequired && !info.SupportsAtan2) return;
-        Assert.True(info.SupportsAtan2);
+        var info = IppTestRuntime.Require();
+        TestCapability.Require(info.SupportsAtan2, IppTestRuntime.IsRequired,
+            "The IPP runtime must provide vector arctangent.");
 
         var discriminator = new HiFiQuadratureDiscriminator(sampleRateHz, carrierHz, deviationHz, maximumOscillatorLength);
         float[] input = Enumerable.Range(0, 1550)
