@@ -67,6 +67,9 @@ $library = Join-Path $output $libraryName
 $compileOptions = @('-std=c11', '-O3', '-ffast-math', '-funroll-loops') + $compilerOptions
 $coreSources = @(
     (Join-Path $source 'gui_rf_preview.c'),
+    (Join-Path $source 'gui_rf_preview_frontend.c'),
+    (Join-Path $source 'gui_rf_preview_tape.c'),
+    (Join-Path $source 'gui_rf_preview_composite.c'),
     (Join-Path $source 'gui_rf_preview_profiles.c'),
     (Join-Path $source 'gui_rf_preview_sync.c'),
     (Join-Path $source 'gui_rf_preview_vertical.c'),
@@ -150,6 +153,13 @@ if ($RunTests) {
     & $coreTest
     if ($LASTEXITCODE -ne 0) { throw "Realtime RF core test failed for $rid with status $LASTEXITCODE." }
     Write-Host "Realtime RF core test passed on $rid."
+
+    $frontTest = Join-Path $output ('gui_rf_preview_front_test' + [IO.Path]::GetExtension($testName))
+    & $compilerPath @compileOptions "-I$source" '-o' $frontTest (Join-Path $source 'tests/gui_rf_preview_front_test.c') @coreSources '-lm'
+    if ($LASTEXITCODE -ne 0) { throw "Realtime RF front-end test build failed for $rid." }
+    & $frontTest
+    if ($LASTEXITCODE -ne 0) { throw "Realtime RF front-end test failed for $rid with status $LASTEXITCODE." }
+    Write-Host "Realtime RF front-end test passed on $rid."
 
     $hifiTest = Join-Path $output ('gui_realtime_hifi_test' + [IO.Path]::GetExtension($testName))
     & $compilerPath @compileOptions "-I$source" '-o' $hifiTest (Join-Path $source 'tests/gui_realtime_hifi_test.c') @hifiSources '-lm'

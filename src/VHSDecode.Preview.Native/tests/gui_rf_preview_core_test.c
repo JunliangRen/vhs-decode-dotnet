@@ -86,7 +86,7 @@ static bool check_ring_and_reset(gui_rf_decoder_t *d) {
     if (!expect(d->profile == GUI_RF_PROFILE_NTSC_SVHS && d->format == GUI_RF_NTSC
                    && !d->have_raw && !d->have_low && !d->status.fields_decoded,
                 "valid profile reset retained stale signal or counters")
-        || !expect(d->full_frame && d->have_lane_runner && d->lane_runner.context == d
+        || !expect(d->full_frame && d->front.have_runner && d->front.runner.context == d
                     && d->storage == storage && d->svhs_scratch == scratch,
                    "profile reset replaced owner wiring or reusable S-VHS storage"))
         return false;
