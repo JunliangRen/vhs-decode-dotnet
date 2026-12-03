@@ -1,0 +1,17 @@
+# Apply the guarded overlays to the pinned input in generation order.
+# Each included stage shares only the scope of this invocation.
+function(vhsdecode_cuda_fast_generate_overlays cuvhs_SOURCE_DIR CUVHS_GENERATED_DIR)
+    set(CUVHS_OVERLAY_DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../overlay")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/Precision.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/PipelineHeaders.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/FmInputAndFilters.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/FmEnvelopeAndSpikes.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/FmBurstDc.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/ChromaSignal.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/ChromaWorkspace.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/PipelineSync.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/PipelineOutput.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/PipelineRfInput.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/PipelineLifecycle.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generated/FieldReconstruction.cmake")
+endfunction()
