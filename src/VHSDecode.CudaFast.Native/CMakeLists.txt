@@ -35,6 +35,8 @@ set(CUVHS_SOURCES
 
 add_library(vhsdecode_cuda_fast SHARED
     src/vhsdecode_cuda_fast.cpp
+    src/cuda_fast_file_decode.cpp
+    src/cuda_fast_pipeline_output.cpp
     src/cuda_fast_decimator.cu
     src/cuda_fast_ld_efm.cu
     src/cuda_fast_ld_video.cu
@@ -96,6 +98,25 @@ if(MSVC)
         /O2 /W4 /permissive- /utf-8)
 else()
     target_compile_options(vhsdecode_cuda_fast_cancellation_test PRIVATE -O3)
+endif()
+
+add_executable(vhsdecode_cuda_fast_file_abi_test tests/file_abi_test.cpp)
+target_link_libraries(vhsdecode_cuda_fast_file_abi_test PRIVATE vhsdecode_cuda_fast)
+target_include_directories(vhsdecode_cuda_fast_file_abi_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
+add_executable(vhsdecode_cuda_fast_file_output_test
+    tests/file_output_test.cpp
+    src/tbc_writer.cpp
+    "${cuvhs_SOURCE_DIR}/src/format/video_format.cpp")
+target_include_directories(vhsdecode_cuda_fast_file_output_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${cuvhs_SOURCE_DIR}/src")
+target_compile_definitions(vhsdecode_cuda_fast_file_output_test PRIVATE
+    NOMINMAX _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+    target_compile_options(vhsdecode_cuda_fast_file_output_test PRIVATE
+        /O2 /W4 /permissive- /utf-8)
 endif()
 
 add_executable(
@@ -187,6 +208,8 @@ add_test(NAME cuda_fast_probe COMMAND vhsdecode_cuda_fast_smoke)
 add_test(
     NAME cuda_fast_parallel_preview_cancellation
     COMMAND vhsdecode_cuda_fast_cancellation_test)
+add_test(NAME cuda_fast_file_abi COMMAND vhsdecode_cuda_fast_file_abi_test)
+add_test(NAME cuda_fast_file_output COMMAND vhsdecode_cuda_fast_file_output_test)
 add_test(
     NAME cuda_fast_preview_output
     COMMAND vhsdecode_cuda_fast_preview_output_test)

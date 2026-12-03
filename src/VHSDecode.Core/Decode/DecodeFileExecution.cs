@@ -67,7 +67,7 @@ internal sealed class DecodeFileExecution(
         if (plan.Route == DecodeFileRoute.ManagedVhsCuda)
         {
             reader = null;
-            CudaFastDecodeRunner.ValidateCurrentCommand(plan.Command);
+            CudaFastVhsOptions.ValidateCurrentCommand(plan.Command);
             _currentVhsCudaFft = CudaFastNativeRuntime.CreateVhsRealFft(
                 DecodeSessionFactory.DefaultBlockLength, output, cancellationToken);
             _session = DecodeSessionFactory.CreateForVhsCudaCurrent(plan.ManagedCommand, _currentVhsCudaFft);

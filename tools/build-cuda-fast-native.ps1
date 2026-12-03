@@ -300,6 +300,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Copy-Item -LiteralPath $cuFftPath -Destination (Join-Path $buildDirectoryFullPath $cuFftName) -Force
+& $ctestPath --test-dir $buildDirectoryFullPath --build-config Release --output-on-failure --no-tests=error --tests-regex '^cuda_fast_file_(abi|output)$'
+if ($LASTEXITCODE -ne 0) {
+    throw "CUDA-fast native file ABI or TBC output tests failed with exit code $LASTEXITCODE."
+}
+
 if (-not $SkipRuntimeTests) {
     Write-Host "Running $smokeOutputPath"
     & $smokeOutputPath

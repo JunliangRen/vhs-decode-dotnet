@@ -74,8 +74,8 @@ internal sealed class CudaFastPreviewDecodeSession : IDisposable
             CudaFastRuntimeInfo runtimeInfo = runtime.GetRuntimeInfo(DeviceId);
             nativeSession = runtime.CreatePreview(
                 new CudaFastPreviewNativeConfiguration(
-                    CudaFastDecodeRunner.ResolveProfile(system),
-                    CudaFastDecodeRunner.ResolveTapeSpeed(tapeSpeed),
+                    CudaFastVhsOptions.ResolveProfile(system),
+                    CudaFastVhsOptions.ResolveTapeSpeed(tapeSpeed),
                     DeviceId,
                     SourceSampleRateMhz: 40.0,
                     DecodeSampleRateMhz: 20.0,

@@ -1,18 +1,11 @@
 #pragma once
 
+#include "cuda_fast_tbc_file_output.h"
 #include "cuda_preview_output.h"
-#include "format/video_format.h"
 
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
 #include <memory>
-#include <string>
-#include <vector>
 
-// Writes regular TBC outputs, or owns the preview-only GPU output sink.  The
-// two modes are mutually exclusive so Exact/full cuda-fast file semantics are
-// unchanged while preview can consume the device TBC planes before download.
+// Statically binds cuVHS pipeline output to host TBC files or device preview.
 struct TBCWriter {
     ~TBCWriter();
 
@@ -22,14 +15,16 @@ struct TBCWriter {
         const CudaPreviewOutputSettings& settings);
     void close();
 
-    bool write_luma_field(const uint16_t* data);
-    bool write_chroma_field(const uint16_t* data);
-    void add_dropout(int line, int start_x, int end_x);
-    void set_first_field(bool is_first);
-    void set_field_phase_id(int phase_id);
-    void set_file_loc(size_t file_loc);
-    void finish_field();
-    bool write_json();
+    bool write_luma_field(const uint16_t* data) { return file_output.write_luma_field(data); }
+    bool write_chroma_field(const uint16_t* data) { return file_output.write_chroma_field(data); }
+    void add_dropout(int line, int start_x, int end_x) {
+        file_output.add_dropout(line, start_x, end_x);
+    }
+    void set_first_field(bool is_first) { file_output.set_first_field(is_first); }
+    void set_field_phase_id(int phase_id) { file_output.set_field_phase_id(phase_id); }
+    void set_file_loc(size_t file_loc) { file_output.set_file_loc(file_loc); }
+    void finish_field() { file_output.finish_field(); }
+    bool write_json() { return preview_output != nullptr || file_output.write_json(); }
     bool finalize();
 
     bool accepts_device_fields() const { return preview_output != nullptr; }
@@ -54,26 +49,10 @@ struct TBCWriter {
     int fields_written() const {
         return preview_output != nullptr
             ? static_cast<int>(preview_output->frames_encoded())
-            : field_count;
+            : file_output.fields_written();
     }
 
 private:
-    FILE* luma_fp = nullptr;
-    FILE* chroma_fp = nullptr;
-    std::string json_path;
-    std::string luma_path;
-    std::string chroma_path;
-    VideoFormat fmt = VideoFormat(VideoProfile::NTSC_525_60_VHS, 28.0);
+    CudaFastTbcFileOutput file_output;
     std::unique_ptr<CudaPreviewOutput> preview_output;
-    int field_count = 0;
-
-    struct FieldMeta {
-        bool is_first_field = true;
-        int field_phase_id = 0;
-        size_t file_loc = 0;
-        struct Dropout { int line; int start; int end; };
-        std::vector<Dropout> dropouts;
-    };
-    std::vector<FieldMeta> field_meta;
-    FieldMeta current_field;
 };
