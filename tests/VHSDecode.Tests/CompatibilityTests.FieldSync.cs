@@ -403,7 +403,7 @@ public void VhsSerrationFallbackDiagnosticMatchesDetectorCadence(
 {
     AssertEqual(
         expected,
-        TbcFieldSynchronizer.ShouldLogVhsSerrationFallback(detectorFieldCount));
+        TbcVhsSerrationLevels.ShouldLogVhsSerrationFallback(detectorFieldCount));
 }
 
 [Fact(DisplayName = "VBI serration span minimum preserves float64 bit semantics")]
@@ -462,7 +462,7 @@ public void VhsSyncDcOffsetReusesExactLowPassWorkspace()
         decodeType: "vhs");
 
     double[] firstLowPass = [90.0, 130.0, 150.0];
-    RfDecodedSpan firstSpan = pipeline.FieldSynchronizer.PrepareSyncSpanFromLevels(
+    RfDecodedSpan firstSpan = pipeline.FieldSynchronizer.LevelAcquisition.PrepareSyncSpanFromLevels(
         new RfDecodedSpan(0, [], firstLowPass, firstLowPass, VideoLowPass: firstLowPass),
         (90.0, 130.0),
         usedSavedLevels: false).Span;
@@ -472,7 +472,7 @@ public void VhsSyncDcOffsetReusesExactLowPassWorkspace()
     double[] workspace = firstSpan.VideoLowPass!;
 
     double[] secondLowPass = [80.0, 120.0, 160.0];
-    RfDecodedSpan secondSpan = pipeline.FieldSynchronizer.PrepareSyncSpanFromLevels(
+    RfDecodedSpan secondSpan = pipeline.FieldSynchronizer.LevelAcquisition.PrepareSyncSpanFromLevels(
         new RfDecodedSpan(0, [], secondLowPass, secondLowPass, VideoLowPass: secondLowPass),
         (80.0, 120.0),
         usedSavedLevels: false).Span;
@@ -800,7 +800,7 @@ public void CvbsClampAgcLevelsFollowSpeculativeDecodeDelay()
     AssertClose(20.0, renderer.LastCvbsSyncLevels!.Value.SyncLevel, 1e-12);
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);
 
-    pipeline.FieldSynchronizer.DelayedCvbsSyncLevels = (20.0, 180.0);
+    pipeline.FieldSynchronizer.Tracking.DelayedCvbsSyncLevels = (20.0, 180.0);
     pipeline.SyncRecovery.History.CommitSyncConfidence(12);
     pipeline.RestoreStateForRetry(afterFirst);
     AssertEqual(afterFirst.DelayedCvbsSyncLevels, pipeline.CaptureState().DelayedCvbsSyncLevels);

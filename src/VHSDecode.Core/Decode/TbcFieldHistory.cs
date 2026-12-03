@@ -24,7 +24,7 @@ internal sealed record TbcFieldDecodeState(
     long? PreviousVhsFieldReadLocation = null);
 
 internal sealed class TbcFieldHistory(
-    TbcFieldSynchronizer synchronizer, TbcFieldSyncHistory syncHistory, VhsFieldChroma chroma)
+    TbcFieldSyncTracking tracking, TbcFieldSyncHistory syncHistory, VhsFieldChroma chroma)
 {
     private double _laserDiscNtscPhaseAdjustMedian;
 
@@ -40,42 +40,42 @@ internal sealed class TbcFieldHistory(
 
     internal TbcFieldDecodeState Capture()
         => new(
-            synchronizer.LastDetectedSyncLevels,
-            synchronizer.VhsLineLocationIssues,
-            synchronizer.DelayedCvbsSyncLevels,
-            synchronizer.CurrentCvbsOutputConverter,
-            synchronizer.CurrentVhsVideoOutput,
+            tracking.LastDetectedSyncLevels,
+            tracking.VhsLineLocationIssues,
+            tracking.DelayedCvbsSyncLevels,
+            tracking.CurrentCvbsOutputConverter,
+            tracking.CurrentVhsVideoOutput,
             PreviousAnalogAudioStartSample,
             PreviousAnalogAudioFieldNumber,
             chroma.Capture(),
             LaserDiscAgcConverter,
-            synchronizer.LaserDiscSyncConverter,
+            tracking.LaserDiscSyncConverter,
             syncHistory.Capture(),
             _laserDiscNtscPhaseAdjustMedian,
             PreviousLaserDiscPalFieldPhaseId,
             PreviousLaserDiscPalPhaseAdjustments,
             PreviousLaserDiscSkipCheckScore,
-            synchronizer.VhsPulseSearchInitialized,
+            tracking.VhsPulseSearchInitialized,
             PreviousVhsFieldNumber,
             PreviousVhsFieldReadLocation);
 
     internal void RestoreForRetry(TbcFieldDecodeState state)
     {
-        synchronizer.LastDetectedSyncLevels = state.LastDetectedSyncLevels;
-        synchronizer.VhsLineLocationIssues = state.VhsLineLocationIssues;
-        synchronizer.DelayedCvbsSyncLevels = state.DelayedCvbsSyncLevels;
-        synchronizer.CurrentCvbsOutputConverter = state.CurrentCvbsOutputConverter;
-        synchronizer.CurrentVhsVideoOutput = state.CurrentVhsVideoOutput;
+        tracking.LastDetectedSyncLevels = state.LastDetectedSyncLevels;
+        tracking.VhsLineLocationIssues = state.VhsLineLocationIssues;
+        tracking.DelayedCvbsSyncLevels = state.DelayedCvbsSyncLevels;
+        tracking.CurrentCvbsOutputConverter = state.CurrentCvbsOutputConverter;
+        tracking.CurrentVhsVideoOutput = state.CurrentVhsVideoOutput;
         CommitAnalogAudio(state.PreviousAnalogAudioStartSample, state.PreviousAnalogAudioFieldNumber);
         chroma.Restore(state.Chroma);
         // Retain the AGC calibration found by the first attempt for its retry.
         LaserDiscAgcConverter ??= state.LaserDiscAgcConverter;
-        synchronizer.LaserDiscSyncConverter = state.LaserDiscSyncConverter;
+        tracking.LaserDiscSyncConverter = state.LaserDiscSyncConverter;
         syncHistory.Restore(state.SyncHistory);
         _laserDiscNtscPhaseAdjustMedian = state.LaserDiscNtscPhaseAdjustMedian;
         CommitLaserDiscPalPhase(state.PreviousLaserDiscPalFieldPhaseId, state.PreviousLaserDiscPalPhaseAdjustments);
         PreviousLaserDiscSkipCheckScore = state.PreviousLaserDiscSkipCheckScore;
-        synchronizer.VhsPulseSearchInitialized = state.VhsPulseSearchInitialized;
+        tracking.VhsPulseSearchInitialized = state.VhsPulseSearchInitialized;
         PreviousVhsFieldNumber = state.PreviousVhsFieldNumber;
         PreviousVhsFieldReadLocation = state.PreviousVhsFieldReadLocation;
     }

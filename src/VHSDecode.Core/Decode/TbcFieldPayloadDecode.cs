@@ -182,7 +182,7 @@ internal sealed class TbcFieldPayloadDecode(
                     : null)
                 ?? prepared.ConverterOverride
                 ?? fieldHistory.LaserDiscAgcConverter
-                ?? synchronizer.LaserDiscSyncConverter;
+                ?? synchronizer.Tracking.LaserDiscSyncConverter;
             if (settings.DecodeLaserDiscVbi)
             {
                 fieldHistory.PreviousLaserDiscSkipCheckScore = LaserDiscPlayerSkipDetector.ScorePreviousFieldEnd(

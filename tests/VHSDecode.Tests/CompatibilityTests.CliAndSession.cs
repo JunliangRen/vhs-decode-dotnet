@@ -693,7 +693,7 @@ public void DecodeSessionFactoryCreatesVhsRawSessions()
     var vhsSyncAnalyzer = (SyncAnalyzer)PrivateFieldValue(session.TbcFieldDecoder, "_syncAnalyzer")!;
     AssertClose(0.7, vhsSyncAnalyzer.HSyncToleranceUs, 1e-12);
     AssertClose(0.9, vhsSyncAnalyzer.EqualizingToleranceUs, 1e-12);
-    AssertType<VsyncSerrationDetector>(session.TbcFieldDecoder.FieldSynchronizer.SerrationDetector!);
+    AssertType<VsyncSerrationDetector>(session.TbcFieldDecoder.FieldSynchronizer.LevelAcquisition.SerrationDetector!);
 
     DecodeSession savedLevels = DecodeSessionFactory.Create(Parse(CliSpecs.Vhs, ["--use_saved_levels", "input.u8", "outbase"]));
     AssertTrue(savedLevels.SyncDetectionOptions.UseSavedLevels);
@@ -763,7 +763,7 @@ public void DecodeSessionFactoryCreatesVhsRawSessions()
     AssertFalse(cvbsDefault.SyncDetectionOptions.DetectLevels);
     AssertTrue(cvbsDefault.SyncDetectionOptions.CvbsAutoSync);
     AssertEqual(TbcDropoutDetectionMode.Disabled, cvbsDefault.DropoutOptions.Mode);
-    AssertTrue(cvbsDefault.TbcFieldDecoder.FieldSynchronizer.SerrationDetector is null);
+    AssertTrue(cvbsDefault.TbcFieldDecoder.FieldSynchronizer.LevelAcquisition.SerrationDetector is null);
 
     DecodeSession cvbsNoAutoSync = DecodeSessionFactory.Create(Parse(CliSpecs.Cvbs, ["--no_auto_sync", "input.u8", "outbase"]));
     AssertFalse(cvbsNoAutoSync.SyncDetectionOptions.CvbsAutoSync);
@@ -792,7 +792,7 @@ public void DecodeSessionFactoryCreatesVhsRawSessions()
         "outbase"
     ]));
     AssertEqual(TbcDropoutDetectionMode.LaserDiscDemod, laserDisc.DropoutOptions.Mode);
-    AssertTrue(laserDisc.TbcFieldDecoder.FieldSynchronizer.SerrationDetector is null);
+    AssertTrue(laserDisc.TbcFieldDecoder.FieldSynchronizer.LevelAcquisition.SerrationDetector is null);
 }
 
 [Fact(DisplayName = "decode session factory applies common notch options")]
@@ -2066,7 +2066,7 @@ public void LaserDiscReadWindowsMatchUpstreamBlockAlignment()
         "out"
     ]));
     AssertEqual(1_015_808, DecodeReadWindowPlanner.EstimateReadSampleCount(system819, extraReadLines: 99));
-    AssertTrue(system819.TbcFieldDecoder.FieldSynchronizer.SerrationDetector is null);
+    AssertTrue(system819.TbcFieldDecoder.FieldSynchronizer.LevelAcquisition.SerrationDetector is null);
 
     AssertThrows<ArgumentOutOfRangeException>(() => DecodeReadWindowPlanner.EstimateReadSampleCount(ntsc, -1));
     AssertThrows<ArgumentOutOfRangeException>(() => DecodeReadWindowPlanner.Resolve(ntsc, -1, ntscRequest));
