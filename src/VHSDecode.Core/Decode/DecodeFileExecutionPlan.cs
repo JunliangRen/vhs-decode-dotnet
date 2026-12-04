@@ -58,7 +58,7 @@ internal readonly record struct DecodeFileExecutionPlan(
         if (backend != DspBackend.CudaFast)
             return new(command, command, backend, DecodeFileRoute.ManagedCpu);
 
-        return CudaFastDecodeRunner.IsCurrentVhsCommand(command)
+        return CudaFastVhsOptions.IsCurrentVhsCommand(command)
             ? new(command, WithBackend(command, DspBackend.Exact), backend, DecodeFileRoute.ManagedVhsCuda)
             : new(command, command, backend, DecodeFileRoute.NativeCuda);
     }

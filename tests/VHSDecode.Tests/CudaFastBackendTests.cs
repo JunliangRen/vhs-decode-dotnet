@@ -115,7 +115,7 @@ public sealed class CudaFastBackendTests
     {
         string cmake = ReadNativeBuildDefinition();
         string header = ReadNativeSource("include", "vhsdecode_cuda_fast.h");
-        string bridge = ReadNativeSource("src", "vhsdecode_cuda_fast.cpp");
+        string fileDecode = ReadNativeSource("src", "cuda_fast_file_decode.cpp");
         string reader = ReadNativeSource("overlay", "io", "raw_reader.h");
 
         Assert.Contains(
@@ -124,15 +124,15 @@ public sealed class CudaFastBackendTests
             StringComparison.Ordinal);
         Assert.Contains(
             "reader.set_device_decimation_factor(",
-            bridge,
+            fileDecode,
             StringComparison.Ordinal);
         Assert.Contains(
-            "config->device_decimation_factor",
-            bridge,
+            "config.device_decimation_factor",
+            fileDecode,
             StringComparison.Ordinal);
         Assert.Contains(
             "decode_rate_matches_decimation",
-            bridge,
+            fileDecode,
             StringComparison.Ordinal);
         Assert.Contains(
             "prefetch_num_fields >= num_fields",
@@ -151,6 +151,8 @@ public sealed class CudaFastBackendTests
         string normalizedCmake = cmake.Replace("\r\n", "\n", StringComparison.Ordinal);
         string bridge = ReadNativeSource("src", "vhsdecode_cuda_fast.cpp");
         string normalizedBridge = bridge.Replace("\r\n", "\n", StringComparison.Ordinal);
+        string fileDecode = ReadNativeSource("src", "cuda_fast_file_decode.cpp")
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
         string cancellation = ReadNativeSource("src", "cancellation_latch.h");
         string cancellationTest = ReadNativeSource("tests", "cancellation_latch_test.cpp");
         string decimator = ReadNativeSource("src", "cuda_fast_decimator.cu");
@@ -276,8 +278,8 @@ public sealed class CudaFastBackendTests
             "writer.close();\n\n        // A managed read can observe cancellation after its entry poll and\n"
                 + "        // return a short read. Refresh the external token after the pipeline\n"
                 + "        // has joined its prefetch worker before classifying that failure.\n"
-                + "        if (cancellation_requested(callback_context))",
-            normalizedBridge,
+                + "        if (cancellation_requested(read_context))",
+            fileDecode,
             StringComparison.Ordinal);
         Assert.Contains(
             "std::chrono::duration<double>(completed - started).count();\n\n"
@@ -586,25 +588,15 @@ public sealed class CudaFastBackendTests
     }
 
     [Fact(DisplayName = "CUDA-fast scans past invalid leader until the requested valid field count")]
-    public void NativeAndManagedPathsBoundOutputInsteadOfInputSearch()
+    public void NativePathBoundsOutputInsteadOfInputSearch()
     {
         string cmake = ReadNativeBuildDefinition();
         string header = ReadNativeSource("include", "vhsdecode_cuda_fast.h");
-        string runner = File.ReadAllText(
-            Path.Combine(
-                RepositoryRoot(),
-                "src",
-                "VHSDecode.Core",
-                "Dsp",
-                "CudaFast",
-                "CudaFastDecodeRunner.cs"));
-
         Assert.Contains("uint32_t maximum_output_fields;", header, StringComparison.Ordinal);
         Assert.Contains("writer.fields_written() >= maximum_output_fields", cmake, StringComparison.Ordinal);
         Assert.Contains("target %u output fields", cmake, StringComparison.Ordinal);
         Assert.Contains("awaiting stable sync", cmake, StringComparison.Ordinal);
         Assert.Contains("%zu output fields (%d scanned)", cmake, StringComparison.Ordinal);
-        Assert.Contains("return availableSamples;", runner, StringComparison.Ordinal);
     }
 
     [Fact(DisplayName = "CUDA-fast TBC metadata includes the default VHS headroom")]
@@ -736,7 +728,7 @@ public sealed class CudaFastBackendTests
                 "1");
 
             NotSupportedException exception = Assert.Throws<NotSupportedException>(
-                () => CudaFastDecodeRunner.ValidateCommand(command));
+                () => CudaFastFileRunPlan.ValidateCommand(command));
 
             Assert.Contains("--sl/--sharpness", exception.Message, StringComparison.Ordinal);
             Assert.Contains("was not ignored", exception.Message, StringComparison.Ordinal);
@@ -758,12 +750,12 @@ public sealed class CudaFastBackendTests
         ParsedCommand legacy = Parse("input.u8", "output", "--no_resample",
             "--system", system, "--compat-version", "v0.4.0");
 
-        Assert.True(CudaFastDecodeRunner.IsCurrentVhsCommand(current));
-        CudaFastDecodeRunner.ValidateCurrentCommand(current);
-        Assert.False(CudaFastDecodeRunner.IsCurrentVhsCommand(legacy));
-        _ = CudaFastDecodeRunner.ValidateCommand(legacy);
+        Assert.True(CudaFastVhsOptions.IsCurrentVhsCommand(current));
+        CudaFastVhsOptions.ValidateCurrentCommand(current);
+        Assert.False(CudaFastVhsOptions.IsCurrentVhsCommand(legacy));
+        _ = CudaFastFileRunPlan.ValidateCommand(legacy);
         NotSupportedException exception = Assert.Throws<NotSupportedException>(
-            () => CudaFastDecodeRunner.ValidateCommand(current));
+            () => CudaFastFileRunPlan.ValidateCommand(current));
         Assert.Contains("--compat-version current", exception.Message, StringComparison.Ordinal);
     }
 
@@ -774,7 +766,7 @@ public sealed class CudaFastBackendTests
             "--compat-version", "current", "--frequency", "20", "--no_resample",
             "--ire0_adjust", "--dctp");
 
-        CudaFastDecodeRunner.ValidateCurrentCommand(current);
+        CudaFastVhsOptions.ValidateCurrentCommand(current);
     }
 
     [Theory]
@@ -788,7 +780,7 @@ public sealed class CudaFastBackendTests
         string[] rateOptions = inputRate is null ? [] : ["--frequency", inputRate];
         ParsedCommand current = Parse("input.u8", "output",
             ["--compat-version", "current", "--decode-at-20msps", .. rateOptions]);
-        CudaFastDecodeRunner.ValidateCurrentCommand(current);
+        CudaFastVhsOptions.ValidateCurrentCommand(current);
 
         var values = new Dictionary<string, object?>(current.Values, StringComparer.Ordinal)
         {
@@ -817,7 +809,7 @@ public sealed class CudaFastBackendTests
             "--compat-version", "current", "--frequency", "20", "--cxadc", "--no_resample");
 
         var error = Assert.Throws<NotSupportedException>(
-            () => CudaFastDecodeRunner.ValidateCurrentCommand(current));
+            () => CudaFastVhsOptions.ValidateCurrentCommand(current));
         Assert.Contains("20 or 40 MSPS", error.Message, StringComparison.Ordinal);
     }
 
@@ -853,7 +845,7 @@ public sealed class CudaFastBackendTests
                 "28");
 
             NotSupportedException exception = Assert.Throws<NotSupportedException>(
-                () => CudaFastDecodeRunner.ValidateCommand(command));
+                () => CudaFastFileRunPlan.ValidateCommand(command));
 
             Assert.Contains("native-rate 40 MSPS", exception.Message, StringComparison.Ordinal);
             Assert.Contains("28", exception.Message, StringComparison.Ordinal);
@@ -900,8 +892,8 @@ public sealed class CudaFastBackendTests
             File.WriteAllBytes(outputBase + "_chroma.tbc", new byte[240]);
             WriteMetadata(outputBase, 6, fieldWidth: 10, fieldHeight: 2);
 
-            CudaFastDecodeRunner.CudaFastOutputSummary summary =
-                CudaFastDecodeRunner.FinalizeOutputs(
+            CudaFastFileOutput.Summary summary =
+                CudaFastFileOutput.Complete(
                     outputBase,
                     sourceStart: 100,
                     requestedFields: 4,
@@ -948,7 +940,7 @@ public sealed class CudaFastBackendTests
             WriteMetadata(outputBase, 2, fieldWidth: 10, fieldHeight: 2);
 
             InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
-                () => CudaFastDecodeRunner.FinalizeOutputs(
+                () => CudaFastFileOutput.Complete(
                     outputBase,
                     sourceStart: 0,
                     requestedFields: 2,

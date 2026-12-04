@@ -1,11 +1,8 @@
 // UTF-8 and replace-safe Windows adaptation of the pinned cuVHS TBC writer.
 
-#include "io/tbc_writer.h"
+#include "cuda_fast_tbc_file_output.h"
 
-#include <cerrno>
 #include <cstdlib>
-#include <cstring>
-#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -84,19 +81,17 @@ bool replace_utf8(const std::string& source, const std::string& destination) {
 
 }  // namespace
 
-TBCWriter::~TBCWriter() {
+CudaFastTbcFileOutput::~CudaFastTbcFileOutput() {
     close();
 }
 
-bool TBCWriter::open(
+bool CudaFastTbcFileOutput::open(
     const std::string& output_base,
     const VideoFormat& format,
     bool overwrite) {
     close();
     fmt = format;
-    field_count = 0;
-    field_meta.clear();
-    current_field = FieldMeta{};
+    reset_fields();
     luma_path = output_base + ".tbc";
     chroma_path = output_base + "_chroma.tbc";
     json_path = output_base + ".tbc.json";
@@ -136,30 +131,7 @@ bool TBCWriter::open(
     return true;
 }
 
-bool TBCWriter::open_preview(
-    const VideoFormat& format,
-    const CudaPreviewOutputSettings& settings) {
-    if (luma_fp != nullptr || chroma_fp != nullptr) {
-        return false;
-    }
-    fmt = format;
-    field_count = 0;
-    field_meta.clear();
-    current_field = FieldMeta{};
-    if (preview_output == nullptr) {
-        preview_output = std::make_unique<CudaPreviewOutput>();
-    }
-    if (!preview_output->open(format, settings)) {
-        return false;
-    }
-    return true;
-}
-
-void TBCWriter::close() {
-    if (preview_output != nullptr) {
-        preview_output->close();
-        preview_output.reset();
-    }
+void CudaFastTbcFileOutput::close() {
     if (luma_fp != nullptr) {
         std::fclose(luma_fp);
         luma_fp = nullptr;
@@ -170,46 +142,49 @@ void TBCWriter::close() {
     }
 }
 
-bool TBCWriter::write_luma_field(const uint16_t* data) {
+bool CudaFastTbcFileOutput::write_luma_field(const uint16_t* data) {
     const size_t count = static_cast<size_t>(fmt.output_line_len)
         * static_cast<size_t>(fmt.output_field_lines);
     return luma_fp != nullptr
         && std::fwrite(data, sizeof(uint16_t), count, luma_fp) == count;
 }
 
-bool TBCWriter::write_chroma_field(const uint16_t* data) {
+bool CudaFastTbcFileOutput::write_chroma_field(const uint16_t* data) {
     const size_t count = static_cast<size_t>(fmt.output_line_len)
         * static_cast<size_t>(fmt.output_field_lines);
     return chroma_fp != nullptr
         && std::fwrite(data, sizeof(uint16_t), count, chroma_fp) == count;
 }
 
-void TBCWriter::add_dropout(int line, int start_x, int end_x) {
+void CudaFastTbcFileOutput::add_dropout(int line, int start_x, int end_x) {
     current_field.dropouts.push_back({line, start_x, end_x});
 }
 
-void TBCWriter::set_first_field(bool is_first) {
+void CudaFastTbcFileOutput::set_first_field(bool is_first) {
     current_field.is_first_field = is_first;
 }
 
-void TBCWriter::set_field_phase_id(int phase_id) {
+void CudaFastTbcFileOutput::set_field_phase_id(int phase_id) {
     current_field.field_phase_id = phase_id;
 }
 
-void TBCWriter::set_file_loc(size_t file_loc) {
+void CudaFastTbcFileOutput::set_file_loc(size_t file_loc) {
     current_field.file_loc = file_loc;
 }
 
-void TBCWriter::finish_field() {
+void CudaFastTbcFileOutput::finish_field() {
     field_meta.push_back(current_field);
     current_field = FieldMeta{};
     ++field_count;
 }
 
-bool TBCWriter::write_json() {
-    if (preview_output != nullptr) {
-        return true;
-    }
+void CudaFastTbcFileOutput::reset_fields() {
+    field_count = 0;
+    field_meta.clear();
+    current_field = FieldMeta{};
+}
+
+bool CudaFastTbcFileOutput::write_json() {
     const std::string temporary_path = json_path + ".tmp";
     std::FILE* output = open_utf8(temporary_path, "wb");
     if (output == nullptr) {
@@ -311,10 +286,7 @@ bool TBCWriter::write_json() {
     return replace_utf8(temporary_path, json_path);
 }
 
-bool TBCWriter::finalize() {
-    if (preview_output != nullptr) {
-        return preview_output->finalize();
-    }
+bool CudaFastTbcFileOutput::finalize() {
     const bool luma_flushed = luma_fp == nullptr || std::fflush(luma_fp) == 0;
     const bool chroma_flushed =
         chroma_fp == nullptr || std::fflush(chroma_fp) == 0;
@@ -322,52 +294,4 @@ bool TBCWriter::finalize() {
         return false;
     }
     return write_json();
-}
-
-bool TBCWriter::write_preview_device_fields(
-    const uint16_t* d_luma,
-    const uint16_t* d_chroma,
-    const int* d_dropout_lines,
-    const int* d_dropout_starts,
-    const int* d_dropout_ends,
-    const int* d_dropout_counts,
-    const int* host_is_first_field,
-    const size_t* host_field_offsets,
-    const int* host_field_phase_ids,
-    size_t raw_offset,
-    int fields) {
-    return preview_output != nullptr
-        && preview_output->write_device_fields(
-            d_luma,
-            d_chroma,
-            d_dropout_lines,
-            d_dropout_starts,
-            d_dropout_ends,
-            d_dropout_counts,
-            host_is_first_field,
-            host_field_offsets,
-            host_field_phase_ids,
-            raw_offset,
-            fields);
-}
-
-bool TBCWriter::output_complete() const {
-    return preview_output != nullptr && preview_output->complete();
-}
-
-uint32_t TBCWriter::preview_frames_encoded() const {
-    return preview_output != nullptr ? preview_output->frames_encoded() : 0;
-}
-
-uint32_t TBCWriter::preview_fields_scanned() const {
-    return preview_output != nullptr ? preview_output->fields_scanned() : 0;
-}
-
-uint64_t TBCWriter::preview_encoded_bytes() const {
-    return preview_output != nullptr ? preview_output->encoded_bytes() : 0;
-}
-
-const std::string& TBCWriter::preview_error() const {
-    static const std::string empty;
-    return preview_output != nullptr ? preview_output->error() : empty;
 }
