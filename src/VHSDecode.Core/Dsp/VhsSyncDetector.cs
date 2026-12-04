@@ -20,8 +20,6 @@ public sealed class VhsSyncDetector
     private const int MaximumParallelBoxcarWorkers = 8;
     private const int MinimumParallelBoxcarSamples = 65_536;
     private const int MinimumParallelEdgeScanSamples = 65_536;
-    private const double SyncSpacingTolerance = 0.15;
-    private const int MinimumGridLength = 8;
     private readonly double _hSyncLength;
     private readonly double _backPorchLength;
     private readonly int _lineLength;
@@ -416,88 +414,15 @@ public sealed class VhsSyncDetector
                 blankingEstimate);
         }
 
-        double[] statisticsScratch = workspace.EnsureStatisticsScratch(candidateCount);
-        candidateSyncLevels.AsSpan(0, candidateCount).CopyTo(statisticsScratch);
-        Array.Sort(
-            statisticsScratch,
-            0,
-            candidateCount,
-            NumpyDoubleComparer.Instance);
-        double medianSync = statisticsScratch[candidateCount / 2];
-        for (int index = 0; index < candidateCount; index++)
-        {
-            statisticsScratch[index] = Math.Abs(candidateSyncLevels[index] - medianSync);
-        }
-
-        Array.Sort(
-            statisticsScratch,
-            0,
-            candidateCount,
-            NumpyDoubleComparer.Instance);
-        double medianAbsoluteDeviation = statisticsScratch[candidateCount / 2];
-        if (!(medianAbsoluteDeviation > 0.0))
-        {
-            medianAbsoluteDeviation = 1.0;
-        }
-
-        int amplitudeCount = 0;
-        for (int index = 0; index < candidateCount; index++)
-        {
-            if (Math.Abs(candidateSyncLevels[index] - medianSync)
-                <= 2.5 * medianAbsoluteDeviation)
-            {
-                falls[amplitudeCount] = falls[index];
-                rises[amplitudeCount] = rises[index];
-                candidateSyncLevels[amplitudeCount] = candidateSyncLevels[index];
-                candidatePorchLevels[amplitudeCount] = candidatePorchLevels[index];
-                amplitudeCount++;
-            }
-        }
-
-        if (amplitudeCount == 0)
+        if (!VhsSyncGridFitter.TryFit(
+                falls, rises, candidateSyncLevels, candidatePorchLevels, _lineLength, workspace,
+                out VhsSyncFittedGrid grid))
         {
             return new VhsSyncDetectionResult([], syncTipEstimate, blankingEstimate);
         }
 
-        double effectiveLineLength = _lineLength * (1.0 + SyncSpacingTolerance);
-        double jitterTolerance = _lineLength * 0.1;
-        int[] gridSupportCount = workspace.EnsureGridSupportCounts(amplitudeCount);
-        VhsSyncEdgeDetector.FillOrderedGridSupportCounts(
-            falls,
-            amplitudeCount,
-            effectiveLineLength,
-            jitterTolerance,
-            gridSupportCount);
-
-        bool[] finalMask = workspace.PrepareFinalMask(amplitudeCount);
-        int hSyncFitCount = 0;
-        for (int index = 0; index < amplitudeCount; index++)
-        {
-            if (gridSupportCount[index] >= MinimumGridLength)
-            {
-                finalMask[index] = true;
-                hSyncFitCount++;
-            }
-        }
-
-        double syncTipLevel = syncTipEstimate;
-        double backPorchLevel = blankingEstimate;
-        if (hSyncFitCount > 0)
-        {
-            (double syncSum, double porchSum) = VhsSyncLevelEstimator.SumSelectedLevelsInUpstreamOrder(
-                candidateSyncLevels,
-                candidatePorchLevels,
-                finalMask,
-                amplitudeCount);
-            double reciprocalFitCount = 1.0 / hSyncFitCount;
-            syncTipLevel = syncSum * reciprocalFitCount;
-            backPorchLevel = porchSum * reciprocalFitCount;
-        }
-        else
-        {
-            return new VhsSyncDetectionResult([], syncTipLevel, backPorchLevel);
-        }
-
+        double syncTipLevel = grid.SyncTipLevel;
+        double backPorchLevel = grid.BackPorchLevel;
         double preciseMidpoint = (syncTipLevel + backPorchLevel) / 2.0;
         var fallingEdges = new List<int>(initialCapacity);
         var risingEdges = new List<int>(initialCapacity);
@@ -507,48 +432,15 @@ public sealed class VhsSyncDetector
             && parallelWorkerThreads > 1
             && sampleCount >= MinimumParallelEdgeScanSamples)
         {
-            (List<int>[] crossingsByWorker, int workerCount, bool overflowed) =
-                VhsSyncEdgeDetector.FindThresholdCrossingsParallel(
-                    parallelFiltered,
-                    sampleCount,
-                    preciseMidpoint,
-                    parallelWorkerThreads,
-                    initialCapacity,
-                    workspace);
-            if (!overflowed)
-            {
-                fallingIndex = -1;
-                for (int worker = 0; worker < workerCount; worker++)
-                {
-                    List<int> crossings = crossingsByWorker[worker];
-                    for (int index = 0; index < crossings.Count; index++)
-                    {
-                        int crossing = crossings[index];
-                        if (crossing >= 0)
-                        {
-                            fallingIndex = crossing;
-                        }
-                        else if (fallingIndex != -1)
-                        {
-                            if (VhsSyncEdgeDetector.IsOnValidGrid(
-                                fallingIndex,
-                                falls,
-                                finalMask,
-                                amplitudeCount,
-                                effectiveLineLength,
-                                jitterTolerance))
-                            {
-                                fallingEdges.Add(fallingIndex);
-                                risingEdges.Add(~crossing);
-                            }
-
-                            fallingIndex = -1;
-                        }
-                    }
-                }
-
-                preciseScanCompleted = true;
-            }
+            var crossings = VhsSyncEdgeDetector.FindThresholdCrossingsParallel(
+                parallelFiltered,
+                sampleCount,
+                preciseMidpoint,
+                parallelWorkerThreads,
+                initialCapacity,
+                workspace);
+            preciseScanCompleted = VhsSyncEdgeDetector.TryAppendOrderedPreciseEdges(
+                crossings, falls, grid, fallingEdges, risingEdges);
         }
 
         if (!preciseScanCompleted)
@@ -557,10 +449,10 @@ public sealed class VhsSyncDetector
                 filtered,
                 preciseMidpoint,
                 falls,
-                finalMask,
-                amplitudeCount,
-                effectiveLineLength,
-                jitterTolerance,
+                grid.Selection,
+                grid.CandidateCount,
+                grid.EffectiveLineLength,
+                grid.JitterTolerance,
                 fallingEdges,
                 risingEdges,
                 allowAvx: true);
@@ -659,7 +551,6 @@ public sealed class VhsSyncDetector
         int initialCapacity = Math.Max(4, sampleCount / candidateStride);
         double minimumWidth = _hSyncLength * 0.6;
         double maximumWidth = _hSyncLength * 1.4;
-        int fallingIndex = -1;
         int[] falls;
         int[] rises;
         if (parallelFiltered is not null
@@ -711,88 +602,15 @@ public sealed class VhsSyncDetector
                 blankingEstimate);
         }
 
-        double[] statisticsScratch = workspace.EnsureStatisticsScratch(candidateCount);
-        candidateSyncLevels.AsSpan(0, candidateCount).CopyTo(statisticsScratch);
-        Array.Sort(
-            statisticsScratch,
-            0,
-            candidateCount,
-            NumpyDoubleComparer.Instance);
-        double medianSync = statisticsScratch[candidateCount / 2];
-        for (int index = 0; index < candidateCount; index++)
-        {
-            statisticsScratch[index] = Math.Abs(candidateSyncLevels[index] - medianSync);
-        }
-
-        Array.Sort(
-            statisticsScratch,
-            0,
-            candidateCount,
-            NumpyDoubleComparer.Instance);
-        double medianAbsoluteDeviation = statisticsScratch[candidateCount / 2];
-        if (!(medianAbsoluteDeviation > 0.0))
-        {
-            medianAbsoluteDeviation = 1.0;
-        }
-
-        int amplitudeCount = 0;
-        for (int index = 0; index < candidateCount; index++)
-        {
-            if (Math.Abs(candidateSyncLevels[index] - medianSync)
-                <= 2.5 * medianAbsoluteDeviation)
-            {
-                falls[amplitudeCount] = falls[index];
-                rises[amplitudeCount] = rises[index];
-                candidateSyncLevels[amplitudeCount] = candidateSyncLevels[index];
-                candidatePorchLevels[amplitudeCount] = candidatePorchLevels[index];
-                amplitudeCount++;
-            }
-        }
-
-        if (amplitudeCount == 0)
+        if (!VhsSyncGridFitter.TryFit(
+                falls, rises, candidateSyncLevels, candidatePorchLevels, _lineLength, workspace,
+                out VhsSyncFittedGrid grid))
         {
             return new VhsSyncDetectionResult([], syncTipEstimate, blankingEstimate);
         }
 
-        double effectiveLineLength = _lineLength * (1.0 + SyncSpacingTolerance);
-        double jitterTolerance = _lineLength * 0.1;
-        int[] gridSupportCount = workspace.EnsureGridSupportCounts(amplitudeCount);
-        VhsSyncEdgeDetector.FillOrderedGridSupportCounts(
-            falls,
-            amplitudeCount,
-            effectiveLineLength,
-            jitterTolerance,
-            gridSupportCount);
-
-        bool[] finalMask = workspace.PrepareFinalMask(amplitudeCount);
-        int hSyncFitCount = 0;
-        for (int index = 0; index < amplitudeCount; index++)
-        {
-            if (gridSupportCount[index] >= MinimumGridLength)
-            {
-                finalMask[index] = true;
-                hSyncFitCount++;
-            }
-        }
-
-        double syncTipLevel = syncTipEstimate;
-        double backPorchLevel = blankingEstimate;
-        if (hSyncFitCount > 0)
-        {
-            (double syncSum, double porchSum) = VhsSyncLevelEstimator.SumSelectedLevelsInUpstreamOrder(
-                candidateSyncLevels,
-                candidatePorchLevels,
-                finalMask,
-                amplitudeCount);
-            double reciprocalFitCount = 1.0 / hSyncFitCount;
-            syncTipLevel = syncSum * reciprocalFitCount;
-            backPorchLevel = porchSum * reciprocalFitCount;
-        }
-        else
-        {
-            return new VhsSyncDetectionResult([], syncTipLevel, backPorchLevel);
-        }
-
+        double syncTipLevel = grid.SyncTipLevel;
+        double backPorchLevel = grid.BackPorchLevel;
         double preciseMidpoint = (syncTipLevel + backPorchLevel) / 2.0;
         var fallingEdges = new List<int>(initialCapacity);
         var risingEdges = new List<int>(initialCapacity);
@@ -802,48 +620,15 @@ public sealed class VhsSyncDetector
             && parallelWorkerThreads > 1
             && sampleCount >= MinimumParallelEdgeScanSamples)
         {
-            (List<int>[] crossingsByWorker, int workerCount, bool overflowed) =
-                VhsSyncEdgeDetector.FindThresholdCrossingsParallelFloat32(
-                    parallelFiltered,
-                    sampleCount,
-                    preciseMidpoint,
-                    parallelWorkerThreads,
-                    initialCapacity,
-                    workspace);
-            if (!overflowed)
-            {
-                fallingIndex = -1;
-                for (int worker = 0; worker < workerCount; worker++)
-                {
-                    List<int> crossings = crossingsByWorker[worker];
-                    for (int index = 0; index < crossings.Count; index++)
-                    {
-                        int crossing = crossings[index];
-                        if (crossing >= 0)
-                        {
-                            fallingIndex = crossing;
-                        }
-                        else if (fallingIndex != -1)
-                        {
-                            if (VhsSyncEdgeDetector.IsOnValidGrid(
-                                fallingIndex,
-                                falls,
-                                finalMask,
-                                amplitudeCount,
-                                effectiveLineLength,
-                                jitterTolerance))
-                            {
-                                fallingEdges.Add(fallingIndex);
-                                risingEdges.Add(~crossing);
-                            }
-
-                            fallingIndex = -1;
-                        }
-                    }
-                }
-
-                preciseScanCompleted = true;
-            }
+            var crossings = VhsSyncEdgeDetector.FindThresholdCrossingsParallelFloat32(
+                parallelFiltered,
+                sampleCount,
+                preciseMidpoint,
+                parallelWorkerThreads,
+                initialCapacity,
+                workspace);
+            preciseScanCompleted = VhsSyncEdgeDetector.TryAppendOrderedPreciseEdges(
+                crossings, falls, grid, fallingEdges, risingEdges);
         }
 
         if (!preciseScanCompleted)
@@ -852,10 +637,10 @@ public sealed class VhsSyncDetector
                 filtered,
                 preciseMidpoint,
                 falls,
-                finalMask,
-                amplitudeCount,
-                effectiveLineLength,
-                jitterTolerance,
+                grid.Selection,
+                grid.CandidateCount,
+                grid.EffectiveLineLength,
+                grid.JitterTolerance,
                 fallingEdges,
                 risingEdges,
                 allowAvx);

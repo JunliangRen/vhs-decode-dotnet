@@ -681,6 +681,57 @@ internal static class VhsSyncEdgeDetector
         return MathF.BitIncrement(rounded);
     }
 
+    internal static bool TryAppendOrderedPreciseEdges(
+        (List<int>[] CrossingsByWorker, int WorkerCount, bool Overflowed) scan,
+        int[] candidateFalls,
+        in VhsSyncFittedGrid grid,
+        List<int> fallingEdges,
+        List<int> risingEdges)
+    {
+        if (scan.Overflowed)
+        {
+            return false;
+        }
+
+        bool[] finalMask = grid.Selection;
+        int candidateCount = grid.CandidateCount;
+        double effectiveLineLength = grid.EffectiveLineLength;
+        double jitterTolerance = grid.JitterTolerance;
+
+        // A pulse can start in one worker range and end in the next.
+        int fallingIndex = -1;
+        for (int worker = 0; worker < scan.WorkerCount; worker++)
+        {
+            List<int> crossings = scan.CrossingsByWorker[worker];
+            for (int index = 0; index < crossings.Count; index++)
+            {
+                int crossing = crossings[index];
+                if (crossing >= 0)
+                {
+                    fallingIndex = crossing;
+                }
+                else if (fallingIndex != -1)
+                {
+                    if (IsOnValidGrid(
+                        fallingIndex,
+                        candidateFalls,
+                        finalMask,
+                        candidateCount,
+                        effectiveLineLength,
+                        jitterTolerance))
+                    {
+                        fallingEdges.Add(fallingIndex);
+                        risingEdges.Add(~crossing);
+                    }
+
+                    fallingIndex = -1;
+                }
+            }
+        }
+
+        return true;
+    }
+
     internal static bool IsOnValidGrid(
         int fallingIndex,
         int[] falls,
