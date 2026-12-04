@@ -3169,7 +3169,7 @@ public void TbcFieldSequenceEngineRecoversWithUpstreamFieldAdvances()
     DecodeSession fallbackVsyncSession = DecodeSessionFactory.Create(Parse(
         CliSpecs.Vhs,
         ["--fallback_vsync", "input.u8", "out"]));
-    fallbackVsyncSession.TbcFieldDecoder.FieldSynchronizer.VhsPulseSearchInitialized = true;
+    fallbackVsyncSession.TbcFieldDecoder.FieldSynchronizer.Tracking.VhsPulseSearchInitialized = true;
     TbcFieldDecodeRecoveryException fallbackNoPulses = CaptureException<TbcFieldDecodeRecoveryException>(() =>
         fallbackVsyncSession.TbcFieldDecoder.Decode(new RfDecodedSpan(0, [], [0.0, 0.0, 0.0], [])));
     AssertEqual(TbcFieldDecodeRecoveryKind.NoSyncPulses, fallbackNoPulses.Kind);

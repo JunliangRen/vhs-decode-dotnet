@@ -216,11 +216,9 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             _vhsVSyncLevelRefiner,
             _vsyncSerrationDetector,
             _vhsFieldLevelState,
-            _laserDiscPalPilotRefiner)
-        {
-            DelayedCvbsSyncLevels = renderer.LastCvbsSyncLevels
-        };
-        _fieldHistory = new TbcFieldHistory(FieldSynchronizer, SyncRecovery.History, _chroma);
+            _laserDiscPalPilotRefiner);
+        FieldSynchronizer.Tracking.DelayedCvbsSyncLevels = renderer.LastCvbsSyncLevels;
+        _fieldHistory = new TbcFieldHistory(FieldSynchronizer.Tracking, SyncRecovery.History, _chroma);
         _payloadSettings = new TbcFieldPayloadSettings(
             decodeType, system, upstreamBehaviorProfile, dspBackend, _dropoutOptions, chromaFieldOptions,
             _decodeLaserDiscVbi, _decodeVbiData, preserveRawMetricSources, _vhsSyncDetector is not null, _workerThreads);
@@ -668,8 +666,8 @@ public sealed class TbcFieldDecodePipeline : IDisposable
 
     internal VideoOutputConverter CurrentCvbsOutputConverter
     {
-        get => FieldSynchronizer.CurrentCvbsOutputConverter;
-        set => FieldSynchronizer.CurrentCvbsOutputConverter = value;
+        get => FieldSynchronizer.Tracking.CurrentCvbsOutputConverter;
+        set => FieldSynchronizer.Tracking.CurrentCvbsOutputConverter = value;
     }
 
     private TbcDecodedField DecodeCore(
@@ -729,7 +727,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         {
             // Upstream starts the next field before downscaling the current one,
             // so a clamp measurement is first visible to the following decode.
-            FieldSynchronizer.DelayedCvbsSyncLevels = previouslyRenderedCvbsLevels;
+            FieldSynchronizer.Tracking.DelayedCvbsSyncLevels = previouslyRenderedCvbsLevels;
         }
 
         return decoded;
@@ -778,7 +776,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
         double? explicitThreshold,
         bool allowSavedLevels = true,
         bool fallbackToSavedLevels = true)
-        => FieldSynchronizer.PrepareSpan(
+        => FieldSynchronizer.LevelAcquisition.PrepareSpan(
             span, explicitThreshold, _fieldHistory.LaserDiscAgcConverter, _diagnosticLogger, allowSavedLevels, fallbackToSavedLevels);
 
     internal int? DetermineLaserDiscPalFieldPhase(

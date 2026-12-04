@@ -22,7 +22,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
         var errors = new bool[40];
         Array.Fill(errors, true, 0, errorCount);
 
-        pipeline.FieldSynchronizer.CompleteVhsLineLocationComputation(errors, pipeline.DiagnosticLogger);
+        pipeline.FieldSynchronizer.Tracking.CompleteVhsLineLocationComputation(errors, pipeline.DiagnosticLogger);
 
         Assert.Equal(expectedIssues, pipeline.CaptureState().VhsLineLocationIssues);
         if (expectedIssues)
@@ -159,26 +159,30 @@ public sealed class VhsSavedLevelStateCompatibilityTests
         _ = detector.PullLevels();
         var diagnostics = new List<(string Level, string Message)>();
 
-        Assert.True(TbcFieldSynchronizer.ApplyVhsSerrationRefinementFallback(
+        Assert.True(TbcVhsSerrationLevels.ApplyVhsSerrationRefinementFallback(
             SerrationLevelFailureKind.MissingLevels,
             fieldState,
             detector,
-            (level, message) => diagnostics.Add((level, message))));
+            (level, message) => diagnostics.Add((level, message)),
+            out bool hasFallbackLevels));
 
+        Assert.True(hasFallbackLevels);
         Assert.Equal((130.0, 200.0), detector.PullLevels());
         Assert.Equal(
             [("DEBUG", "blacklevel or synclevel had a NaN!")],
             diagnostics);
-        Assert.False(TbcFieldSynchronizer.ApplyVhsSerrationRefinementFallback(
+        Assert.False(TbcVhsSerrationLevels.ApplyVhsSerrationRefinementFallback(
             SerrationLevelFailureKind.MissingLevels,
             fieldState: null,
             detector,
-            diagnosticLogger: null));
+            diagnosticLogger: null,
+            out hasFallbackLevels));
 
+        Assert.False(hasFallbackLevels);
         var syncOnlyState = new VhsFieldLevelState(framesPerSecond: 25.0);
         syncOnlyState.PushSyncLevel(80.0);
         diagnostics.Clear();
-        Assert.True(TbcFieldSynchronizer.TryResolveVhsSerrationRefinementFallback(
+        Assert.True(TbcVhsSerrationLevels.TryResolveVhsSerrationRefinementFallback(
             SerrationLevelFailureKind.MissingLevels,
             syncOnlyState,
             (level, message) => diagnostics.Add((level, message)),
@@ -202,7 +206,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
         detector.PushLevels(180.0, 280.0);
         var diagnostics = new List<(string Level, string Message)>();
 
-        Assert.True(TbcFieldSynchronizer.TryResolveVhsSerrationRefinementFallback(
+        Assert.True(TbcVhsSerrationLevels.TryResolveVhsSerrationRefinementFallback(
             SerrationLevelFailureKind.NonFiniteLevels,
             fieldState,
             (level, message) => diagnostics.Add((level, message)),
@@ -227,7 +231,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
         double[] syncReference = [0.0, 100.0];
         var rejectedSerrationLevels = (SyncLevel: 100.0, BlankLevel: 200.0);
         (double SyncLevel, double BlankLevel)? beforeRefinement =
-            TbcFieldSynchronizer.SelectUsableVhsLevels(
+            TbcVhsSerrationLevels.SelectUsableVhsLevels(
                 syncReference,
                 referenceSyncLevel: 60.0,
                 rejectedSerrationLevels,
@@ -240,7 +244,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
         fieldState.PushSyncLevel(200.0);
 
         (double SyncLevel, double BlankLevel)? afterRefinement =
-            TbcFieldSynchronizer.SelectUsableVhsLevels(
+            TbcVhsSerrationLevels.SelectUsableVhsLevels(
                 syncReference,
                 referenceSyncLevel: 60.0,
                 rejectedSerrationLevels,
@@ -266,7 +270,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
 
         Assert.Equal(
             (14.75, 100.0),
-            TbcFieldSynchronizer.SelectTerminalVhsLevels(
+            TbcVhsSerrationLevels.SelectTerminalVhsLevels(
                 fieldState,
                 savedLevels));
     }
@@ -304,7 +308,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
         var diagnostics = new List<(string Level, string Message)>();
 
         (double SyncLevel, double BlankLevel)? selected =
-            TbcFieldSynchronizer.SelectVhsLevelsAfterRefinement(
+            TbcVhsSerrationLevels.SelectVhsLevelsAfterRefinement(
                 [0.0, 100.0],
                 referenceSyncLevel: 60.0,
                 hzIre: 1.0,
@@ -690,7 +694,7 @@ public sealed class VhsSavedLevelStateCompatibilityTests
     }
 
     private static VhsFieldLevelState GetVhsFieldLevelState(TbcFieldDecodePipeline pipeline)
-        => Assert.IsType<VhsFieldLevelState>(pipeline.FieldSynchronizer.FieldLevelState);
+        => Assert.IsType<VhsFieldLevelState>(pipeline.FieldSynchronizer.LevelAcquisition.FieldLevelState);
 
     private static (TbcFieldDecodePipeline Pipeline, RfDecodedSpan Span)
         CreateSingleRejectedSerrationPipeline(

@@ -59,48 +59,56 @@ internal readonly record struct TbcReconstructedField(
     int RawPulseCount,
     int ClassifiedPulseCount);
 
-internal sealed partial class TbcFieldSynchronizer(
-    SyncAnalyzer syncAnalyzer,
-    TbcFieldSyncRecovery recovery,
-    TbcHSyncRefiner hSyncRefiner,
-    TbcFieldSyncSettings settings,
-    VideoOutputConverter videoOutput,
-    Ire0AdjustOptions? ire0Adjust,
-    VhsSyncDetector? vhsSyncDetector,
-    VhsVSyncLevelRefiner? vhsVSyncLevelRefiner,
-    VsyncSerrationDetector? serrationDetector,
-    VhsFieldLevelState? fieldLevelState,
-    LaserDiscPalPilotRefiner? palPilotRefiner)
+
+internal sealed class TbcFieldSynchronizer
 {
-    private readonly TbcFieldReadPosition _fieldReadPosition = new(
-        recovery.Geometry, syncAnalyzer.NominalLineLength, settings.InputBlockCutSamples, settings.UseCvbsReceiver);
+    private readonly SyncAnalyzer _syncAnalyzer;
+    private readonly TbcFieldSyncRecovery _recovery;
+    private readonly TbcHSyncRefiner _hSyncRefiner;
+    private readonly TbcFieldSyncSettings _settings;
+    private readonly VideoOutputConverter _videoOutput;
+    private readonly bool _useCurrentVhsDetector;
+    private readonly VhsVSyncLevelRefiner? _vhsVSyncLevelRefiner;
+    private readonly LaserDiscPalPilotRefiner? _palPilotRefiner;
+    private readonly TbcFieldReadPosition _fieldReadPosition;
+    private readonly TbcFieldSyncPulseSearch _pulseSearch;
     private readonly List<ClassifiedSyncPulse> _classifiedPulseWorkspace = [];
     private readonly List<ClassifiedSyncPulse> _refinedPulseWorkspace = [];
-    private readonly ExactLengthDoubleWorkspaceCache _dcOffsetLowPassWorkspaces = new(2);
 
-    private readonly VideoOutputConverter _videoOutput = videoOutput;
-    private VideoOutputConverter _currentCvbsOutputConverter = videoOutput;
-
-    internal (double SyncLevel, double BlankLevel)? LastDetectedSyncLevels { get; set; }
-    internal bool VhsLineLocationIssues { get; set; }
-    internal (double SyncLevel, double BlankLevel)? DelayedCvbsSyncLevels { get; set; }
-    internal VideoOutputConverter CurrentVhsVideoOutput { get; set; } = videoOutput;
-    internal VideoOutputConverter? LaserDiscSyncConverter { get; set; }
-    internal bool VhsPulseSearchInitialized { get; set; }
-    internal VsyncSerrationDetector? SerrationDetector => serrationDetector;
-    internal VhsFieldLevelState? FieldLevelState => fieldLevelState;
-    internal bool CurrentVhsVSyncLevelRefinementEnabled
-        => vhsVSyncLevelRefiner is not null && !settings.SyncDetection.UseSavedLevels;
-
-    internal VideoOutputConverter CurrentCvbsOutputConverter
+    internal TbcFieldSynchronizer(
+        SyncAnalyzer syncAnalyzer,
+        TbcFieldSyncRecovery recovery,
+        TbcHSyncRefiner hSyncRefiner,
+        TbcFieldSyncSettings settings,
+        VideoOutputConverter videoOutput,
+        Ire0AdjustOptions? ire0Adjust,
+        VhsSyncDetector? vhsSyncDetector,
+        VhsVSyncLevelRefiner? vhsVSyncLevelRefiner,
+        VsyncSerrationDetector? serrationDetector,
+        VhsFieldLevelState? fieldLevelState,
+        LaserDiscPalPilotRefiner? palPilotRefiner)
     {
-        get => Volatile.Read(ref _currentCvbsOutputConverter);
-        set
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            Volatile.Write(ref _currentCvbsOutputConverter, value);
-        }
+        _syncAnalyzer = syncAnalyzer;
+        _recovery = recovery;
+        _hSyncRefiner = hSyncRefiner;
+        _settings = settings;
+        _videoOutput = videoOutput;
+        _useCurrentVhsDetector = vhsSyncDetector is not null;
+        _vhsVSyncLevelRefiner = vhsVSyncLevelRefiner;
+        _palPilotRefiner = palPilotRefiner;
+        _fieldReadPosition = new TbcFieldReadPosition(
+            recovery.Geometry, syncAnalyzer.NominalLineLength, settings.InputBlockCutSamples, settings.UseCvbsReceiver);
+        Tracking = new TbcFieldSyncTracking(videoOutput, ire0Adjust, settings.SyncDetection.UseSavedLevels);
+        _pulseSearch = new TbcFieldSyncPulseSearch(syncAnalyzer, recovery, settings, videoOutput, Tracking, vhsSyncDetector);
+        LevelAcquisition = new TbcFieldSyncLevelAcquisition(
+            syncAnalyzer, settings, videoOutput, Tracking, _pulseSearch, _useCurrentVhsDetector, serrationDetector, fieldLevelState);
     }
+
+    internal TbcFieldSyncTracking Tracking { get; }
+    internal TbcFieldSyncLevelAcquisition LevelAcquisition { get; }
+
+    internal bool CurrentVhsVSyncLevelRefinementEnabled
+        => _vhsVSyncLevelRefiner is not null && !_settings.SyncDetection.UseSavedLevels;
 
     internal TbcReconstructedField Reconstruct(
         SyncPreparedSpan prepared,
@@ -112,25 +120,24 @@ internal sealed partial class TbcFieldSynchronizer(
         Action<string, string>? diagnosticLogger)
     {
         RfDecodedSpan span = prepared.Span;
-        bool isVhs = string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal);
-        FieldPulses collected = CollectPulses(
-            prepared, isVhs, fieldNumber, laserDiscAgcConverter);
+        bool isVhs = string.Equals(_settings.DecodeType, "vhs", StringComparison.Ordinal);
+        TbcFieldSyncPulses collected = _pulseSearch.Search(prepared, fieldNumber, laserDiscAgcConverter);
         double threshold = collected.Threshold;
         VideoOutputConverter activeVideoOutput = collected.VideoOutput;
         IReadOnlyList<Pulse> rawPulses = collected.RawPulses;
         VhsSyncDetectionResult? currentVhsSync = collected.VhsSync;
         double? trackedCvbsLineZero = collected.CvbsLineZero;
 
-        SyncTiming timing = syncAnalyzer.EstimateTiming(
+        SyncTiming timing = _syncAnalyzer.EstimateTiming(
             rawPulses,
             preserveVhsEmptyHSyncMedianUnits: isVhs);
-        IReadOnlyList<ClassifiedSyncPulse> classified = syncAnalyzer.ClassifyPulses(
+        IReadOnlyList<ClassifiedSyncPulse> classified = _syncAnalyzer.ClassifyPulses(
             rawPulses,
             timing,
             _classifiedPulseWorkspace);
         if (classified.Count == 0 && !isVhs && !trackedCvbsLineZero.HasValue)
         {
-            throw recovery.CreateFailure(
+            throw _recovery.CreateFailure(
                 TbcFieldDecodeRecoveryKind.NoFirstHSync,
                 "No classified sync pulses were detected in the decoded span.");
         }
@@ -140,9 +147,9 @@ internal sealed partial class TbcFieldSynchronizer(
         IReadOnlyList<Pulse> fallbackRawPulses = rawPulses;
         IReadOnlyList<ClassifiedSyncPulse> refinedPulses;
         if (isVhs
-            && (vhsSyncDetector is null || prepared.ExplicitThreshold))
+            && (!_useCurrentVhsDetector || prepared.ExplicitThreshold))
         {
-            refinedPulses = syncAnalyzer.RefinePulses(
+            refinedPulses = _syncAnalyzer.RefinePulses(
                 rawPulses,
                 timing,
                 span.VideoLowPass ?? span.Video,
@@ -155,20 +162,20 @@ internal sealed partial class TbcFieldSynchronizer(
         }
         else
         {
-            refinedPulses = syncAnalyzer.RefinePulses(
+            refinedPulses = _syncAnalyzer.RefinePulses(
                 rawPulses,
                 timing,
                 _refinedPulseWorkspace);
         }
 
-        double meanLineLength = trackedCvbsLineZero.HasValue ? syncAnalyzer.NominalLineLength
-            : syncAnalyzer.ComputeMeanLineLength(refinedPulses);
-        (FieldParityDetection parity, Line0Resolution line0) = recovery.LocateField(
+        double meanLineLength = trackedCvbsLineZero.HasValue ? _syncAnalyzer.NominalLineLength
+            : _syncAnalyzer.ComputeMeanLineLength(refinedPulses);
+        (FieldParityDetection parity, Line0Resolution line0) = _recovery.LocateField(
             span, refinedPulses, fallbackRawPulses, timing, meanLineLength,
             trackedCvbsLineZero, collected.CvbsCadence, previousLaserDiscSkipCheckScore, diagnosticLogger);
 
-        int currentFieldLineCount = recovery.Geometry.FieldLineCount(parity.IsFirstField);
-        int processedLines = recovery.Geometry.ProcessedLineCount(parity.IsFirstField, settings.DecodeLaserDiscVbi);
+        int currentFieldLineCount = _recovery.Geometry.FieldLineCount(parity.IsFirstField);
+        int processedLines = _recovery.Geometry.ProcessedLineCount(parity.IsFirstField, _settings.DecodeLaserDiscVbi);
         ThrowIfInsufficientFieldData(
             span, rawPulses, line0.Location, meanLineLength, processedLines,
             hasPreviousVhsFieldNumber, diagnosticLogger);
@@ -179,7 +186,7 @@ internal sealed partial class TbcFieldSynchronizer(
                 Enumerable.Range(0, processedLines).Select(i => line0.Location + i * meanLineLength).ToArray(),
                 new bool[processedLines]);
         }
-        else if (settings.DecodeLaserDiscVbi)
+        else if (_settings.DecodeLaserDiscVbi)
         {
             double? nextVBlankLocation = _fieldReadPosition.FindNextVBlankEqualizing1(refinedPulses, line0.Location, meanLineLength);
             lineLocations = LaserDiscLineLocationBuilder.Build(
@@ -187,22 +194,22 @@ internal sealed partial class TbcFieldSynchronizer(
                 line0.Location,
                 nextVBlankLocation,
                 meanLineLength,
-                syncAnalyzer.NominalLineLength,
+                _syncAnalyzer.NominalLineLength,
                 currentFieldLineCount,
                 processedLines,
-                settings.OutputLineCount).LineLocations;
+                _settings.OutputLineCount).LineLocations;
         }
         else
         {
             // PAL CVBS passes line0 directly to valid_pulses_to_linelocs and
             // keeps NumPy's earlier pulse when a half-line is exactly tied.
-            bool usePalCvbsLine0Anchor = settings.DecodeType == "cvbs"
-                && FormatCatalog.ParentSystem(settings.System) == "PAL";
+            bool usePalCvbsLine0Anchor = _settings.DecodeType == "cvbs"
+                && FormatCatalog.ParentSystem(_settings.System) == "PAL";
             double firstHSyncLine = VBlankSyncResolver.FirstHSyncLine(
-                settings.System,
-                syncAnalyzer.NumPulses,
+                _settings.System,
+                _syncAnalyzer.NumPulses,
                 parity.IsFirstField);
-            lineLocations = syncAnalyzer.BuildUpstreamLineLocations(
+            lineLocations = _syncAnalyzer.BuildUpstreamLineLocations(
                 refinedPulses,
                 referencePulse: usePalCvbsLine0Anchor
                     ? line0.Location
@@ -216,7 +223,7 @@ internal sealed partial class TbcFieldSynchronizer(
         if (span.DeferredVhsPayload is { } deferredVhsPayload)
         {
             int requiredPayloadSampleCount = prepared.DeferredVideoDcOffset != 0.0
-                || settings.PreserveRawMetricSources
+                || _settings.PreserveRawMetricSources
                 || !deferredVhsPayload.UsesSegmentedEnvelope
                     ? span.SampleCount
                     : RequiredVhsPayloadSampleCount(
@@ -230,7 +237,7 @@ internal sealed partial class TbcFieldSynchronizer(
             {
                 span = span with
                 {
-                    Video = AddDcOffset(span.Video, prepared.DeferredVideoDcOffset)
+                    Video = TbcFieldSyncLevelAcquisition.AddDcOffset(span.Video, prepared.DeferredVideoDcOffset)
                 };
             }
         }
@@ -240,28 +247,28 @@ internal sealed partial class TbcFieldSynchronizer(
             && !prepared.ExplicitThreshold)
         {
             VhsVSyncLevelRefinementResult refinedLevels =
-                settings.UseApproxFloat32FieldPayloads
-                    ? vhsVSyncLevelRefiner!.RefineField(
+                _settings.UseApproxFloat32FieldPayloads
+                    ? _vhsVSyncLevelRefiner!.RefineField(
                         span.RequireFloat32Video(),
                         line0.Location,
                         meanLineLength,
                         currentVhsSync.SyncTipLevel,
                         currentVhsSync.BlankLevel)
-                    : vhsVSyncLevelRefiner!.RefineField(
+                    : _vhsVSyncLevelRefiner!.RefineField(
                         span.Video,
                         line0.Location,
                         meanLineLength,
                         currentVhsSync.SyncTipLevel,
                         currentVhsSync.BlankLevel);
-            activeVideoOutput = ApplyCurrentVhsVSyncLevels(
+            activeVideoOutput = Tracking.ApplyCurrentVhsVSyncLevels(
                 refinedLevels,
                 activeVideoOutput);
             threshold = activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre / 2.0);
         }
 
-        if (string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal))
+        if (string.Equals(_settings.DecodeType, "vhs", StringComparison.Ordinal))
         {
-            CompleteVhsLineLocationComputation(lineLocations.Filled, diagnosticLogger);
+            Tracking.CompleteVhsLineLocationComputation(lineLocations.Filled, diagnosticLogger);
         }
 
         // The next read uses the original line clock, before HSync or pilot refinement.
@@ -273,251 +280,48 @@ internal sealed partial class TbcFieldSynchronizer(
             meanLineLength,
             currentFieldLineCount,
             parity.IsFirstField);
-        if (settings.DecodeLaserDiscVbi)
+        if (_settings.DecodeLaserDiscVbi)
         {
             lineLocations = LaserDiscLineLocationRepair.MarkDerivativeErrors(lineLocations);
         }
 
-        if (settings.UseCvbsReceiver && hSyncRefiner.Enabled)
+        if (_settings.UseCvbsReceiver && _hSyncRefiner.Enabled)
         {
             lineLocations = lineLocations with
             {
-                Locations = CvbsReceiver.RefineHSync(collected.PulseReference, lineLocations.Locations, syncAnalyzer.SampleRateHz)
+                Locations = CvbsReceiver.RefineHSync(collected.PulseReference, lineLocations.Locations, _syncAnalyzer.SampleRateHz)
             };
         }
         else
         {
-            lineLocations = hSyncRefiner.Refine(
+            lineLocations = _hSyncRefiner.Refine(
                 span, lineLocations, activeVideoOutput, threshold, parallelizeLaserDiscLines);
         }
-        if (settings.DecodeLaserDiscVbi)
+        if (_settings.DecodeLaserDiscVbi)
         {
             lineLocations = LaserDiscLineLocationRepair.MarkDerivativeErrors(lineLocations);
         }
 
         LineLocationResult laserDiscHSyncLineLocations = lineLocations;
-        if (palPilotRefiner is { } pilotRefiner
-            && FormatCatalog.ParentSystem(settings.System) == "PAL"
+        if (_palPilotRefiner is { } pilotRefiner
+            && FormatCatalog.ParentSystem(_settings.System) == "PAL"
             && span.VideoPilot is { Length: > 0 } pilot
             && pilot.Length == span.Video.Length)
         {
             lineLocations = pilotRefiner.Refine(pilot, lineLocations);
         }
-        if (settings.DecodeVbiData && FormatCatalog.ParentSystem(settings.System) == "PAL")
+        if (_settings.DecodeVbiData && FormatCatalog.ParentSystem(_settings.System) == "PAL")
         {
             lineLocations = LaserDiscLineLocationRepair.FixBadLines(
                 lineLocations,
-                settings.System,
-                markDerivativeErrors: settings.DecodeLaserDiscVbi);
+                _settings.System,
+                markDerivativeErrors: _settings.DecodeLaserDiscVbi);
         }
 
         return new TbcReconstructedField(
             span, activeVideoOutput, parity, line0, lineLocations, laserDiscHSyncLineLocations,
             timing, threshold, meanLineLength, nextFieldOffsetSamples, currentFieldLineCount,
             rawPulses.Count, classified.Count);
-    }
-
-    private readonly record struct FieldPulses(
-        double[] PulseReference,
-        IReadOnlyList<Pulse> RawPulses,
-        VhsSyncDetectionResult? VhsSync,
-        VideoOutputConverter VideoOutput,
-        double Threshold,
-        double? CvbsLineZero,
-        FieldParityDetection? CvbsCadence);
-
-    private FieldPulses CollectPulses(
-        SyncPreparedSpan prepared,
-        bool isVhs,
-        int fieldNumber,
-        VideoOutputConverter? laserDiscAgcConverter)
-    {
-        RfDecodedSpan span = prepared.Span;
-        if (isVhs)
-        {
-            // Upstream leaves this set when field processing exits before a
-            // trustworthy line-location result is produced.
-            VhsLineLocationIssues = true;
-        }
-
-        double threshold = prepared.Threshold;
-        if (settings.UseApproxFloat32Sync && prepared.ExplicitThreshold)
-        {
-            throw new NotSupportedException(
-                "The aggressive Approx float32 sync path does not support an explicit sync threshold; no partial fallback was performed.");
-        }
-        VideoOutputConverter activeVideoOutput = prepared.ConverterOverride
-            ?? laserDiscAgcConverter
-            ?? LaserDiscSyncConverter
-            ?? _videoOutput;
-        double[] pulseReference = span.VideoLowPass ?? span.Video;
-        VhsSyncDetectionResult? currentVhsSync = null;
-        IReadOnlyList<Pulse> rawPulses;
-        if (prepared.ReceiverSync is { } receiverSync)
-        {
-            rawPulses = receiverSync.Pulses;
-        }
-        else if (vhsSyncDetector is not null && !prepared.ExplicitThreshold)
-        {
-            if (settings.UseApproxFloat32Sync)
-            {
-                float[] float32PulseReference = span.VideoLowPassFloat32
-                    ?? throw new InvalidOperationException(
-                        "The aggressive Approx sync contract did not provide a float32 low-pass field buffer.");
-                if (float32PulseReference.Length != span.SampleCount)
-                {
-                    throw new InvalidOperationException(
-                        "The aggressive Approx float32 sync buffer length did not match the decoded field span.");
-                }
-
-                currentVhsSync = vhsSyncDetector.DetectApproxFloat32(
-                    float32PulseReference,
-                    detectLevels: !prepared.UsedSavedLevels,
-                    syncTipEstimate: activeVideoOutput.Ire0,
-                    blankingEstimate: activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre));
-            }
-            else
-            {
-                currentVhsSync = vhsSyncDetector.Detect(
-                    pulseReference,
-                    detectLevels: !prepared.UsedSavedLevels,
-                    syncTipEstimate: activeVideoOutput.Ire0,
-                    blankingEstimate: activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre));
-            }
-            rawPulses = currentVhsSync.Pulses
-                .Select(static pulse => new Pulse(pulse.Start, pulse.Length))
-                .ToArray();
-            activeVideoOutput = ApplyCurrentVhsLevels(currentVhsSync, activeVideoOutput);
-            threshold = activeVideoOutput.IreToHz(activeVideoOutput.VSyncIre / 2.0);
-        }
-        else
-        {
-            rawPulses = FindRawPulses(pulseReference, threshold);
-        }
-
-        if (string.Equals(settings.DecodeType, "ld", StringComparison.Ordinal)
-            && rawPulses.Count == 0
-            && fieldNumber == 0
-            && !prepared.ExplicitThreshold)
-        {
-            double ire0 = LaserDiscFieldLevels.Percentile(pulseReference, 15.0);
-            LaserDiscSyncConverter = new VideoOutputConverter(
-                ire0,
-                activeVideoOutput.HzIre,
-                activeVideoOutput.OutputZero,
-                activeVideoOutput.VSyncIre,
-                activeVideoOutput.OutputScale);
-            activeVideoOutput = LaserDiscSyncConverter;
-            threshold = activeVideoOutput.IreToHz(-20.0);
-            rawPulses = FindRawPulses(pulseReference, threshold);
-        }
-
-        CvbsReceiver.VBlankAcquisition? acquisition = prepared.ReceiverSync?.Acquisition;
-        double? trackedCvbsLineZero = acquisition?.LineZero;
-        bool? trackedParity = acquisition?.IsFirstField;
-        if (settings.UseCvbsReceiver && recovery.History.PreviousCvbsEndLineAbsoluteSample is { } expected
-            && recovery.History.PreviousDetectedFirstField is { } previousParity)
-        {
-            double syncSpan = prepared.ReceiverSync is { } receiverLevels ? receiverLevels.Blank - receiverLevels.Tip : 0;
-            trackedCvbsLineZero = CvbsReceiver.TrackLineZero(pulseReference, expected - span.StartSample,
-                syncAnalyzer.NominalLineLength, syncAnalyzer.SampleRateHz, recovery.Geometry.FieldLineCount(!previousParity), syncSpan);
-            if (trackedCvbsLineZero.HasValue)
-            {
-                trackedParity = !previousParity;
-            }
-            else if (CvbsReceiver.AcquireSync(pulseReference, syncAnalyzer.SampleRateHz, syncAnalyzer.NominalLineLength,
-                FirstCvbsBlanking, RecoverCvbsBlanking) is { } reacquired)
-            {
-                // Once the horizontal clock loses lock, select the separator
-                // for vertical acquisition instead of trusting the last field.
-                rawPulses = reacquired.Pulses;
-                threshold = reacquired.Threshold;
-                acquisition = reacquired.Acquisition;
-                trackedCvbsLineZero = acquisition?.LineZero;
-                trackedParity = acquisition?.IsFirstField;
-            }
-        }
-
-        if (string.Equals(settings.DecodeType, "cvbs", StringComparison.Ordinal) && prepared.ReceiverSync is null
-            && !trackedCvbsLineZero.HasValue)
-        {
-            CvbsPulseDetectionResult? cvbsPulses = CvbsPulseDetector.Refine(
-                pulseReference,
-                rawPulses,
-                threshold,
-                syncAnalyzer,
-                activeVideoOutput);
-            rawPulses = cvbsPulses?.Pulses ?? [];
-            threshold = cvbsPulses?.Threshold ?? threshold;
-        }
-        else if (string.Equals(settings.DecodeType, "ld", StringComparison.Ordinal))
-        {
-            CvbsPulseDetectionResult? laserDiscPulses = CvbsPulseDetector.RefineLaserDisc(
-                pulseReference,
-                rawPulses,
-                threshold,
-                syncAnalyzer,
-                activeVideoOutput);
-            rawPulses = laserDiscPulses?.Pulses ?? [];
-            threshold = laserDiscPulses?.Threshold ?? threshold;
-        }
-
-        if (rawPulses.Count == 0 && !trackedCvbsLineZero.HasValue)
-        {
-            bool recoverAsMissingFieldStart = string.Equals(
-                    settings.DecodeType,
-                    "vhs",
-                    StringComparison.Ordinal)
-                && VhsPulseSearchInitialized
-                && !settings.SyncDetection.UseFallbackVSync;
-            throw recovery.CreateFailure(
-                recoverAsMissingFieldStart
-                    ? TbcFieldDecodeRecoveryKind.NoFirstHSync
-                    : TbcFieldDecodeRecoveryKind.NoSyncPulses,
-                recoverAsMissingFieldStart
-                    ? "No field start was detected after VHS pulse search initialization."
-                    : "No sync pulses were detected in the decoded span.");
-        }
-
-        if (string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal))
-        {
-            VhsPulseSearchInitialized = true;
-        }
-
-        FieldParityDetection? cvbsCadence = trackedParity is { } tracked
-            ? new FieldParityDetection(tracked, 100,
-                acquisition is null ? "CVBS horizontal cadence" : "CVBS vertical pulse cadence")
-            : null;
-        return new FieldPulses(
-            pulseReference, rawPulses, currentVhsSync, activeVideoOutput,
-            threshold, trackedCvbsLineZero, cvbsCadence);
-    }
-
-    private IReadOnlyList<Pulse> FindRawPulses(ReadOnlySpan<double> syncReference, double threshold)
-    {
-        if (string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal))
-        {
-            return PulseDetection.FindPulses(
-                syncReference,
-                threshold,
-                minimumSyncLength: Math.Max(0, (int)Math.Ceiling(syncAnalyzer.UsecToSamples(syncAnalyzer.EqualizingPulseUs) / 8.0)),
-                maximumSyncLength: Math.Max(1, (int)(syncAnalyzer.NominalLineLength * 5.0)));
-        }
-
-        if (settings.DecodeType is "cvbs" or "ld")
-        {
-            return PulseDetection.FindPulses(
-                syncReference,
-                threshold,
-                minimumSyncLength: 0,
-                maximumSyncLength: 5000);
-        }
-
-        return syncAnalyzer.FindRawPulses(
-            syncReference,
-            threshold,
-            minimumPulseUs: Math.Max(0.1, syncAnalyzer.EqualizingPulseUs - 1.0),
-            maximumPulseUs: syncAnalyzer.VSyncPulseUs + 2.0);
     }
 
     internal static int RequiredVhsPayloadSampleCount(
@@ -567,13 +371,13 @@ internal sealed partial class TbcFieldSynchronizer(
         bool hasPreviousVhsFieldNumber,
         Action<string, string>? diagnosticLogger)
     {
-        if (settings.DecodeType is null || meanLineLength <= 0.0)
+        if (_settings.DecodeType is null || meanLineLength <= 0.0)
         {
             return;
         }
 
-        bool tape = string.Equals(settings.DecodeType, "vhs", StringComparison.Ordinal);
-        double availableEnd = tape || settings.UseCvbsReceiver
+        bool tape = string.Equals(_settings.DecodeType, "vhs", StringComparison.Ordinal);
+        double availableEnd = tape || _settings.UseCvbsReceiver
             ? span.AvailableSampleCountOverride ?? span.Input.Length
             : rawPulses[^1].Start;
         double lastLine = tape
@@ -584,7 +388,7 @@ internal sealed partial class TbcFieldSynchronizer(
             return;
         }
 
-        if (settings.UseCvbsReceiver && settings.Debug)
+        if (_settings.UseCvbsReceiver && _settings.Debug)
         {
             diagnosticLogger?.Invoke("DEBUG", FormattableString.Invariant(
                 $"CVBS short field window at {span.StartSample}: line zero {line0Location:F1}, available samples {availableEnd:F0}, required lines {processedLines}, available lines {lastLine:F1}."));
@@ -605,11 +409,11 @@ internal sealed partial class TbcFieldSynchronizer(
         }
 
         double suggested = line0Location - (meanLineLength * 20.0);
-        if (!string.Equals(settings.DecodeType, "ld", StringComparison.Ordinal))
+        if (!string.Equals(_settings.DecodeType, "ld", StringComparison.Ordinal))
         {
-            suggested = Math.Max(suggested, syncAnalyzer.NominalLineLength);
+            suggested = Math.Max(suggested, _syncAnalyzer.NominalLineLength);
         }
-        throw recovery.CreateFailure(
+        throw _recovery.CreateFailure(
             TbcFieldDecodeRecoveryKind.InsufficientData,
             "Missing data at the end of the decoded field.",
             suggested);
