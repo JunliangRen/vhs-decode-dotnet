@@ -201,18 +201,10 @@ public void TbcMetadataWriterEmitsLdUpstreamFields()
             Path.Combine(tempDirectory, "verbose")
         ]));
         ushort normalLine19Code = verboseSession.VideoOutput.ConvertHz(verboseSession.VideoOutput.IreToHz(70.0));
-        AssertFalse((bool)InvokePrivateStaticMethod(
-            typeof(TbcVitsMetrics),
-            "IsNtscLine19ColorGateValid",
-            Enumerable.Repeat(normalLine19Code, 32).ToArray(),
-            0,
-            32)!);
-        AssertTrue((bool)InvokePrivateStaticMethod(
-            typeof(TbcVitsMetrics),
-            "IsNtscLine19ColorGateValid",
-            Enumerable.Repeat((ushort)70, 32).ToArray(),
-            0,
-            32)!);
+        AssertFalse(LaserDiscVitsMetrics.IsNtscLine19ColorGateValid(
+            Enumerable.Repeat(normalLine19Code, 32).ToArray(), 0, 32));
+        AssertTrue(LaserDiscVitsMetrics.IsNtscLine19ColorGateValid(
+            Enumerable.Repeat((ushort)70, 32).ToArray(), 0, 32));
         string verboseJsonPath = Path.Combine(tempDirectory, "verbose.tbc.json");
         ushort[] verboseFirstSamples = new ushort[verboseSession.TbcFrameSpec.FieldSampleCount];
         (int verboseWhiteLine, double verboseWhiteStart, double verboseWhiteLength) = FirstVitsSlice(verboseSession.Parameters.SysParams, "LD_VITS_whitelocs");
