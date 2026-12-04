@@ -184,6 +184,36 @@ public sealed class HiFiPostProcessorTests
         }
     }
 
+    [Theory]
+    [InlineData("vhs")]
+    [InlineData("8mm")]
+    public void SpectralHistoryStaysOnItsChannelAndRejectsOutOfOrderBlocks(string tapeFormat)
+    {
+        HiFiDecodeOptions options = CreateOptions(GetScenario("vhs-disabled-48k")) with
+        {
+            TapeFormat = tapeFormat,
+            AudioRateInteger = 16_000,
+            SpectralNoiseReductionAmount = 0.5
+        };
+        var actual = new HiFiAudioPostProcessor(options);
+        var reference = new HiFiAudioPostProcessor(options);
+        int blockLength = options.AudioRateHz / HiFiConstants.BlocksPerSecond;
+        for (int blockNumber = 0; blockNumber < 3; blockNumber++)
+        {
+            float[] left = CreateInput(blockLength, 0x11335577u + (uint)blockNumber, 0.42f, 0.075f);
+            float[] otherLeft = CreateInput(blockLength, 0x22446688u + (uint)blockNumber, 0.21f, -0.04f);
+            float[] right = CreateInput(blockLength, 0x99887766u + (uint)blockNumber, 0.31f, -0.055f);
+            var block = new HiFiDecodedBlock(left, right, 0.0f, 0.0f);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => actual.Process(block, blockNumber + 1));
+            HiFiPostProcessedBlock actualOutput = actual.Process(block, blockNumber);
+            HiFiPostProcessedBlock expected = reference.Process(block with { Left = otherLeft }, blockNumber);
+
+            Assert.Equal(BinarySha256(expected.Right), BinarySha256(actualOutput.Right));
+            Assert.NotEqual(BinarySha256(expected.Left), BinarySha256(actualOutput.Left));
+        }
+    }
+
     [Fact(DisplayName = "HiFi post-processor requires ordered blocks")]
     public void HiFiPostProcessorRequiresOrderedBlocks()
     {

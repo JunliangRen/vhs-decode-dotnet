@@ -32,7 +32,7 @@ public sealed class HiFiSpectralNoiseReductionTests
             "42CCD9FB6093335CEFD874C5A3F3DBD2CB280CC4466BE8A19DF80A9EA1E5B695",
             BinarySha256(noiseReduction.SmoothingFilter.Values));
 
-        float[] firstSignalFrame = HiFiSpectralNoiseReduction.CreateWindowedFrame(
+        float[] firstSignalFrame = HiFiSpectralTransform.CreateWindowedFrame(
             chunk,
             noiseReduction.Window,
             186);
@@ -41,7 +41,7 @@ public sealed class HiFiSpectralNoiseReductionTests
             BinarySha256(firstSignalFrame));
 
         HiFiSpectralMatrix<Complex32> spectrum =
-            HiFiSpectralNoiseReduction.CreateStft(chunk, noiseReduction.Window);
+            HiFiSpectralTransform.CreateStft(chunk, noiseReduction.Window);
         Assert.Equal(513, spectrum.Rows);
         Assert.Equal(293, spectrum.Columns);
         WindowsFrozenBitOracle.Equal("3A146DEE/00000000", Bits(spectrum[0, 186]));
@@ -52,13 +52,13 @@ public sealed class HiFiSpectralNoiseReductionTests
             BinarySha256(spectrum.Values));
 
         HiFiSpectralMatrix<float> absolute =
-            HiFiSpectralNoiseReduction.Absolute(spectrum);
+            HiFiSpectralMask.Absolute(spectrum);
         WindowsFrozenBitOracle.Equal(
             "6A1988552494BC7BB8545B2FC567BC11437EBC0CA6EF102B3DB2333ECC82921D",
             BinarySha256(absolute.Values));
 
         HiFiSpectralMatrix<double> smooth =
-            HiFiSpectralNoiseReduction.SmoothTime(
+            HiFiSpectralMask.SmoothTime(
                 absolute,
                 noiseReduction.SmoothingB);
         WindowsFrozenBitOracle.Equal(
@@ -66,22 +66,22 @@ public sealed class HiFiSpectralNoiseReductionTests
             BinarySha256(smooth.Values));
 
         HiFiSpectralMatrix<double> rawMask =
-            HiFiSpectralNoiseReduction.CreateMask(absolute, smooth);
+            HiFiSpectralMask.CreateMask(absolute, smooth);
         WindowsFrozenBitOracle.Equal(
             "CA3B0060663CEED972A8650A4611FDE094CEFF5BF0BF5594248E5EC964072E3F",
             BinarySha256(rawMask.Values));
 
         HiFiSpectralMatrix<double> smoothedMask =
-            HiFiSpectralNoiseReduction.ConvolveSame(
+            HiFiSpectralMask.ConvolveSame(
                 rawMask,
                 noiseReduction.SmoothingFilter);
 
-        HiFiSpectralNoiseReduction.ApplyMask(spectrum, smoothedMask, 0.5);
+        HiFiSpectralMask.ApplyMask(spectrum, smoothedMask, 0.5);
         WindowsFrozenBitOracle.Equal(
             "3D7D14956F3714CAAF92A87F0FB960D4995AE39D77175971D01F2CC111DE5BDB",
             BinarySha256(spectrum.Values));
 
-        float[] denoised = HiFiSpectralNoiseReduction.InverseStft(
+        float[] denoised = HiFiSpectralTransform.InverseStft(
             spectrum,
             noiseReduction.Window);
         Assert.Equal(74_752, denoised.Length);
@@ -123,6 +123,59 @@ public sealed class HiFiSpectralNoiseReductionTests
                 scenario.OutputSha256[blockNumber],
                 BinarySha256(output));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamingHistoryUsesTheTwoOriginalBlocksEvenWhenOutputOverlapsInput(bool alias)
+    {
+        var actual = new HiFiSpectralNoiseReduction(16_000, 0.5);
+        var reference = new HiFiSpectralNoiseReduction(16_000, 0.5);
+        int size = actual.ChunkSize;
+        var older = new float[size];
+        var newer = new float[size];
+        for (uint index = 0; index < 4; index++)
+        {
+            float[] original = CreateInput(size, 0x75439201u + index);
+            var work = new float[size + 1];
+            original.CopyTo(work, 0);
+            var separate = new float[size];
+            Span<float> output = alias ? work.AsSpan(1) : separate.AsSpan();
+
+            var referenceChunk = new float[3 * size + actual.EndPadding];
+            older.CopyTo(referenceChunk, 0);
+            newer.CopyTo(referenceChunk, size);
+            original.CopyTo(referenceChunk, 2 * size);
+            float[] expected = reference.Filter(referenceChunk);
+            int wanted = expected.Length - size - actual.EndPadding;
+
+            actual.Process(work.AsSpan(0, size), output);
+
+            Assert.Equal(BinarySha256<float>(expected.AsSpan(wanted, size)), BinarySha256<float>(output));
+            work.AsSpan().Fill(-10.0f);
+            (older, newer) = (newer, original);
+        }
+    }
+
+    [Fact]
+    public void InvalidInputAndOutputLengthsDoNotAdvanceHistory()
+    {
+        var actual = new HiFiSpectralNoiseReduction(16_000, 0.5);
+        var reference = new HiFiSpectralNoiseReduction(16_000, 0.5);
+        float[] first = CreateInput(actual.ChunkSize, 0x12345678u);
+        float[] second = CreateInput(actual.ChunkSize, 0x23456789u);
+        var output = new float[actual.ChunkSize];
+        var expected = new float[reference.ChunkSize];
+        actual.Process(first, output);
+        reference.Process(first, expected);
+
+        Assert.Throws<ArgumentException>(() => actual.Process(second.AsSpan(1), output));
+        Assert.Throws<ArgumentException>(() => actual.Process(second, output.AsSpan(1)));
+        actual.Process(second, output);
+        reference.Process(second, expected);
+
+        Assert.Equal(BinarySha256<float>(expected), BinarySha256<float>(output));
     }
 
     private static float[] CreateInput(int length, uint seed)

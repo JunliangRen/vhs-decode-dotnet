@@ -7,6 +7,14 @@ internal interface IHiFiBlockDecoder : IDisposable
     HiFiDecodedBlock Decode(ReadOnlySpan<float> rfData);
 }
 
+internal interface IHiFiStereoPairDecoder
+{
+    bool CanDecodeStereoPairs { get; }
+
+    (HiFiDecodedBlock First, HiFiDecodedBlock Second)? TryDecodeStereoPair(
+        ReadOnlySpan<float> first, ReadOnlySpan<float> second);
+}
+
 internal sealed record HiFiStreamingDecodeResult(
     long InputSamples,
     long AudioFrames,
