@@ -28,7 +28,7 @@ internal sealed class LaserDiscNtscBurstRefiner(
         int lineLimit = Math.Min(266, lineLocations.Locations.Length);
         if (lineLimit == 0)
         {
-            return (ShiftFscPhase(lineLocations, fscMHz, lineTiming.SampleRateMHz), null);
+            return (TbcLineFscPhase.Shift(lineLocations, fscMHz, lineTiming.SampleRateMHz), null);
         }
 
         var phaseAdjustments = new Dictionary<int, double>(lineLimit);
@@ -100,7 +100,7 @@ internal sealed class LaserDiscNtscBurstRefiner(
 
         if (phaseAdjustments.Count == 0)
         {
-            return (ShiftFscPhase(burstLineLocations, fscMHz, lineTiming.SampleRateMHz), 1);
+            return (TbcLineFscPhase.Shift(burstLineLocations, fscMHz, lineTiming.SampleRateMHz), 1);
         }
 
         bool field14 = risingEvenLineCount > (phaseAdjustments.Count / 4);
@@ -130,7 +130,7 @@ internal sealed class LaserDiscNtscBurstRefiner(
 
         if (sampleAdjustments.Count == 0)
         {
-            return (ShiftFscPhase(burstLineLocations, fscMHz, lineTiming.SampleRateMHz), 1);
+            return (TbcLineFscPhase.Shift(burstLineLocations, fscMHz, lineTiming.SampleRateMHz), 1);
         }
 
         double medianAdjustment = NumpyReduction.MedianFloat64(sampleAdjustments.Values.ToArray());
@@ -158,7 +158,7 @@ internal sealed class LaserDiscNtscBurstRefiner(
         int? fieldPhaseId = isFirstField.HasValue
             ? FieldPhaseId(isFirstField.Value, field14)
             : null;
-        return (ShiftFscPhase(burstLineLocations with { Locations = refined }, fscMHz, lineTiming.SampleRateMHz),
+        return (TbcLineFscPhase.Shift(burstLineLocations with { Locations = refined }, fscMHz, lineTiming.SampleRateMHz),
             fieldPhaseId);
     }
 
@@ -192,25 +192,6 @@ internal sealed class LaserDiscNtscBurstRefiner(
             }
         });
         return results;
-    }
-
-    internal static LineLocationResult ShiftFscPhase(
-        LineLocationResult lineLocations,
-        double fscMHz,
-        double sampleRateMHz)
-    {
-        const double FscPhaseDegrees = 117.25;
-        if (!double.IsFinite(fscMHz) || fscMHz <= 0.0)
-        {
-            return lineLocations;
-        }
-
-        double shiftSamples = ((FscPhaseDegrees / 360.0) / fscMHz)
-            * sampleRateMHz;
-        double[] shifted = lineLocations.Locations
-            .Select(location => location - shiftSamples)
-            .ToArray();
-        return lineLocations with { Locations = shifted };
     }
 
     private static int FieldPhaseId(bool isFirstField, bool field14)

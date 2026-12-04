@@ -64,12 +64,11 @@ internal sealed class TbcFieldSynchronizer
 {
     private readonly SyncAnalyzer _syncAnalyzer;
     private readonly TbcFieldSyncRecovery _recovery;
-    private readonly TbcHSyncRefiner _hSyncRefiner;
     private readonly TbcFieldSyncSettings _settings;
     private readonly VideoOutputConverter _videoOutput;
     private readonly bool _useCurrentVhsDetector;
     private readonly VhsVSyncLevelRefiner? _vhsVSyncLevelRefiner;
-    private readonly LaserDiscPalPilotRefiner? _palPilotRefiner;
+    private readonly TbcFieldLineAlignment _lineAlignment;
     private readonly TbcFieldReadPosition _fieldReadPosition;
     private readonly TbcFieldSyncPulseSearch _pulseSearch;
     private readonly List<ClassifiedSyncPulse> _classifiedPulseWorkspace = [];
@@ -90,12 +89,13 @@ internal sealed class TbcFieldSynchronizer
     {
         _syncAnalyzer = syncAnalyzer;
         _recovery = recovery;
-        _hSyncRefiner = hSyncRefiner;
         _settings = settings;
         _videoOutput = videoOutput;
         _useCurrentVhsDetector = vhsSyncDetector is not null;
         _vhsVSyncLevelRefiner = vhsVSyncLevelRefiner;
-        _palPilotRefiner = palPilotRefiner;
+        _lineAlignment = new TbcFieldLineAlignment(
+            syncAnalyzer.SampleRateHz, recovery.Geometry, settings.UseCvbsReceiver, settings.DecodeLaserDiscVbi,
+            settings.DecodeVbiData, hSyncRefiner, palPilotRefiner);
         _fieldReadPosition = new TbcFieldReadPosition(
             recovery.Geometry, syncAnalyzer.NominalLineLength, settings.InputBlockCutSamples, settings.UseCvbsReceiver);
         Tracking = new TbcFieldSyncTracking(videoOutput, ire0Adjust, settings.SyncDetection.UseSavedLevels);
@@ -280,46 +280,11 @@ internal sealed class TbcFieldSynchronizer
             meanLineLength,
             currentFieldLineCount,
             parity.IsFirstField);
-        if (_settings.DecodeLaserDiscVbi)
-        {
-            lineLocations = LaserDiscLineLocationRepair.MarkDerivativeErrors(lineLocations);
-        }
-
-        if (_settings.UseCvbsReceiver && _hSyncRefiner.Enabled)
-        {
-            lineLocations = lineLocations with
-            {
-                Locations = CvbsReceiver.RefineHSync(collected.PulseReference, lineLocations.Locations, _syncAnalyzer.SampleRateHz)
-            };
-        }
-        else
-        {
-            lineLocations = _hSyncRefiner.Refine(
-                span, lineLocations, activeVideoOutput, threshold, parallelizeLaserDiscLines);
-        }
-        if (_settings.DecodeLaserDiscVbi)
-        {
-            lineLocations = LaserDiscLineLocationRepair.MarkDerivativeErrors(lineLocations);
-        }
-
-        LineLocationResult laserDiscHSyncLineLocations = lineLocations;
-        if (_palPilotRefiner is { } pilotRefiner
-            && FormatCatalog.ParentSystem(_settings.System) == "PAL"
-            && span.VideoPilot is { Length: > 0 } pilot
-            && pilot.Length == span.Video.Length)
-        {
-            lineLocations = pilotRefiner.Refine(pilot, lineLocations);
-        }
-        if (_settings.DecodeVbiData && FormatCatalog.ParentSystem(_settings.System) == "PAL")
-        {
-            lineLocations = LaserDiscLineLocationRepair.FixBadLines(
-                lineLocations,
-                _settings.System,
-                markDerivativeErrors: _settings.DecodeLaserDiscVbi);
-        }
+        (LineLocationResult alignedLines, LineLocationResult hSyncLines) = _lineAlignment.Refine(
+            span, collected.PulseReference, lineLocations, activeVideoOutput, threshold, parallelizeLaserDiscLines);
 
         return new TbcReconstructedField(
-            span, activeVideoOutput, parity, line0, lineLocations, laserDiscHSyncLineLocations,
+            span, activeVideoOutput, parity, line0, alignedLines, hSyncLines,
             timing, threshold, meanLineLength, nextFieldOffsetSamples, currentFieldLineCount,
             rawPulses.Count, classified.Count);
     }
