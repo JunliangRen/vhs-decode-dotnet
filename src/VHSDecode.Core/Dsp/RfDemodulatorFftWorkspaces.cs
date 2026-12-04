@@ -7,7 +7,7 @@ namespace VHSDecode.Core.Dsp;
 internal sealed class RfDemodulatorFftWorkspaces : IDisposable
 {
     private readonly VhsRealFftWorkspacePool _vhsRealFftWorkspacePool;
-    private IppComplexFft64Pool? _ippComplexFftPool;
+    private ComplexFft64Pool? _complexFftPool;
     private readonly Lazy<VhsInverseCompanionScheduler?>? _vhsInverseCompanionScheduler;
     private readonly int _vhsInverseCompanionWorkerThreads;
     private int _disposed;
@@ -18,26 +18,28 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
         int vhsInverseCompanionWorkerThreads,
         ApproxProvider? effectiveApproxProvider,
         IVhsCudaRealFft? vhsCudaFft,
-        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory)
+        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory,
+        bool useArmComplexFft)
     {
         if (DspBackendKernelPolicy.UsesIpp(dspBackend, effectiveApproxProvider))
         {
             _ = IppRuntime.RequireAvailable();
         }
 
-        if (dspBackend == DspBackend.IppFast)
+        _complexFftPool = dspBackend switch
         {
-            _ippComplexFftPool = new IppComplexFft64Pool();
-        }
+            DspBackend.IppFast => new(dspBackend, static length => new IppComplexFft64(length)),
+            DspBackend.VdspFast when useArmComplexFft =>
+                new(dspBackend, static length => new VdspComplexFft64Plan(length)),
+            DspBackend.ArmPlFast when useArmComplexFft =>
+                new(dspBackend, static length => new ArmPlComplexFft64Plan(length)),
+            _ => null
+        };
 
         ParallelizesVhsInverseStaging = parallelizeVhsInverseStaging;
-        Func<int, IVhsRealFftPlan> createFftPlan = vhsRealFftPlanFactory ?? (dspBackend switch
-        {
-            DspBackend.IppFast => VhsRealFftPlans.CreateIpp,
-            DspBackend.VdspFast => length => new VdspVhsRealFftPlan(length),
-            DspBackend.ArmPlFast => length => new ArmPlVhsRealFftPlan(length),
-            _ => VhsRealFftPlans.CreateManaged
-        });
+        Func<int, IVhsRealFftPlan> createFftPlan = vhsRealFftPlanFactory
+            ?? VhsRealFftPlans.GetNativePlanFactory(dspBackend)
+            ?? VhsRealFftPlans.CreateManaged;
         _vhsRealFftWorkspacePool = new VhsRealFftWorkspacePool(
             dspBackend,
             createFftPlan,
@@ -72,7 +74,7 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
         _vhsInverseCompanionScheduler is { IsValueCreated: true }
             && _vhsInverseCompanionScheduler.Value is not null;
 
-    internal bool UsesIppComplexFft => _ippComplexFftPool is not null;
+    internal DspBackend? ComplexFftBackend => _complexFftPool?.Backend;
 
     internal void TryEnableIppComplexFft(
         int blockLength, int audioFftLength, int workerThreads, CancellationToken cancellationToken)
@@ -82,7 +84,8 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
         {
             try
             {
-                _ippComplexFftPool = IppComplexFft64Pool.CreatePrepared(
+                _complexFftPool = ComplexFft64Pool.CreatePrepared(
+                    DspBackend.IppFast, static length => new IppComplexFft64(length),
                     [blockLength, audioFftLength], workerThreads, cancellationToken);
             }
             catch (Exception exception) when (exception is IppBackendUnavailableException
@@ -101,13 +104,13 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
 
     internal Complex[] ForwardLaserDiscFullSpectrum(ReadOnlySpan<double> input)
     {
-        if (_ippComplexFftPool is null)
+        if (_complexFftPool is null)
         {
             return PocketFftComplex.ForwardDuccRealFull(input);
         }
 
         Complex[] output = IppComplexInputStager.Create(input);
-        _ippComplexFftPool.Forward(output, output);
+        _complexFftPool.Forward(output, output);
         return output;
     }
 
@@ -115,7 +118,7 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
         ReadOnlySpan<Complex> input,
         bool useDuccExact = true)
     {
-        if (_ippComplexFftPool is null)
+        if (_complexFftPool is null)
         {
             return useDuccExact
                 ? PocketFftComplex.InverseDucc(input)
@@ -123,7 +126,7 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
         }
 
         var output = new Complex[input.Length];
-        _ippComplexFftPool.Inverse(input, output);
+        _complexFftPool.Inverse(input, output);
         return output;
     }
 
@@ -132,7 +135,7 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
         bool useDuccExact = true)
     {
         ArgumentNullException.ThrowIfNull(values);
-        if (_ippComplexFftPool is null)
+        if (_complexFftPool is null)
         {
             if (useDuccExact)
             {
@@ -145,7 +148,7 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
             return;
         }
 
-        _ippComplexFftPool.Inverse(values, values);
+        _complexFftPool.Inverse(values, values);
     }
 
     public void Dispose()
@@ -163,7 +166,7 @@ internal sealed class RfDemodulatorFftWorkspaces : IDisposable
             {
                 try
                 {
-                    _ippComplexFftPool?.Dispose();
+                    _complexFftPool?.Dispose();
                 }
                 finally
                 {

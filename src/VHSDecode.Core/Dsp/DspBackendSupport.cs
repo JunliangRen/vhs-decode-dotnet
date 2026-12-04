@@ -18,14 +18,24 @@ public static class DspBackendSupport
     internal static DspBackendSelection ResolveAutomaticCpuBackend(
         string commandName, Func<bool>? ippProbe = null, Func<bool>? vdspProbe = null, Func<bool>? armPlProbe = null)
     {
-        if (commandName == "vhs" && (vdspProbe ?? VdspVhsRealFftPlan.IsAvailable)())
+        if (commandName is "vhs" or "ld")
         {
-            return new(DspBackend.VdspFast, DspBackendSelectionReason.AutomaticNative);
-        }
+            bool isLaserDisc = commandName == "ld";
+            Func<bool> probeVdsp = vdspProbe ?? (isLaserDisc
+                ? VdspComplexFft64Plan.IsAvailable
+                : VdspVhsRealFftPlan.IsAvailable);
+            if (probeVdsp())
+            {
+                return new(DspBackend.VdspFast, DspBackendSelectionReason.AutomaticNative);
+            }
 
-        if (commandName == "vhs" && (armPlProbe ?? ArmPlVhsRealFftPlan.IsAvailable)())
-        {
-            return new(DspBackend.ArmPlFast, DspBackendSelectionReason.AutomaticNative);
+            Func<bool> probeArmPl = armPlProbe ?? (isLaserDisc
+                ? ArmPlComplexFft64Plan.IsAvailable
+                : ArmPlVhsRealFftPlan.IsAvailable);
+            if (probeArmPl())
+            {
+                return new(DspBackend.ArmPlFast, DspBackendSelectionReason.AutomaticNative);
+            }
         }
 
         return (ippProbe ?? (() => IppRuntime.TryProbe(out _)))()
@@ -41,20 +51,11 @@ public static class DspBackendSupport
             throw new ArgumentOutOfRangeException(nameof(backend));
         }
 
-        if ((backend is DspBackend.VdspFast or DspBackend.ArmPlFast) && commandName != "vhs")
+        if (backend is DspBackend.IppFast or DspBackend.VdspFast or DspBackend.ArmPlFast
+            && commandName is not ("vhs" or "ld" or "cvbs" or "hifi"))
         {
             throw new NotSupportedException(
-                $"The '{DspBackendParser.ToCommandLineValue(backend)}' DSP backend supports only the VHS RF decoder. Use '--dsp-backend exact' for this command.");
-        }
-
-        if (backend == DspBackend.IppFast
-            && !commandName.Equals("vhs", StringComparison.Ordinal)
-            && !commandName.Equals("ld", StringComparison.Ordinal)
-            && !commandName.Equals("cvbs", StringComparison.Ordinal)
-            && !commandName.Equals("hifi", StringComparison.Ordinal))
-        {
-            throw new NotSupportedException(
-                $"The explicit '{DspBackendParser.IppFastValue}' DSP backend does not yet contain accelerated kernels for the '{commandName}' command. "
+                $"The explicit '{DspBackendParser.ToCommandLineValue(backend)}' DSP backend does not yet contain accelerated kernels for the '{commandName}' command. "
                 + "Use '--dsp-backend exact'; no silent Exact fallback was performed.");
         }
 
@@ -73,5 +74,23 @@ public static class DspBackendSupport
                 $"The experimental '{DspBackendParser.ApproxFastValue}' DSP backend currently supports only the 'vhs' command, not '{commandName}'. "
                 + "Use '--dsp-backend exact' explicitly for other decoders; no silent Exact fallback was performed.");
         }
+    }
+
+    internal static string FormatNativeVideoDiagnostic(DspBackend backend, string commandName)
+    {
+        string library = backend switch
+        {
+            DspBackend.VdspFast => "vDSP-fast: Accelerate",
+            DspBackend.ArmPlFast => "ArmPL-fast: Arm Performance Libraries",
+            _ => throw new ArgumentOutOfRangeException(nameof(backend))
+        };
+        string transform = commandName switch
+        {
+            "vhs" => "VHS real FFT",
+            "cvbs" => "CVBS real FFT",
+            "ld" => "LaserDisc full-complex FFT",
+            _ => throw new ArgumentOutOfRangeException(nameof(commandName))
+        };
+        return $"{library} FP64 {transform} active.";
     }
 }

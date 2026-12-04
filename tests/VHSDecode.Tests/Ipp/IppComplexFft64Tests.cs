@@ -82,7 +82,7 @@ public sealed class IppComplexFft64Tests
     {
         IppTestRuntime.Require();
 
-        var pool = new IppComplexFft64Pool();
+        var pool = new ComplexFft64Pool(DspBackend.IppFast, length => new IppComplexFft64(length));
         Parallel.For(0, 64, iteration =>
         {
             int length = (iteration & 1) == 0 ? 256 : 512;

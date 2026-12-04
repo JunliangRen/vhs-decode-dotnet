@@ -3,7 +3,7 @@ using VHSDecode.Core.Dsp.Ipp;
 
 namespace VHSDecode.Core.Dsp;
 
-public sealed unsafe class IppComplexFft64 : IDisposable
+public sealed unsafe class IppComplexFft64 : IComplexFft64Plan
 {
     public const int MaximumLength = 1 << 27;
 

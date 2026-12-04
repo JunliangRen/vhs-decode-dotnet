@@ -354,7 +354,7 @@ public sealed class OwnedLaserDiscDefaultRunnerTests
             PreTbcVideoSamples = null
         }, new JsonSerializerOptions { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals });
 
-    private static byte[] BuildPalLaserDiscRf()
+    internal static byte[] BuildPalLaserDiscRf()
     {
         const int lineSamples = 2_560;
         const int lineCount = 800;

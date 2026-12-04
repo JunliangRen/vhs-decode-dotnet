@@ -1,16 +1,12 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
+using static VHSDecode.Core.Dsp.VdspFftNative;
 
 namespace VHSDecode.Core.Dsp;
 
 // Each RF workspace owns a setup and its split-complex scratch.
 internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
 {
-    private const string Accelerate = "/System/Library/Frameworks/Accelerate.framework/Accelerate";
-    private const int Radix2 = 0;
-    private const int ForwardDirection = 1;
-    private const int InverseDirection = -1;
     private static readonly Lazy<string?> UnavailableReason = new(Probe);
     private readonly FftSetup _setup;
     private readonly nuint _log2Length;
@@ -73,12 +69,7 @@ internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
         _log2Length = (nuint)BitOperations.Log2((uint)length);
         _real = new double[length / 2];
         _imaginary = new double[length / 2];
-        _setup = CreateFftSetup(_log2Length, Radix2);
-        if (_setup.IsInvalid)
-        {
-            _setup.Dispose();
-            throw new InvalidOperationException($"Accelerate could not create a vDSP FFT setup for {length} samples.");
-        }
+        _setup = CreateSetup(_log2Length, length);
     }
 
     public void Forward(ReadOnlySpan<double> input, Complex[] output)
@@ -91,7 +82,7 @@ internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
         {
             var split = new SplitComplex(real, imaginary);
             SplitInterleaved(samples, 2, &split, 1, (nuint)half);
-            Transform(_setup, &split, 1, _log2Length, ForwardDirection);
+            TransformReal(_setup, &split, 1, _log2Length, ForwardDirection);
         }
 
         // vDSP doubles the forward spectrum and packs Nyquist into the DC imaginary slot.
@@ -123,7 +114,7 @@ internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
         fixed (double* real = _real, imaginary = _imaginary)
         {
             var split = new SplitComplex(real, imaginary);
-            Transform(_setup, &split, 1, _log2Length, InverseDirection);
+            TransformReal(_setup, &split, 1, _log2Length, InverseDirection);
         }
 
         // The spectrum is already unscaled. Normalize the inverse by 1/N.
@@ -136,35 +127,4 @@ internal sealed unsafe class VdspVhsRealFftPlan : IVhsRealFftPlan
     }
 
     public void Dispose() => _setup.Dispose();
-
-    [StructLayout(LayoutKind.Sequential)]
-    private readonly struct SplitComplex(double* real, double* imaginary)
-    {
-        private readonly double* _real = real;
-        private readonly double* _imaginary = imaginary;
-    }
-
-    private sealed class FftSetup : SafeHandleZeroOrMinusOneIsInvalid
-    {
-        private FftSetup() : base(ownsHandle: true) { }
-
-        protected override bool ReleaseHandle()
-        {
-            DestroyFftSetup(handle);
-            return true;
-        }
-    }
-
-    [DllImport(Accelerate, EntryPoint = "vDSP_create_fftsetupD")]
-    private static extern FftSetup CreateFftSetup(nuint log2Length, int radix);
-
-    [DllImport(Accelerate, EntryPoint = "vDSP_destroy_fftsetupD")]
-    private static extern void DestroyFftSetup(nint setup);
-
-    [DllImport(Accelerate, EntryPoint = "vDSP_fft_zripD")]
-    private static extern void Transform(FftSetup setup, SplitComplex* data, nint stride, nuint log2Length, int direction);
-
-    [DllImport(Accelerate, EntryPoint = "vDSP_ctozD")]
-    private static extern void SplitInterleaved(
-        double* input, nint inputStride, SplitComplex* output, nint outputStride, nuint count);
 }

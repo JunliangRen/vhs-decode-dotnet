@@ -10,7 +10,7 @@ internal sealed class CvbsRfBlockStage : IDisposable
     private readonly DecodeFilterSet _filters;
     private readonly DecodeFilterOptions _filterOptions;
     private readonly double _sampleRateHz;
-    private readonly ThreadLocal<IppRealFft>? _ipp;
+    private readonly ThreadLocal<IVhsRealFftPlan>? _nativeFft;
 
     internal CvbsRfBlockStage(
         CvbsDecodeOptions options,
@@ -23,27 +23,27 @@ internal sealed class CvbsRfBlockStage : IDisposable
         _filters = filters;
         _filterOptions = filterOptions;
         _sampleRateHz = sampleRateHz;
-        if (dspBackend == DspBackend.IppFast)
+        if (VhsRealFftPlans.GetNativePlanFactory(dspBackend) is { } createPlan)
         {
-            _ipp = new ThreadLocal<IppRealFft>(
-                () => new IppRealFft(filters.VideoLowPass05.Length), trackAllValues: true);
+            _nativeFft = new ThreadLocal<IVhsRealFftPlan>(
+                () => createPlan(filters.VideoLowPass05.Length), trackAllValues: true);
         }
     }
 
     internal RfDemodulatedBlock Decode(ReadOnlySpan<double> input)
     {
-        IppRealFft? ipp = _ipp?.Value;
+        IVhsRealFftPlan? nativeFft = _nativeFft?.Value;
         Complex[] inputHalfSpectrum = Forward(input);
-        double[] reconstructedInput = InverseCvbs(inputHalfSpectrum, input.Length, ipp);
+        double[] reconstructedInput = InverseCvbs(inputHalfSpectrum, input.Length, nativeFft);
         Complex[] Forward(ReadOnlySpan<double> data)
         {
-            if (ipp is null)
+            if (nativeFft is null)
             {
                 return PocketFftComplex.ForwardDuccReal(data);
             }
 
-            var output = new Complex[ipp.SpectrumLength];
-            ipp.Forward(data, output);
+            var output = new Complex[(data.Length / 2) + 1];
+            nativeFft.Forward(data, output);
             return output;
         }
         double[] luma = _options.AutoSync
@@ -69,7 +69,7 @@ internal sealed class CvbsRfBlockStage : IDisposable
             lumaSpectrum,
             _filters.VideoLowPass05,
             luma.Length,
-            ipp);
+            nativeFft);
         if (_filters.VideoLowPass05Offset != 0)
         {
             videoLowPass = FrequencyDomainFilter.Roll(videoLowPass, -_filters.VideoLowPass05Offset);
@@ -77,7 +77,7 @@ internal sealed class CvbsRfBlockStage : IDisposable
 
         double[]? videoBurst = _filters.CvbsVideoBurst is null
             ? null
-            : FilterCvbsRealSignal(lumaSpectrum, _filters.CvbsVideoBurst, luma.Length, ipp);
+            : FilterCvbsRealSignal(lumaSpectrum, _filters.CvbsVideoBurst, luma.Length, nativeFft);
         if (videoBurst is not null)
         {
             for (int i = 0; i < videoBurst.Length; i++)
@@ -121,20 +121,20 @@ internal sealed class CvbsRfBlockStage : IDisposable
 
     public void Dispose()
     {
-        if (_ipp is not null)
+        if (_nativeFft is not null)
         {
-            foreach (IppRealFft fft in _ipp.Values)
+            foreach (IVhsRealFftPlan plan in _nativeFft.Values)
             {
-                fft.Dispose();
+                plan.Dispose();
             }
-            _ipp.Dispose();
+            _nativeFft.Dispose();
         }
     }
 
     private static double[] FilterCvbsRealSignal(
         ReadOnlySpan<Complex> halfSpectrum,
         ReadOnlySpan<Complex> fullFilter,
-        int realLength, IppRealFft? ipp)
+        int realLength, IVhsRealFftPlan? nativeFft)
     {
         int expectedHalfLength = (realLength / 2) + 1;
         if (halfSpectrum.Length != expectedHalfLength)
@@ -150,18 +150,18 @@ internal sealed class CvbsRfBlockStage : IDisposable
         var filtered = new Complex[expectedHalfLength];
         NumpyComplexMultiply.Apply(halfSpectrum, fullFilter[..expectedHalfLength], filtered);
 
-        return InverseCvbs(filtered, realLength, ipp);
+        return InverseCvbs(filtered, realLength, nativeFft);
     }
 
-    private static double[] InverseCvbs(ReadOnlySpan<Complex> input, int length, IppRealFft? ipp)
+    private static double[] InverseCvbs(ReadOnlySpan<Complex> input, int length, IVhsRealFftPlan? nativeFft)
     {
-        if (ipp is null)
+        if (nativeFft is null)
         {
             return PocketFftComplex.InverseDuccReal(input, length);
         }
 
         var output = new double[length];
-        ipp.Inverse(input, output);
+        nativeFft.Inverse(input, output);
         return output;
     }
 }

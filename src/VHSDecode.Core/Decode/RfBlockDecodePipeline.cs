@@ -82,7 +82,8 @@ public sealed class RfBlockDecodePipeline : IDisposable
         bool useApproxFrequencyDomainChroma = false,
         IVhsCudaRealFft? vhsCudaFft = null,
         Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null,
-        bool useOwnedVhsSosPlans = false)
+        bool useOwnedVhsSosPlans = false,
+        bool useArmComplexFft = false)
     {
         _loader = loader;
         _filters = filters;
@@ -94,7 +95,8 @@ public sealed class RfBlockDecodePipeline : IDisposable
             vhsInverseCompanionWorkerThreads: vhsInverseCompanionWorkerThreads,
             approxProvider: approxProvider,
             vhsCudaFft: vhsCudaFft,
-            vhsRealFftPlanFactory: vhsRealFftPlanFactory);
+            vhsRealFftPlanFactory: vhsRealFftPlanFactory,
+            useArmComplexFft: useArmComplexFft);
         _approxFilterBank = useImmutableApproxFilterBank
             && dspBackend == DspBackend.ApproxFast
             ? ApproxRfFilterBank.Create(filters, filters.RfVideo.Length)
@@ -180,11 +182,13 @@ public sealed class RfBlockDecodePipeline : IDisposable
 
     internal bool UsesIppComplexFft => _demodulator.UsesIppComplexFft;
 
+    internal DspBackend? ComplexFftBackend => _demodulator.ComplexFftBackend;
+
     internal bool CanOmitEnvelopeForOwnedImmediateLaserDisc =>
         _filterOptions.LdClipDemodForVideo
         && _retainRfDiagnosticChannels
         && _cvbsStage is null
-        && _demodulator.DspBackend is DspBackend.Exact or DspBackend.IppFast
+        && _demodulator.CanOmitOwnedLaserDiscEnvelope
         && _filterOptions.FmDemodulatorMode == RfFmDemodulatorMode.ConjugateProduct
         && (_filterOptions.RfHighBoost is null || _filterOptions.RfHighBoost.Multiplier == 0.0);
 

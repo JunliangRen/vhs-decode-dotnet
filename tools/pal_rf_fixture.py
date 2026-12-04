@@ -47,6 +47,16 @@ def generate_pal_rf(path, mode):
             stream.write(struct.pack("<" + "h" * len(output), *output))
 
 
+def generate_pal_cvbs(path):
+    burst = (0, 547, 837, 735, 286, -297, -741, -835, -538)
+    with path.open("wb") as stream:
+        for line in range(TOTAL_LINES):
+            samples = pal_line(line)
+            if line < 10 or (line - 10) % 313 > 7:
+                samples[224:324] = [10000 + burst[index % len(burst)] for index in range(100)]
+            stream.write(struct.pack(f"<{len(samples)}h", *samples))
+
+
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

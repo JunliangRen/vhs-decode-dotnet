@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import sqlite3
 from statistics import median
-import struct
 import subprocess
 import sys
 from time import perf_counter
@@ -16,7 +15,7 @@ from time import perf_counter
 from pal_rf_capture import compare_tbc, compare_tbc_files, read_result, run, write_text
 from pal_rf_comparison import compare_plane, load_metadata
 from pal_rf_decode import clean_decode_environment, cli_command, vhs_command
-from pal_rf_fixture import TOTAL_LINES, check_fixture, generate_pal_rf, pal_line
+from pal_rf_fixture import check_fixture, generate_pal_cvbs, generate_pal_rf
 from pal_rf_preview import verify as verify_preview
 import sqlite_compatibility
 
@@ -120,14 +119,7 @@ def verify_laserdisc(cli, work):
 
 def verify_cvbs(cli, work):
     fixture = work / "pal-cvbs.s16"
-    # Same pulse and active-picture geometry as the package fixture on Linux.
-    burst = (0, 547, 837, 735, 286, -297, -741, -835, -538)
-    with fixture.open("wb") as stream:
-        for line in range(TOTAL_LINES):
-            samples = pal_line(line)
-            if line < 10 or (line - 10) % 313 > 7:
-                samples[224:324] = [10000 + burst[index % len(burst)] for index in range(100)]
-            stream.write(struct.pack(f"<{len(samples)}h", *samples))
+    generate_pal_cvbs(fixture)
 
     outputs = {}
     for backend in ("exact", "ipp-fast"):

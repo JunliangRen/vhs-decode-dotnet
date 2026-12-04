@@ -324,8 +324,8 @@ public sealed class HiFiCompatibilityTests
         const string betaHeading = "NTSC Betamax HiFi options:";
         Assert.Contains("--betamax", standalone, StringComparison.Ordinal);
         Assert.Contains("--beta-reference-offset", facade, StringComparison.Ordinal);
-        Assert.Equal("D7AEBC4B2CA236292979EBD92CA38454ECE0C2049C3E49A8F5E4E91397ACB658", Utf8LfSha256(standalone[..standalone.IndexOf(betaHeading, StringComparison.Ordinal)]));
-        Assert.Equal("3089FE4A8CE563A00F082770194434DF6629EE98C633664EF8DEB170A5C74D84", Utf8LfSha256(facade[..facade.IndexOf(betaHeading, StringComparison.Ordinal)]));
+        Assert.Equal("01A6F1C7A7DA65B639E21375DA96BF277B204A1E3C75FD5812CF7DC76FD60B03", Utf8LfSha256(standalone[..standalone.IndexOf(betaHeading, StringComparison.Ordinal)]));
+        Assert.Equal("A6C98BC205F1D60B4EFB0B5B813E1AA7F0CC4B8305F81F53886E5BFDC9C1BB19", Utf8LfSha256(facade[..facade.IndexOf(betaHeading, StringComparison.Ordinal)]));
     }
 
     [Theory(DisplayName = "HiFi AFE standards match v0.4.0")]

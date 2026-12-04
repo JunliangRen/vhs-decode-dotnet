@@ -1,4 +1,4 @@
-"""Verify the PAL VHS HLS preview contract against a packaged CLI."""
+"""Verify the PAL HLS file preview contract against a packaged CLI."""
 
 import json
 import re
@@ -12,7 +12,7 @@ def get(opener, base, path):
         return response.read()
 
 
-def verify(cli, fixture, work, backend, environment=None, *, explicit_backend=False):
+def verify(cli, fixture, work, backend, environment=None, *, explicit_backend=False, mode="vhs"):
     work.mkdir(parents=True)
     preview_input = work / "preview.s16"
     # Use whole pairs of the fixture's 313-line fields and span three HLS windows.
@@ -24,12 +24,13 @@ def verify(cli, fixture, work, backend, environment=None, *, explicit_backend=Fa
             stream.write(pair)
     command = ["dotnet", str(cli)] if cli.suffix == ".dll" else [str(cli)]
     backend_args = ["--dsp-backend", backend] if explicit_backend else []
+    profile_args = ["--compat-version", "v0.4.0"] if mode == "vhs" else []
     log = work / "console.txt"
     opener = build_opener(ProxyHandler({}))
     with log.open("wb") as console:
         process = subprocess.Popen(
-            [*command, "vhs", "--pal", "--preview-server", "--preview-port", "0", *backend_args,
-             "--threads", "2", "--compat-version", "v0.4.0", str(preview_input)],
+            [*command, mode, "--pal", "--preview-server", "--preview-port", "0", *backend_args,
+             "--threads", "2", *profile_args, str(preview_input)],
             stdout=console, stderr=subprocess.STDOUT, cwd=work, env=environment)
         try:
             deadline = time.monotonic() + 90

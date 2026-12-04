@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -7,42 +8,53 @@ namespace VHSDecode.Core.HiFi;
 
 public sealed partial class HiFiQuadratureDiscriminator
 {
-    // Limiting the table keeps custom, long-period oscillators on the existing IPP path.
+    // Use the batch kernel for custom oscillators with long periods.
     private const int MaxLookupOscillatorLength = 4096;
+    private const double PhaseLookupGuard = 1e-12;
 
     private float[]? _phaseLookup;
 
     private float[] BuildPhaseLookup(double phaseScale)
     {
-        int oscillatorLength = _inPhaseOscillator.Length;
-        var phases = new float[oscillatorLength * 2];
+        var phases = new float[_inPhaseOscillator.Length * 2];
+        if (_nativePhase is not null)
+        {
+            BuildNativePhaseLookup(phases, phaseScale, _nativePhase);
+            return phases;
+        }
+
+        for (int position = 0; position < phases.Length; position++)
+        {
+            var (current, previous) = PhaseLookupPair(position);
+            Complex product = HiFiNativePhase.Product(current, previous);
+            phases[position] = GuardLookupPhase(product.Imaginary, Math.Atan2(product.Imaginary, product.Real), phaseScale);
+        }
+
+        return phases;
+    }
+
+    private (Complex Current, Complex Previous) PhaseLookupPair(int position)
+    {
+        int index = position / 2;
+        int previous = index == 0 ? _inPhaseOscillator.Length - 1 : index - 1;
+        // The oscillator alternates polarity at each period boundary.
+        int sign = ((index == 0) ^ ((position & 1) != 0)) ? -1 : 1;
+        return (new Complex(sign * _inPhaseOscillator[index], sign * _quadratureOscillator[index]),
+            new Complex(_inPhaseOscillator[previous], _quadratureOscillator[previous]));
+    }
+
+    private static float GuardLookupPhase(double imaginary, double angle, double phaseScale)
+    {
         // The common RF magnitude cancels in atan2. Reserve a margin around the
         // double-precision roundoff and any discontinuity before narrowing to float.
-        const double phaseGuard = 1e-12;
-        double scaledGuard = phaseGuard * phaseScale;
-        for (int index = 0; index < oscillatorLength; index++)
-        {
-            int previous = index == 0 ? oscillatorLength - 1 : index - 1;
-            for (int opposite = 0; opposite < 2; opposite++)
-            {
-                // The oscillator alternates polarity at each period boundary.
-                int sign = ((index == 0) ^ (opposite != 0)) ? -1 : 1;
-                double i = sign * _inPhaseOscillator[index];
-                double q = sign * _quadratureOscillator[index];
-                double previousI = _inPhaseOscillator[previous];
-                double previousQ = _quadratureOscillator[previous];
-                double imaginary = Math.FusedMultiplyAdd(q, previousI, -(i * previousQ));
-                double real = Math.FusedMultiplyAdd(i, previousI, q * previousQ);
-                double nominal = Math.Atan2(imaginary, real) * phaseScale;
-                float low = (float)(nominal - scaledGuard);
-                float high = (float)(nominal + scaledGuard);
-                phases[2 * index + opposite] = Math.Abs(imaginary) <= phaseGuard
-                    || BitConverter.SingleToInt32Bits(low) != BitConverter.SingleToInt32Bits(high)
-                    ? float.NaN
-                    : low;
-            }
-        }
-        return phases;
+        double nominal = angle * phaseScale;
+        double scaledGuard = PhaseLookupGuard * phaseScale;
+        float low = (float)(nominal - scaledGuard);
+        float high = (float)(nominal + scaledGuard);
+        return Math.Abs(imaginary) <= PhaseLookupGuard
+            || !double.IsFinite(angle)
+            || BitConverter.SingleToInt32Bits(low) != BitConverter.SingleToInt32Bits(high)
+            ? float.NaN : low;
     }
 
     private void DemodulateLookup(ReadOnlySpan<float> input, Span<float> output, ReadOnlySpan<float> phases, double phaseScale)
