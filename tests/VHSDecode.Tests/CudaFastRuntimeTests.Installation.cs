@@ -6,133 +6,8 @@ using Xunit;
 
 namespace VHSDecode.Tests;
 
-public sealed class CudaFastRuntimeProvisionerTests
+public sealed partial class CudaFastRuntimeTests
 {
-    [Fact(DisplayName = "CUDA-fast pins the official NVIDIA cuFFT redistributable")]
-    public void PinnedPackageMatchesOfficialNvidiaManifest()
-    {
-        CudaFastRuntimePackage package = CudaFastRuntimeProvisioner.PinnedPackage;
-
-        Assert.Equal("12.0.0.15", package.Version);
-        Assert.Equal(
-            "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-12.0.0.15-archive.zip",
-            package.DownloadUri.AbsoluteUri);
-        Assert.Equal(212_026_240, package.ArchiveSizeBytes);
-        Assert.Equal(
-            "4F0E0C019E1B53166BDEAF52C91C333450AE9DD05FBADC77CFFB70A702501B67",
-            package.ArchiveSha256);
-        Assert.Equal(284_331_040, package.LibrarySizeBytes);
-        Assert.Equal(
-            "611BA7E40DFAB64B9B5BD35F4AD3593E00A8E93785FBF53160D9398AACD5AC14",
-            package.LibrarySha256);
-    }
-
-    [Fact(DisplayName = "CUDA-fast searches explicit and installed runtimes before its cache")]
-    public void CandidatePathsPreferExplicitAndInstalledRuntimesBeforeCache()
-    {
-        string root = Path.Combine(Path.GetTempPath(), "cuda-search-" + Guid.NewGuid().ToString("N"));
-        string explicitRuntime = Path.Combine(root, "explicit-runtime");
-        string bridgePath = Path.Combine(root, "bridge", CudaFastNativeRuntime.NativeLibraryName);
-        string app = Path.Combine(root, "app");
-        string assembly = Path.Combine(root, "assembly");
-        string cuda13 = Path.Combine(root, "cuda-13-env");
-        string cuda = Path.Combine(root, "cuda-env");
-        string toolkit = Path.Combine(root, "toolkit");
-        string pathDirectory = Path.Combine(root, "path");
-        string cache = Path.Combine(root, "cache", CudaFastRuntimeProvisioner.CuFftLibraryName);
-        var environment = new CudaFastRuntimeSearchEnvironment(
-            app,
-            assembly,
-            bridgePath,
-            explicitRuntime,
-            cuda13,
-            cuda,
-            [toolkit],
-            [pathDirectory],
-            cache);
-
-        IReadOnlyList<string> paths = CudaFastRuntimeProvisioner.BuildCandidatePaths(environment);
-
-        string[] expected =
-        [
-            Path.Combine(explicitRuntime, CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(Path.GetDirectoryName(bridgePath)!, CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(app, CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(assembly, CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(cuda13, "bin", "x64", CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(cuda, "bin", "x64", CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(toolkit, "bin", "x64", CudaFastRuntimeProvisioner.CuFftLibraryName),
-            Path.Combine(pathDirectory, CudaFastRuntimeProvisioner.CuFftLibraryName),
-            cache
-        ];
-        Assert.Equal(expected.Select(Path.GetFullPath), paths);
-    }
-
-    [Fact(DisplayName = "CUDA-fast auto-download recognizes explicit opt-out values")]
-    public void AutoDownloadRecognizesOptOutValues()
-    {
-        Assert.True(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled(null));
-        Assert.True(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled("1"));
-        Assert.True(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled("true"));
-        Assert.False(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled("0"));
-        Assert.False(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled("FALSE"));
-        Assert.False(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled("No"));
-        Assert.False(CudaFastRuntimeProvisioner.IsAutoDownloadEnabled("off"));
-    }
-
-    [Theory(DisplayName = "CUDA preview preflight enforces driver, device, and compute capability")]
-    [InlineData(12_900, 1, 8, 9, false, "CUDA 13")]
-    [InlineData(13_000, 0, 8, 9, false, "no CUDA devices")]
-    [InlineData(13_000, 1, 7, 4, false, "requires 7.5")]
-    [InlineData(13_000, 1, 7, 5, true, "compute capability 7.5")]
-    [InlineData(13_100, 2, 8, 9, true, "compute capability 8.9")]
-    public void DriverCapabilityEvaluationRejectsUnsupportedDevices(
-        int driverVersion,
-        int deviceCount,
-        int computeMajor,
-        int computeMinor,
-        bool expectedAvailable,
-        string expectedDiagnostic)
-    {
-        CudaFastDriverProbeResult result =
-            CudaFastRuntimeProvisioner.EvaluateCudaDriverCapabilities(
-                driverVersion,
-                deviceCount,
-                computeMajor,
-                computeMinor);
-
-        Assert.Equal(expectedAvailable, result.IsAvailable);
-        Assert.Contains(expectedDiagnostic, result.Diagnostic, StringComparison.Ordinal);
-    }
-
-    [Fact(DisplayName = "Release publishing excludes cuFFT and enforces a lean size gate")]
-    public void ReleasePublishingExcludesCuFft()
-    {
-        string repository = RepositoryRoot();
-        string project = File.ReadAllText(
-            Path.Combine(repository, "src", "VHSDecode.Core", "VHSDecode.Core.csproj"));
-        string workflow = File.ReadAllText(
-            Path.Combine(repository, ".github", "workflows", "release-build.yml"));
-        string buildScript = File.ReadAllText(
-            Path.Combine(repository, "tools", "build-cuda-fast-native.ps1"));
-
-        Assert.DoesNotContain(
-            "artifacts\\native\\Release\\win-x64\\cufft64_12.dll",
-            project,
-            StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Verify lean CUDA runtime packaging", workflow, StringComparison.Ordinal);
-        Assert.Contains("$maximumLeanBytes = 200MB", workflow, StringComparison.Ordinal);
-        Assert.Contains("cuFFT is intentionally not staged", buildScript, StringComparison.Ordinal);
-        Assert.Contains(
-            "Remove-Item -LiteralPath $staleCuFftArtifactPath -Force",
-            buildScript,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "Destination (Join-Path $artifactDirectoryFullPath $cuFftName)",
-            buildScript,
-            StringComparison.Ordinal);
-    }
-
     [Fact(DisplayName = "CUDA-fast reuses a verified cached cuFFT without network access")]
     public async Task VerifiedCacheAvoidsDriverProbeAndDownload()
     {
@@ -144,7 +19,7 @@ public sealed class CudaFastRuntimeProvisionerTests
             var handler = new BytesHandler([1]);
             int driverProbeCount = 0;
             using var client = new HttpClient(handler);
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -187,7 +62,7 @@ public sealed class CudaFastRuntimeProvisionerTests
             CudaFastRuntimePackage package = CreatePackage(archive, library);
             var handler = new BytesHandler(archive);
             using var client = new HttpClient(handler);
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -234,7 +109,7 @@ public sealed class CudaFastRuntimeProvisionerTests
                 library,
                 archiveSha256: new string('0', 64));
             using var client = new HttpClient(new BytesHandler(archive));
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -262,7 +137,7 @@ public sealed class CudaFastRuntimeProvisionerTests
             byte[] archive = CreateArchive(library, "bin/not-cufft.dll");
             CudaFastRuntimePackage package = CreatePackage(archive, library);
             using var client = new HttpClient(new BytesHandler(archive));
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -293,7 +168,7 @@ public sealed class CudaFastRuntimeProvisionerTests
                 library,
                 librarySha256: new string('F', 64));
             using var client = new HttpClient(new BytesHandler(archive));
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -322,7 +197,7 @@ public sealed class CudaFastRuntimeProvisionerTests
             CudaFastRuntimePackage package = CreatePackage(archive, library);
             var handler = new BytesHandler(archive);
             using var client = new HttpClient(handler);
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -353,12 +228,12 @@ public sealed class CudaFastRuntimeProvisionerTests
             CudaFastRuntimePackage package = CreatePackage(archive, library);
             var handler = new BytesHandler(archive, TimeSpan.FromMilliseconds(100));
             using var client = new HttpClient(handler);
-            var first = new CudaFastRuntimeProvisioner(
+            var first = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
                 () => new(true, "test driver"));
-            var second = new CudaFastRuntimeProvisioner(
+            var second = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -388,7 +263,7 @@ public sealed class CudaFastRuntimeProvisionerTests
             byte[] archive = CreateArchive(library);
             CudaFastRuntimePackage package = CreatePackage(archive, library);
             using var client = new HttpClient(new BytesHandler(archive));
-            var provisioner = new CudaFastRuntimeProvisioner(
+            var provisioner = new CudaFastRuntimeInstaller(
                 client,
                 package,
                 directory,
@@ -412,6 +287,52 @@ public sealed class CudaFastRuntimeProvisionerTests
         }
     }
 
+    [Fact]
+    public async Task InterruptedArchiveReadCleansStagingAndASecondAttemptCanInstall()
+    {
+        string directory = CreateTemporaryDirectory();
+        try
+        {
+            byte[] library = CreateLibraryBytes();
+            byte[] archive = CreateArchive(library);
+            CudaFastRuntimePackage package = CreatePackage(archive, library);
+            using var interrupted = new InterruptedArchiveRead(archive[..(archive.Length / 2)]);
+            var handler = new BytesHandler(archive, firstAttemptContent: interrupted);
+            using var client = new HttpClient(handler);
+            var installer = new CudaFastRuntimeInstaller(
+                client, package, directory, () => new(true, "test driver"));
+            using var cancellation = new CancellationTokenSource();
+
+            Task<string> attempt = installer.EnsureDownloadedAsync(TextWriter.Null, cancellation.Token);
+            try
+            {
+                await interrupted.WaitingForRemainder.Task.WaitAsync(
+                    TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                Assert.Single(Directory.EnumerateFiles(directory, "*.download"));
+                Assert.False(File.Exists(installer.CacheLibraryPath));
+            }
+            finally
+            {
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => attempt);
+            }
+
+            Assert.False(File.Exists(installer.CacheLibraryPath));
+            Assert.False(File.Exists(installer.CacheLicensePath));
+            Assert.Empty(Directory.EnumerateFiles(directory, "*.download"));
+            Assert.Empty(Directory.EnumerateFiles(directory, "*.tmp"));
+            Assert.Equal(
+                installer.CacheLibraryPath,
+                await installer.EnsureDownloadedAsync(TextWriter.Null, TestContext.Current.CancellationToken));
+            Assert.Equal(2, handler.RequestCount);
+            Assert.True(installer.IsPinnedLibraryValid(installer.CacheLibraryPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string CreateTemporaryDirectory()
     {
         string path = Path.Combine(
@@ -419,19 +340,6 @@ public sealed class CudaFastRuntimeProvisionerTests
             "vhsdecode-cuda-runtime-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         return path;
-    }
-
-    private static string RepositoryRoot()
-    {
-        DirectoryInfo? directory = new(AppContext.BaseDirectory);
-        while (directory is not null
-            && !File.Exists(Path.Combine(directory.FullName, "VHSDecodeDotNet.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new DirectoryNotFoundException("Could not locate the repository root.");
     }
 
     private static byte[] CreateLibraryBytes()
@@ -476,8 +384,28 @@ public sealed class CudaFastRuntimeProvisionerTests
             library.LongLength,
             librarySha256 ?? Convert.ToHexString(SHA256.HashData(library)));
 
-    private sealed class BytesHandler(byte[] content, TimeSpan? delay = null)
-        : HttpMessageHandler
+    private sealed class InterruptedArchiveRead(byte[] prefix) : MemoryStream(prefix)
+    {
+        internal TaskCompletionSource WaitingForRemainder { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => Position < Length
+                ? base.ReadAsync(buffer, cancellationToken)
+                : WaitForCancellation(cancellationToken);
+
+        private async ValueTask<int> WaitForCancellation(CancellationToken cancellationToken)
+        {
+            WaitingForRemainder.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+    }
+
+    private sealed class BytesHandler(
+        byte[] content,
+        TimeSpan? delay = null,
+        Stream? firstAttemptContent = null) : HttpMessageHandler
     {
         private int _requestCount;
 
@@ -487,16 +415,17 @@ public sealed class CudaFastRuntimeProvisionerTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            Interlocked.Increment(ref _requestCount);
+            int attempt = Interlocked.Increment(ref _requestCount);
             if (delay is { } wait)
             {
                 await Task.Delay(wait, cancellationToken);
             }
 
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(content)
-            };
+            HttpContent body = attempt == 1 && firstAttemptContent is not null
+                ? new StreamContent(firstAttemptContent)
+                : new ByteArrayContent(content);
+            body.Headers.ContentLength = content.LongLength;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
         }
     }
 }

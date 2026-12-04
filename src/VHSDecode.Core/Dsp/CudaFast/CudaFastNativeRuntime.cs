@@ -248,9 +248,7 @@ internal sealed partial class CudaFastNativeRuntime : ICudaFastNativeRuntime, IC
         => Marshal.GetDelegateForFunctionPointer<TDelegate>(
             NativeLibrary.GetExport(libraryHandle, name));
 
-    internal string CuFftPath { get; init; } = string.Empty;
 
-    internal int CuFftVersion { get; init; }
 
     private sealed class NativePreviewSession(
         CudaFastNativeRuntime runtime,

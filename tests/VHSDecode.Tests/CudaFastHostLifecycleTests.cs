@@ -19,7 +19,7 @@ public sealed class CudaFastHostLifecycleTests
         string assemblyDirectory = Path.Combine(appDirectory, "cuda-host-managed");
         string assemblyDefault = Path.Combine(assemblyDirectory, CudaFastNativeRuntime.NativeLibraryName);
 
-        IReadOnlyList<string> paths = CudaFastRuntimeLoader.BuildCandidatePaths(
+        IReadOnlyList<string> paths = CudaFastRuntimePaths.BuildBridgeCandidates(
             specified,
             appDirectory,
             assemblyDirectory);
