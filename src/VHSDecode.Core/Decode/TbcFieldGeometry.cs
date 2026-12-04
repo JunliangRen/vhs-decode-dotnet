@@ -30,6 +30,21 @@ internal sealed class TbcFieldGeometry
     internal int FieldLineCount(bool? isFirstField)
         => isFirstField.HasValue ? FieldLines[isFirstField.Value ? 0 : 1] : OutputLineCount;
 
+    internal int OutputFirstLine(bool? isFirstField)
+        => IsNtsc ? 1 : isFirstField == false ? 4 : 3;
+
+    internal double[] CopyRenderLineLocations(LineLocationResult lineLocations, int outputFirstLine)
+    {
+        int requiredLocations = checked(outputFirstLine + OutputLineCount + 1);
+        if (lineLocations.Locations.Length < requiredLocations)
+        {
+            throw new InvalidOperationException(
+                $"Field has {lineLocations.Locations.Length} line locations but {requiredLocations} are required for TBC output.");
+        }
+
+        return lineLocations.Locations.ToArray();
+    }
+
     internal int ProcessedLineCount(bool isFirstField, bool decodeLaserDiscVbi)
     {
         if (!decodeLaserDiscVbi)

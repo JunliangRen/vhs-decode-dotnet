@@ -223,7 +223,7 @@ public sealed class TbcFieldDecodePipeline : IDisposable
             decodeType, system, upstreamBehaviorProfile, dspBackend, _dropoutOptions, chromaFieldOptions,
             _decodeLaserDiscVbi, _decodeVbiData, preserveRawMetricSources, _vhsSyncDetector is not null, _workerThreads);
         _lineRefinement = new TbcFieldLineRefinement(
-            syncAnalyzer, renderer, payloadPreparation, _chroma, decodeType, system, decodeLaserDiscVbi,
+            syncAnalyzer, renderer, payloadPreparation, _chroma, decodeType, decodeLaserDiscVbi,
             fieldGeometry, _fieldHistory, NtscBurstRefiner, laserDiscNtscBurstRefineOptions);
         _laserDiscData = new TbcLaserDiscFieldData(
             renderer, decodeType, system, _decodeLaserDiscVbi, _decodeVbiData, fieldGeometry, _fieldHistory,

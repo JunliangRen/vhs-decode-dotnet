@@ -487,7 +487,7 @@ public void TbcFieldDecodePipelineRefinesLdNtscBurstLineLocations()
     AssertEqual(0, refined.DetectedFirstFieldConfidence);
     AssertEqual<int?>(1, refined.FieldPhaseId);
     var probeLocations = new LineLocationResult([10.0, 20.0], [false, false]);
-    LineLocationResult shiftedProbe = LaserDiscNtscBurstRefiner.ShiftFscPhase(
+    LineLocationResult shiftedProbe = TbcLineFscPhase.Shift(
         probeLocations, fscMHz, analyzer.SampleRateMHz);
     AssertSequence(
         [10.0 - expectedFscPhaseShift, 20.0 - expectedFscPhaseShift],
