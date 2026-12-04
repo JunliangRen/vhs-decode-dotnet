@@ -76,13 +76,10 @@ public sealed class DecodeRuntimeReporter
                 DecodeRunner.FormatIppDiagnostic(IppRuntime.RequireAvailable()));
         }
 
-        if (dspBackend == DspBackend.VdspFast)
+        if (dspBackend is DspBackend.VdspFast or DspBackend.ArmPlFast)
         {
-            DecodeSessionLogWriter.Append(session, "INFO", "vDSP-fast: Accelerate FP64 VHS real FFT active.");
-        }
-        else if (dspBackend == DspBackend.ArmPlFast)
-        {
-            DecodeSessionLogWriter.Append(session, "INFO", "ArmPL-fast: Arm Performance Libraries FP64 VHS real FFT active.");
+            DecodeSessionLogWriter.Append(session, "INFO",
+                DspBackendSupport.FormatNativeVideoDiagnostic(dspBackend, command.Spec.Name));
         }
     }
 

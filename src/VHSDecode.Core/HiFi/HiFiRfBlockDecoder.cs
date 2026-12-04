@@ -15,6 +15,7 @@ internal sealed class HiFiRfBlockDecoder
     private readonly Action<float[]>? _gnuRadioSink;
     private readonly bool _useQuadrature;
     private readonly bool _useIpp;
+    private readonly HiFiPhaseKernel? _nativePhase;
     private HiFiAfeFilter _leftAfe = null!;
     private HiFiAfeFilter _rightAfe = null!;
     private HiFiQuadratureDiscriminator? _leftQuadrature;
@@ -33,6 +34,15 @@ internal sealed class HiFiRfBlockDecoder
         _gnuRadioSink = gnuRadioSink;
         _useQuadrature = options.DemodType == HiFiConstants.DemodQuadrature;
         _useIpp = options.DspBackend == DspBackend.IppFast;
+        if (HiFiNativePhase.IsNative(options.DspBackend))
+        {
+            if (!_useQuadrature)
+            {
+                throw new NotSupportedException("A native HiFi phase kernel requires quadrature demodulation.");
+            }
+
+            _nativePhase = HiFiNativePhase.Require(options.DspBackend, HiFiNativePhase.Probe(options.DspBackend));
+        }
         _decodeLeft = options.AudioMode != HiFiConstants.AudioModeMonoRight;
         _decodeRight = options.AudioMode != HiFiConstants.AudioModeMonoLeft;
         _maximumOscillatorLength = plan.InitialBlockSizes.IfSamples;
@@ -207,12 +217,14 @@ internal sealed class HiFiRfBlockDecoder
                 _plan.IfRateHz,
                 LeftCarrierHz,
                 _plan.Afe.LeftCarrierDeviationHz,
-                _maximumOscillatorLength);
+                _maximumOscillatorLength,
+                _nativePhase);
             _rightQuadrature = new HiFiQuadratureDiscriminator(
                 _plan.IfRateHz,
                 RightCarrierHz,
                 _plan.Afe.RightCarrierDeviationHz,
-                _maximumOscillatorLength);
+                _maximumOscillatorLength,
+                _nativePhase);
             _leftHilbert = null;
             _rightHilbert = null;
         }

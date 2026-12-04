@@ -84,11 +84,25 @@ internal static class DecodeSessionPlanResolver
         }
         else if (dspBackend == DspBackend.VdspFast)
         {
-            VdspVhsRealFftPlan.RequireAvailable();
+            if (command.Spec == CliSpecs.LaserDisc)
+            {
+                VdspComplexFft64Plan.RequireAvailable();
+            }
+            else
+            {
+                VdspVhsRealFftPlan.RequireAvailable();
+            }
         }
         else if (dspBackend == DspBackend.ArmPlFast)
         {
-            ArmPlVhsRealFftPlan.RequireAvailable();
+            if (command.Spec == CliSpecs.LaserDisc)
+            {
+                ArmPlComplexFft64Plan.RequireAvailable();
+            }
+            else
+            {
+                ArmPlVhsRealFftPlan.RequireAvailable();
+            }
         }
 
         return command.Spec.Name switch

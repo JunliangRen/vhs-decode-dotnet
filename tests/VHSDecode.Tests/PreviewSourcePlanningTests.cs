@@ -13,8 +13,10 @@ public sealed class PreviewSourcePlanningTests
     [InlineData(true, false, true, true, DspBackend.ArmPlFast, "VA")]
     [InlineData(true, false, false, true, DspBackend.IppFast, "VAI")]
     [InlineData(true, false, false, false, DspBackend.Exact, "VAI")]
-    [InlineData(false, true, true, true, DspBackend.IppFast, "I")]
-    [InlineData(false, true, true, false, DspBackend.Exact, "I")]
+    [InlineData(false, true, true, true, DspBackend.VdspFast, "V")]
+    [InlineData(false, false, true, true, DspBackend.ArmPlFast, "VA")]
+    [InlineData(false, false, false, true, DspBackend.IppFast, "VAI")]
+    [InlineData(false, false, false, false, DspBackend.Exact, "VAI")]
     public void AutomaticPreviewUsesTheSameProbeOrderAsDecode(
         bool isTape, bool vdspAvailable, bool armPlAvailable, bool ippAvailable, DspBackend backend, string expectedProbes)
     {
@@ -73,6 +75,25 @@ public sealed class PreviewSourcePlanningTests
         Assert.Equal(ParsedOptionSource.ExplicitValue, plan.Template.Options.GetSource("dsp_backend"));
         Assert.Equal(backend == DspBackend.CudaFast ? UpstreamBehaviorProfile.V040 : UpstreamBehaviorProfile.Current,
             UpstreamBehaviorProfileParser.Parse(plan.Template.Options.Get<string>("compat_version")));
+    }
+
+    [Theory]
+    [InlineData(DspBackend.VdspFast)]
+    [InlineData(DspBackend.ArmPlFast)]
+    public void ExplicitLaserDiscPreviewPreservesTheBackendAndVideoOnlyOptions(DspBackend backend)
+    {
+        ParsedCommand command = new CommandLineParser().Parse(CliSpecs.LaserDisc,
+            ["--preview-server", "--dsp-backend", DspBackendParser.ToCommandLineValue(backend), "capture.s16"]);
+        bool UnexpectedProbe() => throw new InvalidOperationException("An explicit backend must not probe another backend.");
+
+        PreviewDecodeSourcePlan plan = PreviewDecodeCommandFactory.PlanSource(
+            new FileDecodeRequest(command), UnexpectedProbe, UnexpectedProbe, UnexpectedProbe);
+
+        Assert.Equal(backend, plan.Backend);
+        Assert.Equal(backend, plan.Template.Backend);
+        Assert.Equal(DspBackendSelectionReason.Explicit, plan.BackendSelection.Reason);
+        Assert.True(plan.Template.Options.Get<bool>("noefm"));
+        Assert.True(plan.Template.Options.Get<bool>("daa"));
     }
 
     [Theory]

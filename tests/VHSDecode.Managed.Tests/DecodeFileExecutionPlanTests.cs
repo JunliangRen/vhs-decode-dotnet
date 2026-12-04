@@ -35,14 +35,19 @@ public sealed class DecodeFileExecutionPlanTests
     }
 
     [Theory]
-    [InlineData(true, true, true, DspBackend.VdspFast, "vdsp")]
-    [InlineData(false, true, true, DspBackend.ArmPlFast, "vdsp,armpl")]
-    [InlineData(false, false, true, DspBackend.IppFast, "vdsp,armpl,ipp")]
-    [InlineData(false, false, false, DspBackend.Exact, "vdsp,armpl,ipp")]
-    public void AutomaticVhsProbesInOrderAndKeepsDefaultProvenance(
-        bool vdsp, bool armPl, bool ipp, DspBackend backend, string expectedProbes)
+    [InlineData("vhs", true, true, true, DspBackend.VdspFast, "vdsp")]
+    [InlineData("vhs", false, true, true, DspBackend.ArmPlFast, "vdsp,armpl")]
+    [InlineData("vhs", false, false, true, DspBackend.IppFast, "vdsp,armpl,ipp")]
+    [InlineData("vhs", false, false, false, DspBackend.Exact, "vdsp,armpl,ipp")]
+    [InlineData("ld", true, true, true, DspBackend.VdspFast, "vdsp")]
+    [InlineData("ld", false, true, true, DspBackend.ArmPlFast, "vdsp,armpl")]
+    [InlineData("ld", false, false, true, DspBackend.IppFast, "vdsp,armpl,ipp")]
+    [InlineData("ld", false, false, false, DspBackend.Exact, "vdsp,armpl,ipp")]
+    public void AutomaticRfDecodeProbesInOrderAndKeepsDefaultProvenance(
+        string name, bool vdsp, bool armPl, bool ipp, DspBackend backend, string expectedProbes)
     {
-        ParsedCommand command = Parse(CliSpecs.Vhs, ["input.s16", "output"]);
+        DecodeCommandSpec spec = name == "ld" ? CliSpecs.LaserDisc : CliSpecs.Vhs;
+        ParsedCommand command = Parse(spec, ["input.s16", "output"]);
         var probes = new List<string>();
         bool Probe(string name, bool available)
         {
@@ -59,18 +64,6 @@ public sealed class DecodeFileExecutionPlanTests
         Assert.Equal(DspBackendParser.ToCommandLineValue(backend), plan.Command.Get<string>("dsp_backend"));
         Assert.Equal(ParsedOptionSource.Default, plan.Command.GetSource("dsp_backend"));
         Assert.Same(plan.Command, plan.ManagedCommand);
-    }
-
-    [Theory]
-    [InlineData(false, DspBackend.Exact)]
-    [InlineData(true, DspBackend.IppFast)]
-    public void AutomaticLaserDiscOnlyProbesIpp(bool ipp, DspBackend expected)
-    {
-        var plan = Resolve(Parse(CliSpecs.LaserDisc, ["input.s16", "output"]),
-            () => ipp, UnexpectedProbe, UnexpectedProbe);
-
-        Assert.Equal(expected, plan.Backend);
-        Assert.Equal(DecodeFileRoute.ManagedCpu, plan.Route);
     }
 
     [Fact]
@@ -101,6 +94,25 @@ public sealed class DecodeFileExecutionPlanTests
         Assert.Same(command, plan.ManagedCommand);
         Assert.Equal(expected, plan.Backend);
         Assert.Equal(DecodeFileRoute.ManagedCpu, plan.Route);
+    }
+
+    [Theory]
+    [InlineData("ld", DspBackend.VdspFast)]
+    [InlineData("ld", DspBackend.ArmPlFast)]
+    [InlineData("cvbs", DspBackend.VdspFast)]
+    [InlineData("cvbs", DspBackend.ArmPlFast)]
+    public void ExplicitNativeVideoBackendKeepsTheOriginalCommand(string name, DspBackend backend)
+    {
+        DecodeCommandSpec spec = name == "ld" ? CliSpecs.LaserDisc : CliSpecs.Cvbs;
+        ParsedCommand command = Parse(spec,
+            ["--dsp-backend", DspBackendParser.ToCommandLineValue(backend), "input.s16", "output"]);
+
+        var plan = Resolve(command, UnexpectedProbe, UnexpectedProbe, UnexpectedProbe);
+
+        Assert.Equal(backend, plan.Backend);
+        Assert.Equal(DecodeFileRoute.ManagedCpu, plan.Route);
+        Assert.Same(command, plan.ManagedCommand);
+        Assert.Equal(ParsedOptionSource.ExplicitValue, plan.Command.GetSource("dsp_backend"));
     }
 
     private static DecodeFileExecutionPlan Resolve(

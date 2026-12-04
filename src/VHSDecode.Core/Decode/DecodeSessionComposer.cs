@@ -116,7 +116,8 @@ internal static class DecodeSessionComposer
                     && executionOptions.ApproxPrecision == ApproxPrecision.Aggressive
                     && executionOptions.ApproxResampler == ApproxResampler.CatmullRom4,
                 vhsCudaFft: vhsCudaFft,
-                useOwnedVhsSosPlans: useOwnedVhsSosPlans && specName == "vhs");
+                useOwnedVhsSosPlans: useOwnedVhsSosPlans && specName == "vhs",
+                useArmComplexFft: specName == "ld");
             if (executionOptions.ApproxPrecision == ApproxPrecision.Aggressive
                 && !pipeline.UsesApproxFrequencyDomainChroma)
             {

@@ -87,28 +87,50 @@ internal sealed class HiFiDecodeRunner : IHiFiCommandRunner
         return 0;
     }
 
-    private static HiFiDecodeOptions ResolveDspBackend(
+    internal static HiFiDecodeOptions ResolveDspBackend(
         ParsedCommand command,
         HiFiDecodeOptions options,
-        TextWriter output)
+        TextWriter output,
+        DspBackend? platformBackend = null,
+        Func<DspBackend, HiFiNativePhaseProbe>? nativeProbe = null)
     {
-        bool supportsIpp = options.TapeFormat != "betamax"
+        bool supportsAcceleratedPhase = options.TapeFormat != "betamax"
             && options.DemodType == HiFiConstants.DemodQuadrature;
-        if (supportsIpp
-            && command.GetSource("dsp_backend") == ParsedOptionSource.Default
-            && IppRuntime.TryProbe(out var ippInfo)
-            && ippInfo is { SupportsAtan2: true })
+        bool isAutomatic = command.GetSource("dsp_backend") == ParsedOptionSource.Default;
+        if (!supportsAcceleratedPhase && (options.DspBackend == DspBackend.IppFast
+            || HiFiNativePhase.IsNative(options.DspBackend)))
+        {
+            throw new NotSupportedException(
+                $"HiFi {DspBackendParser.ToCommandLineValue(options.DspBackend)} requires quadrature demodulation.");
+        }
+
+        DspBackend candidate = isAutomatic && supportsAcceleratedPhase
+            ? platformBackend ?? HiFiNativePhase.PlatformBackend
+            : options.DspBackend;
+        if (HiFiNativePhase.IsNative(candidate))
+        {
+            HiFiNativePhaseProbe probe = (nativeProbe ?? HiFiNativePhase.Probe)(candidate);
+            if (isAutomatic && probe.Kernel is null)
+            {
+                return options;
+            }
+
+            _ = HiFiNativePhase.Require(candidate, probe);
+            string implementation = candidate == DspBackend.VdspFast
+                ? "Accelerate vForce vvatan2" : "ArmPL cblas_zgbmv phase products";
+            output.WriteLine(
+                $"HiFi DSP backend: {DspBackendParser.ToCommandLineValue(candidate)} ({implementation}).");
+            return options with { DspBackend = candidate };
+        }
+
+        if (supportsAcceleratedPhase && isAutomatic
+            && IppRuntime.TryProbe(out var ippInfo) && ippInfo is { SupportsAtan2: true })
         {
             options = options with { DspBackend = DspBackend.IppFast };
         }
 
         if (options.DspBackend == DspBackend.IppFast)
         {
-            if (!supportsIpp)
-            {
-                throw new NotSupportedException("HiFi ipp-fast requires quadrature demodulation.");
-            }
-
             output.WriteLine(DecodeRunner.FormatIppDiagnostic(IppRuntime.RequireHiFiQuadrature()));
         }
 

@@ -564,7 +564,7 @@ public sealed partial class RfDemodulator
             && analytic is not null && analytic.Length == input.Length
             && outputBuffers is null
             && !includeAnalyticOutput
-            && DspBackend is VHSDecode.Core.Dsp.DspBackend.Exact or VHSDecode.Core.Dsp.DspBackend.IppFast
+            && CanOmitOwnedLaserDiscEnvelope
             && referenceFilters?.ClipDemodForVideo == true
             && fmDemodulatorMode == RfFmDemodulatorMode.ConjugateProduct
             && !useResidentApproxTimeDomain && vhsEnvelopeSource is null

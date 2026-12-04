@@ -53,7 +53,8 @@ public sealed partial class RfDemodulator : IDisposable
         bool useResidentApproxSpectra = true,
         bool useResidentApproxTimeDomain = true,
         IVhsCudaRealFft? vhsCudaFft = null,
-        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null)
+        Func<int, IVhsRealFftPlan>? vhsRealFftPlanFactory = null,
+        bool useArmComplexFft = false)
     {
         if (sampleRateHz <= 0)
         {
@@ -114,7 +115,8 @@ public sealed partial class RfDemodulator : IDisposable
             vhsInverseCompanionWorkerThreads,
             effectiveApproxProvider,
             vhsCudaFft,
-            vhsRealFftPlanFactory);
+            vhsRealFftPlanFactory,
+            useArmComplexFft);
     }
 
     public double SampleRateHz { get; }
@@ -129,7 +131,13 @@ public sealed partial class RfDemodulator : IDisposable
 
     internal bool IsVhsInverseCompanionSchedulerCreated => _fftWorkspaces.IsVhsInverseCompanionSchedulerCreated;
 
-    internal bool UsesIppComplexFft => _fftWorkspaces.UsesIppComplexFft;
+    internal DspBackend? ComplexFftBackend => _fftWorkspaces.ComplexFftBackend;
+
+    internal bool UsesIppComplexFft => ComplexFftBackend == DspBackend.IppFast;
+
+    internal bool CanOmitOwnedLaserDiscEnvelope =>
+        DspBackend == DspBackend.Exact || ComplexFftBackend is DspBackend.IppFast
+            or DspBackend.VdspFast or DspBackend.ArmPlFast;
 
     internal void EnableCudaIppRfFftIfAvailable(
         int blockLength, int audioFftLength, int workerThreads, CancellationToken cancellationToken)

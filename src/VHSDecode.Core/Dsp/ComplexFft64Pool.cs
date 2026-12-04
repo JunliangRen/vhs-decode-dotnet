@@ -2,32 +2,34 @@ using System.Numerics;
 
 namespace VHSDecode.Core.Dsp;
 
-internal sealed class IppComplexFft64Pool : IDisposable
+internal sealed class ComplexFft64Pool(DspBackend backend, Func<int, IComplexFft64Plan> createPlan) : IDisposable
 {
     private const int MaximumRetainedContexts = 32;
     private readonly object _sync = new();
-    private readonly Dictionary<int, Stack<IppComplexFft64>> _available = [];
+    private readonly Dictionary<int, Stack<IComplexFft64Plan>> _available = [];
     private int _retainedContextCount;
     private bool _disposed;
 
-    internal static IppComplexFft64Pool CreatePrepared(
+    internal DspBackend Backend { get; } = backend;
+
+    internal static ComplexFft64Pool CreatePrepared(
+        DspBackend backend, Func<int, IComplexFft64Plan> createPlan,
         ReadOnlySpan<int> lengths, int contextsPerLength, CancellationToken cancellationToken)
     {
-        var pool = new IppComplexFft64Pool();
+        var pool = new ComplexFft64Pool(backend, createPlan);
         try
         {
             foreach (int length in lengths)
             {
-                var contexts = new Stack<IppComplexFft64>(contextsPerLength);
+                var contexts = new Stack<IComplexFft64Plan>(contextsPerLength);
                 pool._available.Add(length, contexts);
                 for (int i = 0; i < contextsPerLength; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    contexts.Push(new IppComplexFft64(length));
+                    contexts.Push(createPlan(length));
                     pool._retainedContextCount++;
                 }
             }
-
             return pool;
         }
         catch
@@ -70,9 +72,9 @@ internal sealed class IppComplexFft64Pool : IDisposable
             }
 
             _disposed = true;
-            foreach (Stack<IppComplexFft64> contexts in _available.Values)
+            foreach (Stack<IComplexFft64Plan> contexts in _available.Values)
             {
-                while (contexts.TryPop(out IppComplexFft64? context))
+                while (contexts.TryPop(out IComplexFft64Plan? context))
                 {
                     context.Dispose();
                 }
@@ -88,26 +90,26 @@ internal sealed class IppComplexFft64Pool : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_available.TryGetValue(length, out Stack<IppComplexFft64>? contexts)
-                && contexts.TryPop(out IppComplexFft64? context))
+            if (_available.TryGetValue(length, out Stack<IComplexFft64Plan>? contexts)
+                && contexts.TryPop(out IComplexFft64Plan? context))
             {
                 _retainedContextCount--;
                 return new Lease(this, context);
             }
         }
 
-        return new Lease(this, new IppComplexFft64(length));
+        return new Lease(this, createPlan(length));
     }
 
-    private void Return(IppComplexFft64 context)
+    private void Return(IComplexFft64Plan context)
     {
         lock (_sync)
         {
             if (!_disposed && _retainedContextCount < MaximumRetainedContexts)
             {
-                if (!_available.TryGetValue(context.Length, out Stack<IppComplexFft64>? contexts))
+                if (!_available.TryGetValue(context.Length, out Stack<IComplexFft64Plan>? contexts))
                 {
-                    contexts = new Stack<IppComplexFft64>();
+                    contexts = new Stack<IComplexFft64Plan>();
                     _available.Add(context.Length, contexts);
                 }
 
@@ -120,15 +122,15 @@ internal sealed class IppComplexFft64Pool : IDisposable
         context.Dispose();
     }
 
-    private sealed class Lease(IppComplexFft64Pool owner, IppComplexFft64 context) : IDisposable
+    private sealed class Lease(ComplexFft64Pool owner, IComplexFft64Plan context) : IDisposable
     {
-        private IppComplexFft64Pool? _owner = owner;
+        private ComplexFft64Pool? _owner = owner;
 
-        internal IppComplexFft64 Context { get; } = context;
+        internal IComplexFft64Plan Context { get; } = context;
 
         public void Dispose()
         {
-            IppComplexFft64Pool? activeOwner = Interlocked.Exchange(ref _owner, null);
+            ComplexFft64Pool? activeOwner = Interlocked.Exchange(ref _owner, null);
             activeOwner?.Return(Context);
         }
     }

@@ -75,13 +75,11 @@ public sealed class PreviewCommandRunner
                                 ? "IPP acceleration enabled"
                                 : "managed kernels active"));
                     }
-                    else if (provider.MediaInfo.DecodeBackend == DspBackendParser.VdspFastValue)
+                    else if (provider.MediaInfo.DecodeBackend is
+                        DspBackendParser.VdspFastValue or DspBackendParser.ArmPlFastValue)
                     {
-                        output.WriteLine("vDSP-fast: Accelerate FP64 VHS real FFT active.");
-                    }
-                    else if (provider.MediaInfo.DecodeBackend == DspBackendParser.ArmPlFastValue)
-                    {
-                        output.WriteLine("ArmPL-fast: Arm Performance Libraries FP64 VHS real FFT active.");
+                        output.WriteLine(DspBackendSupport.FormatNativeVideoDiagnostic(
+                            DspBackendParser.Parse(provider.MediaInfo.DecodeBackend), command.Spec.Name));
                     }
                     else
                     {

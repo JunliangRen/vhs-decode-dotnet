@@ -6,12 +6,23 @@ public sealed partial class HiFiQuadratureDiscriminator
 {
     private readonly double[] _inPhaseOscillator;
     private readonly double[] _quadratureOscillator;
+    private readonly HiFiPhaseKernel? _nativePhase;
 
     public HiFiQuadratureDiscriminator(
         int sampleRateHz,
         double carrierCenterHz,
         double deviationHz,
         int maximumOscillatorLength)
+        : this(sampleRateHz, carrierCenterHz, deviationHz, maximumOscillatorLength, null)
+    {
+    }
+
+    internal HiFiQuadratureDiscriminator(
+        int sampleRateHz,
+        double carrierCenterHz,
+        double deviationHz,
+        int maximumOscillatorLength,
+        HiFiPhaseKernel? nativePhase)
     {
         if (sampleRateHz <= 0)
         {
@@ -38,6 +49,7 @@ public sealed partial class HiFiQuadratureDiscriminator
         }
 
         SampleRateHz = sampleRateHz;
+        _nativePhase = nativePhase;
         CarrierHz = checked((int)Math.Round(carrierCenterHz, MidpointRounding.ToEven));
         DeviationHz = checked((int)Math.Truncate(deviationHz));
         int oscillatorLength = MinimumOscillatorLength(
@@ -77,6 +89,16 @@ public sealed partial class HiFiQuadratureDiscriminator
         if (useIpp)
         {
             DemodulateIpp(input, output);
+            return;
+        }
+
+        if (_nativePhase is not null)
+        {
+            if (!TryDemodulateLookup(input, output, requireUniform: false))
+            {
+                DemodulateBatched(input, output, _nativePhase);
+            }
+
             return;
         }
 

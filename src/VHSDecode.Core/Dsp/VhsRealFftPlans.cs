@@ -21,6 +21,15 @@ internal static class VhsRealFftPlans
 
     internal static IVhsRealFftPlan CreateIpp(int length) => new IppPlan(length);
 
+    internal static Func<int, IVhsRealFftPlan>? GetNativePlanFactory(DspBackend backend)
+        => backend switch
+        {
+            DspBackend.IppFast => CreateIpp,
+            DspBackend.VdspFast => static length => new VdspVhsRealFftPlan(length),
+            DspBackend.ArmPlFast => static length => new ArmPlVhsRealFftPlan(length),
+            _ => null
+        };
+
     private sealed class ManagedPlan(int length) : IVhsRealFftPlan
     {
         public void Forward(ReadOnlySpan<double> input, Complex[] output)

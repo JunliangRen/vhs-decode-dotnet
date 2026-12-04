@@ -265,8 +265,10 @@ public sealed class VhsRealFftPlanTests
     [InlineData("vhs", false, false, true, DspBackend.ArmPlFast)]
     [InlineData("vhs", false, true, false, DspBackend.IppFast)]
     [InlineData("vhs", false, false, false, DspBackend.Exact)]
-    [InlineData("ld", true, false, true, DspBackend.Exact)]
+    [InlineData("ld", true, false, true, DspBackend.VdspFast)]
+    [InlineData("ld", false, false, true, DspBackend.ArmPlFast)]
     [InlineData("ld", false, true, false, DspBackend.IppFast)]
+    [InlineData("ld", false, false, false, DspBackend.Exact)]
     public void AutomaticCpuBackendUsesAvailableNativePlan(
         string command, bool vdspAvailable, bool ippAvailable, bool armPlAvailable, DspBackend expected)
     {

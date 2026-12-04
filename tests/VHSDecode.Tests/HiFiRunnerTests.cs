@@ -1924,10 +1924,10 @@ public sealed class HiFiRunnerTests
         return input;
     }
 
-    private static void WritePalVhsHiFiRf(string path)
+    internal static void WritePalVhsHiFiRf(string path)
         => WriteHiFiRf(path, 1_400_000.0, 150_000.0, 1_800_000.0, 150_000.0);
 
-    private static void WriteNtsc8mmHiFiRf(string path)
+    internal static void WriteNtsc8mmHiFiRf(string path)
         => WriteHiFiRf(path, 1_500_000.0, 100_000.0, 1_700_000.0, 50_000.0);
 
     private static void WriteHiFiRf(
@@ -2039,7 +2039,7 @@ public sealed class HiFiRunnerTests
         Assert.Null(opened.TotalSamples);
     }
 
-    private static int[] ReadPcm24(byte[] wave)
+    internal static int[] ReadPcm24(byte[] wave)
     {
         Assert.Equal("data", ReadAscii(wave, 36));
         Assert.Equal((ushort)24, BinaryPrimitives.ReadUInt16LittleEndian(wave.AsSpan(34, 2)));
