@@ -28,13 +28,11 @@ public sealed class CudaFastBackendTests
     [Fact(DisplayName = "CUDA-fast staged native bridge loads with the pinned ABI")]
     public void StagedNativeBridgeLoadsWithPinnedAbi()
     {
-        CudaFastRuntimeProvisioner provisioner = CudaFastRuntimeProvisioner.CreateProduction();
+        CudaFastRuntimeInstaller installer = CudaFastRuntimeInstaller.CreateProduction();
         Assert.SkipUnless(
             OperatingSystem.IsWindows()
-                && CudaFastRuntimeLoader.BuildCandidatePaths().Any(File.Exists)
-                && CudaFastRuntimeProvisioner.BuildCandidatePaths(
-                        CudaFastRuntimeProvisioner.CaptureSearchEnvironment(
-                            provisioner.CacheLibraryPath))
+                && CudaFastRuntimePaths.BuildBridgeCandidates().Any(File.Exists)
+                && CudaFastRuntimePaths.FindCuFftCandidates(installer.CacheLibraryPath)
                     .Any(File.Exists),
             "The optional CUDA-fast bridge or a local cuFFT runtime was not staged for this test build.");
 
