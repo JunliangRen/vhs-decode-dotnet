@@ -15,6 +15,7 @@ on:
       - 'tools/*pal-rf.py'
       - 'tools/pal_rf_*.py'
       - 'tools/verify-arm-native-video.py'
+      - 'tools/build-arm64-soxr.py'
       - 'tools/sqlite_compatibility.py'
       - 'tools/linux-ipp-packages.json'
       - 'global.json'
@@ -33,6 +34,7 @@ on:
       - 'tools/*pal-rf.py'
       - 'tools/pal_rf_*.py'
       - 'tools/verify-arm-native-video.py'
+      - 'tools/build-arm64-soxr.py'
       - 'tools/sqlite_compatibility.py'
       - 'tools/linux-ipp-packages.json'
       - 'global.json'
@@ -100,6 +102,9 @@ jobs:
         with:
           python-version: '3.13'
           architecture: arm64
+      - name: Build the pinned Hi-Fi resampler
+        if: endsWith(matrix.rid, '-arm64')
+        run: python -B tools/build-arm64-soxr.py ${{ matrix.rid }}
       - name: Build the file decoder for this runner
         run: dotnet build src/VHSDecode.Cli/VHSDecode.Cli.csproj -c Release -r ${{ matrix.rid }}
       - name: Verify the managed file decode and the unavailable IPP control
