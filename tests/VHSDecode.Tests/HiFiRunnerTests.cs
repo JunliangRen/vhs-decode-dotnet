@@ -486,6 +486,58 @@ public sealed class HiFiRunnerTests
         }
     }
 
+    [Theory]
+    [InlineData(240_321, false, 2319)]
+    [InlineData(2_934_000, false, 23_604)]
+    [InlineData(3_120_013, true, 25_092)]
+    public void HiFiSpectralNoiseReductionWritesAllPcmFramesThroughEndOfFile(
+        int rfSamples,
+        bool video8,
+        int expectedFrames)
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string inputPath = Path.Combine(directory, "spectral-hifi.s16");
+            string outputPath = Path.Combine(directory, "spectral-hifi.wav");
+            string[] formatOptions = video8 ? ["--ntsc", "--8mm"] : ["--pal"];
+            if (video8)
+                WriteHiFiRf(inputPath, 1_500_000.0, 100_000.0, 1_700_000.0, 50_000.0, rfSamples);
+            else
+                WriteHiFiRf(inputPath, 1_400_000.0, 150_000.0, 1_800_000.0, 150_000.0, rfSamples);
+            ParsedCommand command = ParseHiFi(
+            [
+                .. formatOptions, "--frequency", "6", "--threads", "1",
+                "--dsp-backend", "exact", "--raw_format", "s16le", "--audio_mode", "s",
+                "--audio_rate", "48000", "--resampler_quality", "low",
+                "--doc", "off", "--head_switching_interpolation", "off",
+                "--expander", "off", "--deemphasis", "off", "--NR_spectral_amount", "0.35",
+                inputPath, outputPath
+            ]);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+
+            int exitCode = new DecodeRunner().Run(
+                command, output, error, TestContext.Current.CancellationToken);
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal(string.Empty, error.ToString());
+            byte[] wave = File.ReadAllBytes(outputPath);
+            Assert.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(wave.AsSpan(22, 2)));
+            Assert.Equal(48_000u, BinaryPrimitives.ReadUInt32LittleEndian(wave.AsSpan(24, 4)));
+            Assert.Equal((ushort)24, BinaryPrimitives.ReadUInt16LittleEndian(wave.AsSpan(34, 2)));
+            Assert.Equal((uint)(expectedFrames * 6), BinaryPrimitives.ReadUInt32LittleEndian(wave.AsSpan(40, 4)));
+            int[] pcm = ReadPcm24(wave);
+            Assert.Equal(expectedFrames * 2, pcm.Length);
+            Assert.All(pcm[..264], sample => Assert.Equal(0, sample));
+            Assert.Contains(pcm[264..], sample => sample != 0);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact(DisplayName = "HiFi parallel streaming pipeline completes and preserves block order")]
     public void HiFiParallelStreamingPipelineCompletesAndPreservesBlockOrder()
     {
@@ -1883,19 +1935,19 @@ public sealed class HiFiRunnerTests
         double leftCarrier,
         double leftCarrierDeviation,
         double rightCarrier,
-        double rightCarrierDeviation)
+        double rightCarrierDeviation,
+        int sampleCount = 2_800_000)
     {
         const int SampleRate = 6_000_000;
-        const int SampleCount = 2_800_000;
         const int ChunkSamples = 262_144;
         const double LeftModulationHz = 997.0;
         const double RightModulationHz = 1_433.0;
 
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         var bytes = new byte[ChunkSamples * sizeof(short)];
-        for (int start = 0; start < SampleCount; start += ChunkSamples)
+        for (int start = 0; start < sampleCount; start += ChunkSamples)
         {
-            int length = Math.Min(ChunkSamples, SampleCount - start);
+            int length = Math.Min(ChunkSamples, sampleCount - start);
             for (int offset = 0; offset < length; offset++)
             {
                 int sample = start + offset;
