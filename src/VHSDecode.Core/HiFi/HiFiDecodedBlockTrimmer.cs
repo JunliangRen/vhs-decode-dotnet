@@ -53,8 +53,12 @@ internal static class HiFiDecodedBlockTrimmer
             return source.AsSpan(sourceOffset, length).ToArray();
         }
 
+        // The Release 4.0 Numba worker indexes each sample separately. A negative
+        // source offset therefore wraps through the array's tail before index zero.
         var destination = new float[length];
-        HiFiAudioProcessing.CopyRelease40AudioSlice(source, sourceOffset, destination);
+        int wrappedLength = Math.Min(-sourceOffset, length);
+        source.AsSpan(source.Length + sourceOffset, wrappedLength).CopyTo(destination);
+        source.AsSpan(0, length - wrappedLength).CopyTo(destination.AsSpan(wrappedLength));
         return destination;
     }
 }

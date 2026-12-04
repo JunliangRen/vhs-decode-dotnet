@@ -75,7 +75,23 @@ internal sealed class HiFiSpectralNoiseReduction
         // The inverse transform truncates to a hop boundary. Preserve the
         // upstream extraction from its end even when the source offset is negative.
         int sourceOffset = denoised.Length - output.Length - EndPadding;
-        HiFiAudioProcessing.CopyRelease40AudioSlice(denoised, sourceOffset, output);
+        CopyDenoisedBlock(denoised, sourceOffset, output);
+    }
+
+    private static void CopyDenoisedBlock(
+        ReadOnlySpan<float> denoised,
+        int sourceOffset,
+        Span<float> output)
+    {
+        if (sourceOffset >= 0)
+        {
+            denoised.Slice(sourceOffset, output.Length).CopyTo(output);
+            return;
+        }
+
+        int wrappedLength = Math.Min(-sourceOffset, output.Length);
+        denoised.Slice(denoised.Length + sourceOffset, wrappedLength).CopyTo(output);
+        denoised[..(output.Length - wrappedLength)].CopyTo(output[wrappedLength..]);
     }
 
     internal float[] Filter(ReadOnlySpan<float> chunk)
