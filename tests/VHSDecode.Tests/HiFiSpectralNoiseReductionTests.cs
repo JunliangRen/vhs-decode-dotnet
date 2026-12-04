@@ -126,40 +126,56 @@ public sealed class HiFiSpectralNoiseReductionTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void StreamingHistoryUsesTheTwoOriginalBlocksEvenWhenOutputOverlapsInput(bool alias)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void StreamingHistoryUsesTheTwoOriginalBlocksEvenWhenOutputOverlapsInput(bool alias, bool variableLength)
     {
         var actual = new HiFiSpectralNoiseReduction(16_000, 0.5);
         var reference = new HiFiSpectralNoiseReduction(16_000, 0.5);
-        int size = actual.ChunkSize;
-        var older = new float[size];
-        var newer = new float[size];
-        for (uint index = 0; index < 4; index++)
+        int nominalSize = actual.ChunkSize;
+        int[] blockSizes = variableLength
+            ? [nominalSize, 7683, 12_017, 987, 51, 82, 132]
+            : [nominalSize, nominalSize, nominalSize, nominalSize];
+        var older = new float[nominalSize];
+        var newer = new float[nominalSize];
+        for (int index = 0; index < blockSizes.Length; index++)
         {
-            float[] original = CreateInput(size, 0x75439201u + index);
+            int size = blockSizes[index];
+            float[] original = CreateInput(size, 0x75439201u + (uint)index);
             var work = new float[size + 1];
             original.CopyTo(work, 0);
             var separate = new float[size];
             Span<float> output = alias ? work.AsSpan(1) : separate.AsSpan();
 
-            var referenceChunk = new float[3 * size + actual.EndPadding];
+            int historyLength = older.Length + newer.Length;
+            var referenceChunk = new float[historyLength + size + actual.EndPadding];
             older.CopyTo(referenceChunk, 0);
-            newer.CopyTo(referenceChunk, size);
-            original.CopyTo(referenceChunk, 2 * size);
-            float[] expected = reference.Filter(referenceChunk);
-            int wanted = expected.Length - size - actual.EndPadding;
+            newer.CopyTo(referenceChunk, older.Length);
+            original.CopyTo(referenceChunk, historyLength);
+            float[] denoised = reference.Filter(referenceChunk);
+            int wanted = denoised.Length - size - actual.EndPadding;
+            var expected = new float[size];
+            for (int i = 0; i < size; i++)
+            {
+                int sample = wanted + i;
+                expected[i] = denoised[sample < 0 ? denoised.Length + sample : sample];
+            }
+
+            if (variableLength && index == blockSizes.Length - 1)
+                Assert.True(wanted < 0);
 
             actual.Process(work.AsSpan(0, size), output);
 
-            Assert.Equal(BinarySha256<float>(expected.AsSpan(wanted, size)), BinarySha256<float>(output));
+            Assert.Equal(BinarySha256<float>(expected), BinarySha256<float>(output));
             work.AsSpan().Fill(-10.0f);
             (older, newer) = (newer, original);
         }
     }
 
     [Fact]
-    public void InvalidInputAndOutputLengthsDoNotAdvanceHistory()
+    public void MismatchedInputAndOutputLengthsDoNotAdvanceHistory()
     {
         var actual = new HiFiSpectralNoiseReduction(16_000, 0.5);
         var reference = new HiFiSpectralNoiseReduction(16_000, 0.5);
@@ -176,6 +192,45 @@ public sealed class HiFiSpectralNoiseReductionTests
         reference.Process(second, expected);
 
         Assert.Equal(BinarySha256<float>(expected), BinarySha256<float>(output));
+    }
+
+    [Fact]
+    public void TrimmedPalBlockGeometryMatchesTheUpstreamSpectralOracle() =>
+        AssertVariableBlocksMatchOracle(48_000, 0.35,
+        [
+            (23_208, "E35EFFA8826B62F4690F5E06E90C25714D2DE89BDF599AD3AD70B94494597807"),
+            (23_472, "6689775B12542CD1C5571752F6AA864B5AFDFED66270494B822F2AF652A7C388"),
+            (23_472, "47DE00B2ABBC52723FEC952E57FFC0C10962C9397098F307D4407EB327122FE0"),
+            (5_544, "61538675B4EB1E919841E33D80227FB2825C2889DE680D42CA99F328C07E37B3"),
+        ]);
+
+    [Fact]
+    public void GrowthAndShortHistoryMatchTheUpstreamSpectralOracle() =>
+        AssertVariableBlocksMatchOracle(16_000, 0.5,
+        [
+            (8_000, "9D57F28C9D3B6BE880970BB8BA165126CE278E8A56698DD281D11A05FE8960CE"),
+            (7_683, "05248D5FD60EA3E6462DFD82F465599FF4BED7AAE6C20CF9197CCA158A563EA9"),
+            (12_017, "304896CB5ED5418155010FD6BE967987270805364A666CB4A6A3E07217142958"),
+            (987, "73FE395F42959DC33F73CBA1821EB41A006DA6E779E024AF956993346078988A"),
+            (51, "B51138A9CBD6753B303C1D3D715E4890F47AF82B03C4CA48A97550C0DF9CE433"),
+            (82, "C4DE5DC0B9B75AD067999391A834B71BE915ED52D7EC6925D68FFE6B7E49C72B"),
+            (132, "0E699099E1FBA464ADA5B90EC979C33A43B6B007D55E380006DE5BC25321A68F"),
+        ]);
+
+    private static void AssertVariableBlocksMatchOracle(
+        int sampleRateHz, double reductionAmount, (int Samples, string Sha256)[] blocks)
+    {
+        // Generated by SpectralNoiseReduction.spectral_nr from vhs-decode v0.4.0
+        // at 43155200da87c0d49eb37d8ec09b1372075ee8e4 (NumPy 2.4.6, SciPy 1.18.0).
+        var filter = new HiFiSpectralNoiseReduction(sampleRateHz, reductionAmount);
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            var (samples, sha256) = blocks[i];
+            float[] input = CreateInput(samples, 0x75439201u + (uint)i);
+            var output = new float[samples];
+            filter.Process(input, output);
+            Assert.Equal(sha256, BinarySha256<float>(output));
+        }
     }
 
     private static float[] CreateInput(int length, uint seed)

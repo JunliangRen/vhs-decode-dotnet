@@ -197,9 +197,10 @@ public sealed class HiFiPostProcessorTests
         };
         var actual = new HiFiAudioPostProcessor(options);
         var reference = new HiFiAudioPostProcessor(options);
-        int blockLength = options.AudioRateHz / HiFiConstants.BlocksPerSecond;
-        for (int blockNumber = 0; blockNumber < 3; blockNumber++)
+        int[] blockSizes = [7509, 7824, 119];
+        for (int blockNumber = 0; blockNumber < blockSizes.Length; blockNumber++)
         {
+            int blockLength = blockSizes[blockNumber];
             float[] left = CreateInput(blockLength, 0x11335577u + (uint)blockNumber, 0.42f, 0.075f);
             float[] otherLeft = CreateInput(blockLength, 0x22446688u + (uint)blockNumber, 0.21f, -0.04f);
             float[] right = CreateInput(blockLength, 0x99887766u + (uint)blockNumber, 0.31f, -0.055f);
@@ -211,6 +212,7 @@ public sealed class HiFiPostProcessorTests
 
             Assert.Equal(BinarySha256(expected.Right), BinarySha256(actualOutput.Right));
             Assert.NotEqual(BinarySha256(expected.Left), BinarySha256(actualOutput.Left));
+            Assert.Equal(blockLength * 2, actualOutput.Stereo.Length);
         }
     }
 

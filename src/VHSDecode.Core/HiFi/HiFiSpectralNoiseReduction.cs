@@ -5,8 +5,8 @@ namespace VHSDecode.Core.HiFi;
 internal sealed class HiFiSpectralNoiseReduction
 {
     private const int ChunkCount = 2;
-    private float[] _older;
-    private float[] _newer;
+    private HistoryBlock _older;
+    private HistoryBlock _newer;
     private readonly float[] _window;
     private readonly HiFiSpectralMatrix<double> _smoothingFilter;
     private readonly double _reductionAmount;
@@ -33,8 +33,8 @@ internal sealed class HiFiSpectralNoiseReduction
         _smoothingB = 2.0 / (Math.Sqrt(1.0 + (4.0 * timeFrames * timeFrames)) + 1.0);
         _window = HiFiSpectralTransform.CreatePeriodicHannWindow();
         _smoothingFilter = HiFiSpectralMask.CreateSmoothingFilter(sampleRateHz);
-        _older = new float[ChunkSize];
-        _newer = new float[ChunkSize];
+        _older = new HistoryBlock(new float[ChunkSize], ChunkSize);
+        _newer = new HistoryBlock(new float[ChunkSize], ChunkSize);
     }
 
     internal int SampleRateHz { get; }
@@ -46,32 +46,36 @@ internal sealed class HiFiSpectralNoiseReduction
 
     internal void Process(ReadOnlySpan<float> input, Span<float> output)
     {
-        if (input.Length != ChunkSize)
-        {
-            throw new ArgumentException(
-                $"HiFi spectral noise-reduction blocks must contain {ChunkSize} samples.",
-                nameof(input));
-        }
-
         if (input.Length != output.Length)
         {
             throw new ArgumentException(
                 "HiFi spectral noise-reduction input and output lengths must match.");
         }
 
-        var chunk = new float[checked(
-            (ChunkSize * ChunkCount) + input.Length + EndPadding)];
-        _older.CopyTo(chunk, 0);
-        _newer.CopyTo(chunk, ChunkSize);
-        input.CopyTo(chunk.AsSpan(ChunkSize * ChunkCount));
+        // The worker already removed RF overlap. Its actual audio lengths define
+        // the history window while the nominal block size only sets startup padding.
+        int historyLength = checked(_older.Length + _newer.Length);
+        var chunk = new float[checked(historyLength + input.Length + EndPadding)];
+        _older.Samples.CopyTo(chunk);
+        _newer.Samples.CopyTo(chunk.AsSpan(_older.Length));
+        input.CopyTo(chunk.AsSpan(historyLength));
 
-        // Save the input before filtering, including when the output aliases it.
-        input.CopyTo(_older);
-        (_older, _newer) = (_newer, _older);
+        // Save the unfiltered input before writing output, which may overlap it.
+        float[] buffer = _older.Buffer;
+        if (buffer.Length < input.Length)
+        {
+            buffer = new float[input.Length];
+        }
+
+        input.CopyTo(buffer);
+        _older = _newer;
+        _newer = new HistoryBlock(buffer, input.Length);
 
         float[] denoised = Filter(chunk);
+        // The inverse transform truncates to a hop boundary. Preserve the
+        // upstream extraction from its end even when the source offset is negative.
         int sourceOffset = denoised.Length - output.Length - EndPadding;
-        denoised.AsSpan(sourceOffset, output.Length).CopyTo(output);
+        HiFiAudioProcessing.CopyRelease40AudioSlice(denoised, sourceOffset, output);
     }
 
     internal float[] Filter(ReadOnlySpan<float> chunk)
@@ -85,5 +89,10 @@ internal sealed class HiFiSpectralNoiseReduction
             _smoothingFilter);
         HiFiSpectralMask.ApplyMask(spectrum, smoothedMask, _reductionAmount);
         return HiFiSpectralTransform.InverseStft(spectrum, _window);
+    }
+
+    private readonly record struct HistoryBlock(float[] Buffer, int Length)
+    {
+        internal ReadOnlySpan<float> Samples => Buffer.AsSpan(0, Length);
     }
 }

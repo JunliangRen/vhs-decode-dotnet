@@ -26,6 +26,21 @@ public static class HiFiAudioProcessing
         return dc;
     }
 
+    // The Release 4.0 Numba worker indexes each sample separately, so a negative
+    // source offset reads the end of the array before continuing at index zero.
+    internal static void CopyRelease40AudioSlice(ReadOnlySpan<float> source, int sourceOffset, Span<float> destination)
+    {
+        if (sourceOffset >= 0)
+        {
+            source.Slice(sourceOffset, destination.Length).CopyTo(destination);
+            return;
+        }
+
+        int wrappedLength = Math.Min(-sourceOffset, destination.Length);
+        source.Slice(source.Length + sourceOffset, wrappedLength).CopyTo(destination);
+        source[..(destination.Length - wrappedLength)].CopyTo(destination[wrappedLength..]);
+    }
+
     internal static float NumbaFastMean(ReadOnlySpan<float> values)
     {
         if (values.IsEmpty)
