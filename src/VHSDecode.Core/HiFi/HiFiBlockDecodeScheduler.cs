@@ -159,8 +159,8 @@ internal sealed class HiFiBlockDecodeScheduler(
             using IHiFiBlockDecoder decoder = decoderFactory(
                 options,
                 gnuRadioCallback);
-            HiFiBlockDecoder? pairDecoder = canPairBlocks is not null
-                && decoder is HiFiBlockDecoder { CanDecodeStereoPairs: true } stereo
+            IHiFiStereoPairDecoder? pairDecoder = canPairBlocks is not null
+                && decoder is IHiFiStereoPairDecoder { CanDecodeStereoPairs: true } stereo
                 ? stereo : null;
             await foreach (HiFiDecodeJob job in reader.ReadAllAsync(cancellationToken))
             {
